@@ -1,0 +1,36 @@
+# share-server 部署配置示例
+#
+# 将本文件改名为 config.toml 并放在 share-server.exe 同目录，直接双击或
+# 以服务 / 计划任务方式启动 share-server.exe 即可，无需再写命令行参数。
+# 命令行参数（以及 DUFS_* 环境变量）优先级高于本文件。
+#
+# 相对路径均相对于 config.toml 所在目录解析，与启动时的工作目录无关。
+
+# 要共享的目录（必填，按实际路径修改；也可以是相对配置文件目录的路径）
+serve-path = "D:/Share"
+
+# 监听地址（单个字符串或数组，例如 ["0.0.0.0", "::"]）与端口
+bind = "0.0.0.0"
+port = 5000
+
+# SQLite 数据库（账号 / 目录权限 / 会话 / 操作日志），默认与配置同目录的 share-server.db
+db = "share-server.db"
+
+# 首次启动且数据库中没有用户时创建的管理员 admin 的密码（登录后请尽快修改）
+admin-password = "admin123"
+
+# 可选：子路径前缀、隐藏文件规则、日志文件
+# path-prefix = ""
+# hidden = ["tmp", "*.log", "*.lock"]
+# log-file = "share-server.log"
+# log-format = '$remote_addr "$request" $status'
+
+# 可选：HTTPS 证书（需同时配置）
+# tls-cert = "cert.pem"
+# tls-key = "key.pem"
+
+[set]
+sort = "name"
+order = "asc"
+upload-concurrency = 1
+# 更多高级项见 `share-server.exe --set help`

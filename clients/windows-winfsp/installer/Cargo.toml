@@ -1,0 +1,27 @@
+[package]
+name = "share-client-setup"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "ShareClient 安装程序（双击安装）"
+
+[[bin]]
+name = "ShareClient-Setup"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+flate2 = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+winreg = "0.52"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true

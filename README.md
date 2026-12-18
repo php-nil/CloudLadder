@@ -1,0 +1,197 @@
+# 文件共享（ShareClient / share-server）最小可用版本 (MVP)
+
+基于 [dufs](https://github.com/sigoden/dufs) 的 Windows 文件共享方案：
+
+- **服务端 `share-server.exe`**：dufs 内核（HTTP / WebDAV） + SQLite（账号、目录权限、会话、操作日志） + Budding 实现的 Web 管理端与用户端。
+- **客户端 `ShareClient.exe`**：本机常驻，提供 **本地免登录网页代理**（浏览器访问本地端口直接进入服务端 Web，无需再登录），并通过 **自有 WinFsp 文件系统**（内嵌于客户端的 `winfsp_wrs` 绑定，不再使用 rclone）把服务端标准 WebDAV 挂载为 Windows 盘符（资源管理器直接用，体验类似 SMB 映射盘）。
+- **安装程序 `ShareClient-Setup.exe`**：双击安装（自动请求管理员权限、内嵌客户端与 WinFsp MSI、写入开机自启动、安装完打开首次设置页面）。
+
+> 当前目标为 MVP：**服务端只有一个**，所有功能与接口都在服务端实现；**客户端可以有多个**（`clients/` 下各自独立、按需选型），当前仅 `clients/windows-winfsp/`（Windows 盘符客户端）。先让功能跑起来可用，协议固化后置（见 `docs/multi-client-mvp-plan.md`）。
+>
+> **完整安装、部署、升级、卸载、验收与排查见 [`docs/install-deploy.md`](docs/install-deploy.md)。**
+
+---
+
+## 一、目录结构
+
+```
+dufs/
+├─ server/                             # 唯一服务端（Rust，fork 自 dufs v0.47）
+│  ├─ src/api.rs                       # /__api__/* JSON API + /__web__/* 内置前端资源
+│  ├─ src/store.rs                     # SQLite：users / perms / sessions / logs / meta
+│  ├─ src/auth.rs                      # 原 dufs 鉴权 + AuthHandle（可热更新）+ access_for_user
+│  ├─ src/server.rs                    # 路由挂载：__web__ / __api__ / 会话优先于 Basic
+│  ├─ src/main.rs                      # 初始化 DB、默认管理员、build_access_control
+│  └─ assets/web/                      # Budding 运行时 + app.js + pages/*.json（登录/文件/概览/用户/日志）
+├─ clients/                            # 多客户端：每个子目录自包含、独立依赖与构建（见 clients/README.md）
+│  └─ windows-winfsp/                  # Windows 盘符客户端（ShareClient.exe）
+│     ├─ src/main.rs                   # 单实例、启动流程、--setup / --autostart
+│     ├─ src/config.rs                 # 配置（DPAPI 加密保存密码）、WinFsp 安装检测
+│     ├─ src/proxy.rs                  # 127.0.0.1 本地 HTTP：/__client__ 控制台 + 反向代理注入 Basic 认证
+│     ├─ src/console.html              # 本地控制台页面（首次设置 / 状态 / 重新挂载 / 卸载）
+│     ├─ src/webdav.rs                 # 标准 WebDAV 客户端（PROPFIND / GET / PUT / MKCOL / DELETE / MOVE）
+│     ├─ src/fs.rs                     # 自有 WinFsp 文件系统回调实现（列目录 / 读写 / 改名 / 删除 / 卷信息）
+│     ├─ src/mount.rs                  # 挂载管理：独立文件系统线程 + 失败重试 + 清理旧 rclone 遗留
+│     ├─ installer/                    # 该客户端的安装程序（Rust，嵌入 gz 压缩的客户端 / WinFsp MSI）
+│     └─ vendor/                       # 该客户端专用第三方二进制：winfsp-2.2.26323.msi（rclone.zip/rclone_tmp 为旧方案遗留，可删）
+├─ docs/                               # 方案与契约文档
+│  ├─ architecture-review.md           # 架构审查报告（问题清单与处理决策）
+│  ├─ install-deploy.md                # 安装与部署指南（服务端部署、客户端安装、验收、排查）
+│  ├─ multi-client-mvp-plan.md         # 当前主线：单服务端 + 多客户端 + 功能优先路线
+│  ├─ winfsp-oss-research.md           # WinFsp 生态调研与客户端选型
+│  └─ webdav-extension-protocol-design.md  # 服务端契约草稿（暂缓，接口稳定后回填）
+├─ scripts/build.sh                    # 一键构建
+├─ scripts/prepare_payload.py          # 准备安装包负载（客户端 + WinFsp MSI）
+├─ scripts/smoke-client.ps1            # 挂载盘冒烟测试脚本（在已挂载盘符的 Windows 上运行）
+└─ dist/                               # 构建产物
+```
+
+---
+
+## 二、快速开始
+
+### 1. 构建
+
+需要 Rust（MSVC 工具链）与 Python 3：
+
+```bash
+bash scripts/build.sh
+```
+
+产物在 `dist/`：`share-server.exe`、`ShareClient.exe`、`ShareClient-Setup.exe`。
+
+### 2. 启动服务端
+
+推荐方式：把 `config.toml` 放在 `share-server.exe` **同一目录**，直接运行 `share-server.exe` 即可，启动时自动读取（无需任何命令行参数）。可从 `dist/config.toml.example` 复制修改：
+
+```toml
+serve-path = "D:/Share"      # 共享目录
+bind = "0.0.0.0"             # 监听地址（也可写 ["0.0.0.0", "::"]）
+port = 5000                  # 端口
+db = "share-server.db"       # SQLite 数据库
+admin-password = "admin123"  # 首次初始化管理员密码
+log-file = "share-server.log"
+```
+
+- 配置文件优先级：`-c/--config <file>`（或 `DUFS_CONFIG`）> 程序目录下的 `config.toml`；`config.toml` 不存在时退回默认值 / 命令行参数。
+- 命令行参数 / `DUFS_*` 环境变量仍然生效，并覆盖配置文件中的同名项。
+- `config.toml` 中的相对路径（`serve-path`、`db`、`log-file`、`tls-cert`、`tls-key`、`assets`）一律相对于 `config.toml` 所在目录解析，不受启动时工作目录影响（适合注册为服务 / 计划任务）；`db` 缺省时数据库也默认放在配置文件同目录。
+- 完整配置项见 `server/config.toml.example`；未知配置项或写错位置（如把 `sort` 写在顶层而非 `[set]` 下）会直接报错提示。
+- 仍然兼容原有 YAML 配置（`-c config.yaml`，解析规则不变）。
+
+也可以用命令行参数启动：
+
+```powershell
+# 最简单的用法：共享 D:\Share 目录，监听 0.0.0.0:5000
+.\dist\share-server.exe D:\Share -b 0.0.0.0 -p 5000 --allow-all
+
+# 指定数据库位置与初始管理员密码（首次启动时生效）
+.\dist\share-server.exe D:\Share --db D:\share\data.db --admin-password "YourPass123"
+```
+
+- 首次启动且数据库中没有用户时，会创建管理员 `admin`，密码取 `--admin-password`（或 config.toml 的 `admin-password`）/ 环境变量 `SHARE_ADMIN_PASSWORD`，都没有则为 `admin123`（启动日志会打印提示，请登录后修改）。
+- 数据库默认在配置文件同目录（无配置文件时在当前目录）的 `share-server.db`。**账号、目录权限、会话、操作日志都在其中**，不再使用 `--auth` 规则。
+- **数据库 / 日志 / 配置文件必须放在共享目录之外**：启动时自检发现它们位于 `serve-path` 内会直接报错退出（防止被 Web/WebDAV 下载）。
+- 服务端已默认放开 `--allow-all / --allow-upload / --allow-delete / --allow-search / --allow-archive / --allow-hash`。
+
+**浏览器打开 `http://服务器地址:5000/`** → 自动 302 到 `/__web__/` → 登录页。
+标准 WebDAV 客户端（Windows「映射网络驱动器」、RaiDrive、rclone 等）直接使用 `http://服务器地址:5000/` 与网页端相同的账号密码。
+
+### 3. 客户端安装与首次配置
+
+1. 双击 `ShareClient-Setup.exe`（会弹 UAC 请求管理员权限，用于安装 WinFsp）。
+   - 复制 `ShareClient.exe` 到 `C:\Program Files\ShareClient\`（并清理旧版本遗留的 `rclone.exe`）
+   - 静默安装内嵌的 WinFsp（已安装则跳过）
+   - 写入 `HKCU\...\Run` 开机自启动：`"C:\Program Files\ShareClient\ShareClient.exe" --autostart`
+   - 启动 `ShareClient.exe --setup`，打开浏览器进入本地控制台 `http://127.0.0.1:8678/__client__/`
+2. 在控制台填写：**服务端地址**（如 `http://192.168.1.10:5000`）、**用户名**、**密码**，选择 **挂载盘符**（如 `X:`），点击「保存并连接」。
+   - 客户端先向服务端 `/__api__/login` 验证账号密码，成功后用 Windows DPAPI 加密保存密码并写入配置。
+   - 随后自动启动盘符挂载（`X:`），并跳转到 `http://127.0.0.1:8678/` —— 直接进入服务端文件管理页面，**无需再次登录**。
+3. 以后每次开机：客户端随登录自动启动，自动恢复本地代理与盘符挂载。
+
+### 4. 客户端行为说明
+
+| 项目 | 说明 |
+| --- | --- |
+| 本地端口 | 默认 `8678`（被占用会自动顺延），**仅绑定 `127.0.0.1`** |
+| 免登录代理 | 浏览器访问 `http://127.0.0.1:端口/` → 转发到服务端 Web；每个转发请求自动注入 `Authorization: Basic 账号:密码` |
+| 本地控制台 | `http://127.0.0.1:端口/__client__/`：修改连接设置、查看状态、重新挂载 / 卸载盘符 |
+| 盘符挂载 | 自有 WinFsp 文件系统（`FileSystemName = ShareFS`，卷标 `Share`）通过标准 WebDAV 读写服务端；由客户端守护，挂载线程异常退出会自动重试（间隔 5 秒），服务端短暂不可达后恢复无需重挂 |
+| 挂载引擎 | 客户端内嵌 `winfsp_wrs`（MIT）绑定，运行期依赖系统已安装的 WinFsp（安装程序内嵌 MSI 静默安装）；**不再需要 rclone** |
+| 配置文件 | `%LOCALAPPDATA%\ShareClient\config.json`（密码为 DPAPI 密文）、`client.log` |
+
+客户端命令行参数（一般不需要手动使用）：
+
+```
+ShareClient.exe               启动服务（未配置时自动打开控制台）
+ShareClient.exe --autostart   开机自启动（静默运行）
+ShareClient.exe --setup       打开本地控制台页面（若已运行则唤起现有实例的控制台）
+```
+
+> 调试用环境变量：`SHARE_CLIENT_NO_BROWSER=1` 时不自动打开浏览器；`LOCALAPPDATA` 可用于隔离配置目录（便于多实例/测试）。
+
+卸载：结束 `ShareClient.exe`，删除 `C://Program Files\ShareClient`、`%LOCALAPPDATA%\ShareClient`，并删除注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下的 `ShareClient`（详见 `docs/install-deploy.md` 4.6）。
+
+---
+
+## 三、服务端 Web（Budding）
+
+静态文件全部内嵌进 `share-server.exe`（`include_str!/include_bytes!`），由服务端在 `/__web__/` 下提供：
+
+| 路径 | 说明 |
+| --- | --- |
+| `/__web__/` | `index.html`：加载 Budding 运行时（`budding.js` / `budding.css` / 图标字体）与 `app.js` |
+| `/__web__/app.js` | 启动逻辑：`/__api__/me` 判断登录 → 渲染登录页或管理后台壳（`admin` 组件 + hash 路由） |
+| `/__web__/pages/login.json` | 登录页（POST `/__api__/login`，成功后重新挂载应用） |
+| `/__web__/pages/files.json` | 文件管理：面包屑（hash query `#/?path=/dir`）、上传（多选、选择后立即上传）、新建文件夹、重命名、删除（确认框） |
+| `/__web__/pages/admin-overview.json` | 管理员概览：统计卡片（用户数、日志数、近 24h 操作）、我的权限、快捷入口 |
+| `/__web__/pages/admin-users.json` | 用户与权限：列表、新建、编辑（角色 / 改密 / 目录权限）、删除 |
+| `/__web__/pages/admin-logs.json` | 操作日志：分页表格（`page` / `perPage`），按用户、方法筛选 |
+
+- 普通用户登录后只有「文件」页（按 SQLite 中配置的目录权限访问）；管理员额外拥有概览、用户与权限、操作日志。
+- 权限文本格式：每行一条 `/路径:rw` 或 `/路径:ro`（只写路径默认只读）；路径为相对共享根目录的虚拟路径；管理员拥有 `/:rw`。
+- 登录态：`POST /__api__/login` 成功后下发 `dufs_sid` HttpOnly Cookie（7 天），同时支持 `Authorization: Bearer <token>`；文件下载直接走原路径（会话 Cookie 或 Basic 均可）。
+
+### 服务端 JSON API 摘要（前缀 `/__api__`）
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `POST login` / `POST logout` | 登录（`{username,password}`）/ 退出 |
+| `GET me` | 当前用户 `{username,is_admin,perms}` |
+| `GET files?path=/dir` | 列目录（按 GET 权限过滤）：`{path,parent,can_write,items:[{name,path,is_dir,size,ext,can_write,can_delete,url,size_text,mtime_text}]}` |
+| `POST files/mkdir` | `{path}` 或 `{name,parent}`，需目标 PUT 权限 |
+| `POST files/upload?path=/dir` | `multipart/form-data`（字段名任意，取 `filename` 基名），需目录 PUT 权限 |
+| `POST files/rename` | `{from,to}`（完整虚拟路径），需源/目标 PUT 权限 |
+| `POST files/delete` | `{path}`，文件或目录（目录递归删除），需 DELETE 权限 |
+| `GET admin/users` / `POST admin/users` | 用户列表 / 新建 `{username,password,role_mode|is_admin,perms_text|perms}` |
+| `PUT admin/users` | 按用户名修改 `{username,password?,role_mode?,perms_text?}` |
+| `PUT|DELETE admin/users/:id` | 按 id 修改 / 删除（保护：不能删除自己、至少保留一个管理员） |
+| `GET admin/logs?page&perPage&username&method` | 分页日志 `{total,items,limit,offset}` |
+| `GET admin/stats` | `{users,logs,recent_24h,username,is_admin,perms,perms_text}` |
+
+统一响应信封：`{code:0,msg:"ok",data}` 成功；失败 `{code:<http status>,msg,data:null}`。
+
+### 操作日志
+
+业务请求都会写入 `logs` 表：时间、用户（未登录为空）、方法、路径、状态码、来源 IP。其中：
+- 文件与 WebDAV 访问（GET/HEAD/PROPFIND/PUT/DELETE/MKCOL/MOVE/COPY…）全部记录；
+- `/__api__/*` 只记录会改变状态的操作（POST/PUT/DELETE，如上传、新建目录、重命名、删除、用户管理、登录），跳过列表 / 状态查询等只读 GET；`POST /__api__/logout`、`/__web__/*`、`/favicon.ico` 与浏览器访问根 `/` 的跳转不记录。
+
+---
+
+## 四、实现要点
+
+- **鉴权热更新**：`AuthHandle(ArcSwap<AccessControl>)` 包装原 dufs 的 `AccessControl`；账号/权限变更后由 `store.auth_rules()` 生成 dufs 语法规则重建并原子替换，无需重启服务。
+- **会话优先**：`Server::handle` 中先看 Cookie / Bearer 会话（`access_for_user`），没有才走 dufs 原生 Basic/Digest guard；任务本地变量 `REQ_USER` 把登录用户带到请求日志里。
+- **Web 与 API 拦截**：`__web__/*`、`__api__/*` 在鉴权前处理；浏览器访问根 `/`（`Accept: text/html` 且无 query）302 到 `/__web__/`。
+- **客户端免登录**：本地代理为每个转发到服务端的请求注入 Basic 认证头，因此服务端所有页面、接口与下载在浏览器中都已是登录状态；服务端会话 Cookie 也原样透传。
+- **盘符挂载**：客户端内嵌自有 WinFsp 文件系统（`clients/windows-winfsp/src/fs.rs`），用标准 WebDAV 完成 `PROPFIND / GET / PUT / MKCOL / DELETE / MOVE`；文件打开时载入内存、关闭时整文件写回（M1 取舍）；每个挂载运行在独立线程与独立 tokio runtime 中，回调经 `catch_unwind` 防护；挂载管理器负责启动、失败重试与守护。
+- **Windows 路径兼容**：服务端在 Windows 上按大小写不敏感匹配真实目录项名（同时保留对请求路径与 canonical 目标的权限双校验），避免 Explorer / Office 以不同大小写访问时被误判为 403。
+
+## 五、已知限制（MVP）
+
+- 客户端本地代理与登录校验目前仅支持 `http://` 服务端（客户端未编译 TLS 依赖，填写 `https://` 会在保存配置时被拒绝；后续可加 rustls）。
+- 挂载采用自有 WinFsp 文件系统（M1）：文件打开时整体读入内存、关闭时整文件上传，不缓存目录/元数据，不支持多句柄并发写合并（最后写入生效）；卷容量为占位值（1 TiB / 512 GiB）。详见 `docs/install-deploy.md` 第 8 节。
+- 未提供回收站 / 历史版本 / 分享链接 / 配额 / 断点续传（规划在 M2，见 `docs/multi-client-mvp-plan.md`）。
+- 未提供独立卸载程序与自动更新（见 `docs/install-deploy.md` 4.5 / 4.6）。
+- Budding 页面未使用第三方 Pack（无图表 / PDF 预览等扩展，文件预览依赖浏览器直接打开下载链接）。

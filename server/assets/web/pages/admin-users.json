@@ -1,0 +1,183 @@
+{
+  "type": "query-table",
+  "id": "usersTable",
+  "source": { "method": "GET", "url": "/__api__/admin/users" },
+  "props": {
+    "title": "用户与权限",
+    "pagination": false,
+    "rowKey": "id",
+    "density": "compact",
+    "emptyText": "暂无用户",
+    "columns": [
+      { "key": "username", "label": "用户名" },
+      {
+        "key": "is_admin",
+        "label": "角色",
+        "width": 130,
+        "body": {
+          "type": "chip",
+          "props": { "text": "${record.role_text}", "color": "${record.is_admin ? 'primary' : 'default'}", "variant": "tonal", "size": "small" }
+        }
+      },
+      {
+        "key": "perms_text",
+        "label": "目录权限",
+        "body": { "type": "text", "props": { "text": "${permSummary(record)}", "size": "small" } }
+      },
+      { "key": "created_text", "label": "创建时间", "width": 170 }
+    ]
+  },
+  "content": {
+    "toolbar": [
+      {
+        "type": "button",
+        "props": { "text": "新建用户", "color": "primary", "prependIcon": "mdi-plus" },
+        "action": {
+          "type": "dialog",
+          "props": { "title": "新建用户" },
+          "content": {
+            "body": [
+              {
+                "type": "form",
+                "props": {
+                  "initialValues": { "role_mode": "user" },
+                  "api": { "method": "POST", "url": "/__api__/admin/users" },
+                  "successMessage": "用户已创建",
+                  "onSuccess": [
+                    { "type": "invoke", "props": { "component": "usersTable", "command": "reload" } },
+                    { "type": "close" }
+                  ]
+                },
+                "body": [
+                  {
+                    "type": "input-text",
+                    "props": { "name": "username", "label": "用户名", "required": true, "autofocus": true, "hint": "不能包含冒号与 @ 符号，长度至少 2 位" }
+                  },
+                  {
+                    "type": "input-text",
+                    "props": { "name": "password", "label": "密码", "type": "password", "revealable": true, "required": true, "hint": "长度至少 4 位" }
+                  },
+                  {
+                    "type": "select",
+                    "props": {
+                      "name": "role_mode",
+                      "label": "角色",
+                      "required": true,
+                      "items": [
+                        { "label": "普通用户（按目录授权）", "value": "user" },
+                        { "label": "管理员（拥有全部权限）", "value": "admin" }
+                      ]
+                    }
+                  },
+                  {
+                    "type": "textarea",
+                    "props": {
+                      "name": "perms_text",
+                      "label": "目录权限（仅普通用户生效）",
+                      "rows": 3,
+                      "placeholder": "/pub:ro\n/docs:rw\n/share:ro",
+                      "hint": "每行一条：/路径:ro 只读，/路径:rw 读写；不写权限后缀默认为只读。不配置则无法访问任何文件"
+                    }
+                  }
+                ]
+              }
+            ],
+            "footer": [
+              { "type": "button", "props": { "text": "取消", "variant": "outlined" }, "action": { "type": "close" } },
+              { "type": "button", "props": { "text": "创建", "color": "primary" }, "action": { "type": "submit" } }
+            ]
+          }
+        }
+      }
+    ],
+    "rowActions": [
+      {
+        "type": "button",
+        "props": { "text": "编辑", "variant": "text", "size": "small", "density": "compact" },
+        "action": {
+          "type": "dialog",
+          "props": { "title": "编辑用户", "data": { "record": "${record}" } },
+          "content": {
+            "body": [
+              {
+                "type": "form",
+                "props": {
+                  "initialValues": "${record}",
+                  "api": { "method": "PUT", "url": "/__api__/admin/users" },
+                  "successMessage": "已保存",
+                  "onSuccess": [
+                    { "type": "invoke", "props": { "component": "usersTable", "command": "reload" } },
+                    { "type": "close" }
+                  ]
+                },
+                "body": [
+                  {
+                    "type": "input-text",
+                    "props": { "name": "username", "label": "用户名", "readonly": true }
+                  },
+                  {
+                    "type": "input-text",
+                    "props": { "name": "password", "label": "新密码", "type": "password", "revealable": true, "hint": "留空表示不修改密码；修改后该用户已登录的网页会话将失效" }
+                  },
+                  {
+                    "type": "select",
+                    "props": {
+                      "name": "role_mode",
+                      "label": "角色",
+                      "required": true,
+                      "items": [
+                        { "label": "普通用户（按目录授权）", "value": "user" },
+                        { "label": "管理员（拥有全部权限）", "value": "admin" }
+                      ]
+                    }
+                  },
+                  {
+                    "type": "textarea",
+                    "props": {
+                      "name": "perms_text",
+                      "label": "目录权限（仅普通用户生效）",
+                      "rows": 4,
+                      "placeholder": "/pub:ro\n/docs:rw",
+                      "hint": "每行一条：/路径:ro 只读，/路径:rw 读写；不写权限后缀默认为只读"
+                    }
+                  }
+                ]
+              }
+            ],
+            "footer": [
+              { "type": "button", "props": { "text": "取消", "variant": "outlined" }, "action": { "type": "close" } },
+              { "type": "button", "props": { "text": "保存", "color": "primary" }, "action": { "type": "submit" } }
+            ]
+          }
+        }
+      },
+      {
+        "type": "button",
+        "props": { "text": "删除", "variant": "text", "size": "small", "color": "error", "density": "compact" },
+        "onEvent": {
+          "click": {
+            "actions": [
+              {
+                "type": "confirm",
+                "props": {
+                  "title": "确认删除用户",
+                  "content": "确定删除用户「${record.username}」吗？删除后该账号将无法登录，且不可恢复。",
+                  "confirmText": "删除",
+                  "color": "error"
+                }
+              },
+              {
+                "type": "request",
+                "props": {
+                  "api": { "method": "DELETE", "url": "/__api__/admin/users/${record.id}" },
+                  "messages": { "success": "已删除" }
+                }
+              },
+              { "type": "invoke", "props": { "component": "usersTable", "command": "reload" } }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

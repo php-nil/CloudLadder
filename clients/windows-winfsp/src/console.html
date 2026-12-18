@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ShareClient 本地控制台</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; background: #f2f4f7; color: #1f2937; }
+  .wrap { max-width: 640px; margin: 0 auto; padding: 28px 16px 48px; }
+  .head { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+  .logo { width: 44px; height: 44px; border-radius: 12px; background: linear-gradient(135deg, #1565c0, #42a5f5); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 22px; }
+  .head h1 { font-size: 20px; margin: 0; }
+  .head p { margin: 2px 0 0; font-size: 12px; color: #6b7280; }
+  .card { background: #fff; border-radius: 14px; padding: 20px; box-shadow: 0 1px 3px rgba(16,24,40,.08), 0 1px 2px rgba(16,24,40,.04); margin-bottom: 16px; }
+  .card h2 { font-size: 15px; margin: 0 0 14px; }
+  label { display: block; font-size: 13px; color: #374151; margin: 12px 0 5px; font-weight: 500; }
+  input[type=text], input[type=password], select { width: 100%; padding: 9px 11px; font-size: 14px; border: 1px solid #d1d5db; border-radius: 9px; outline: none; background: #fff; }
+  input:focus, select:focus { border-color: #1565c0; box-shadow: 0 0 0 3px rgba(21,101,192,.14); }
+  .row { display: flex; gap: 12px; }
+  .row > div { flex: 1; }
+  .hint { font-size: 12px; color: #6b7280; margin-top: 5px; line-height: 1.5; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; padding: 9px 18px; border-radius: 9px; border: 0; font-size: 14px; cursor: pointer; font-weight: 500; }
+  .btn-primary { background: #1565c0; color: #fff; }
+  .btn-primary:hover { background: #1257a6; }
+  .btn-outline { background: #fff; color: #1565c0; border: 1px solid #b9cdea; }
+  .btn-outline:hover { background: #f0f6ff; }
+  .btn-sm { padding: 7px 13px; font-size: 13px; }
+  .actions { display: flex; gap: 10px; margin-top: 18px; flex-wrap: wrap; align-items: center; }
+  .status-row { display: flex; justify-content: space-between; font-size: 13px; padding: 7px 0; border-bottom: 1px dashed #e5e7eb; gap: 12px; }
+  .status-row:last-child { border-bottom: 0; }
+  .status-row .k { color: #6b7280; flex: none; }
+  .status-row .v { text-align: right; word-break: break-all; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
+  .dot.on { background: #16a34a; } .dot.off { background: #9ca3af; }
+  .msg { margin-top: 14px; padding: 10px 12px; border-radius: 9px; font-size: 13px; display: none; }
+  .msg.ok { display: block; background: #ecfdf3; color: #166534; border: 1px solid #b7ebc9; }
+  .msg.err { display: block; background: #fef2f2; color: #991b1b; border: 1px solid #f5c2c2; }
+  .first-tip { background: #fff8e6; border: 1px solid #f3dca0; color: #7a5b12; font-size: 13px; padding: 10px 12px; border-radius: 9px; margin-bottom: 16px; line-height: 1.6; display: none; }
+  .foot { text-align: center; font-size: 12px; color: #9ca3af; margin-top: 8px; }
+  a.link { color: #1565c0; text-decoration: none; }
+  a.link:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="head">
+    <div class="logo">&#128193;</div>
+    <div>
+      <h1>ShareClient 本地控制台</h1>
+      <p>本地免登录代理 &middot; WebDAV 盘符挂载</p>
+    </div>
+  </div>
+
+  <div class="first-tip" id="firstTip">
+    首次使用：请填写文件共享服务的地址与账号密码。保存后，本机浏览器访问
+    <b>http://127.0.0.1:<span id="tipPort">-</span>/</b> 将自动登录到服务端的文件管理页面。
+  </div>
+
+  <div class="card">
+    <h2>运行状态</h2>
+    <div id="statusBox">
+      <div class="status-row"><span class="k">配置文件</span><span class="v" id="stConfigured">-</span></div>
+      <div class="status-row"><span class="k">服务端</span><span class="v" id="stServer">-</span></div>
+      <div class="status-row"><span class="k">账号</span><span class="v" id="stUser">-</span></div>
+      <div class="status-row"><span class="k">本地访问地址</span><span class="v" id="stPort">-</span></div>
+      <div class="status-row"><span class="k">盘符挂载</span><span class="v" id="stMount">-</span></div>
+    </div>
+    <div class="actions">
+      <a class="btn btn-outline btn-sm" id="openWeb" href="/" target="_blank" rel="noopener">打开文件共享</a>
+      <button class="btn btn-outline btn-sm" id="btnRemount" type="button">重新挂载</button>
+      <button class="btn btn-outline btn-sm" id="btnUnmount" type="button">卸载盘符</button>
+      <button class="btn btn-outline btn-sm" id="btnRefresh" type="button">刷新状态</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2 id="formTitle">连接设置</h2>
+    <div class="row">
+      <div>
+        <label for="server">服务端地址</label>
+        <input id="server" type="text" placeholder="例如 http://192.168.1.10:5000" autocomplete="off" spellcheck="false" />
+        <div class="hint">文件共享服务端的访问地址（dufs 服务监听的地址与端口）</div>
+      </div>
+    </div>
+    <div class="row">
+      <div>
+        <label for="username">用户名</label>
+        <input id="username" type="text" placeholder="请输入账号" autocomplete="username" spellcheck="false" />
+      </div>
+      <div>
+        <label for="password">密码</label>
+        <input id="password" type="password" placeholder="请输入密码" autocomplete="current-password" />
+      </div>
+    </div>
+    <div class="row">
+      <div>
+        <label for="drive">挂载盘符</label>
+        <select id="drive"></select>
+        <div class="hint">选择「不挂载盘符」时仅提供本地网页代理；挂载需要本机已安装 WinFsp（安装包已附带）</div>
+      </div>
+    </div>
+    <div class="hint" id="pwHint" style="display:none">密码留空表示不修改已保存的密码。</div>
+    <div class="actions">
+      <button class="btn btn-primary" id="btnSave" type="button">保存并连接</button>
+    </div>
+    <div class="msg" id="msg"></div>
+  </div>
+
+  <div class="foot">ShareClient v0.1.0 &middot; 本地端口仅监听 127.0.0.1，仅本机可访问</div>
+</div>
+
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var DRIVES = ['X:', 'Y:', 'Z:', 'W:', 'V:', 'U:', 'T:', 'S:', 'R:', 'Q:', 'P:', 'O:', 'N:', 'M:', 'L:', 'K:', 'J:', 'I:', 'H:', 'G:', 'F:', 'E:', 'D:'];
+  var state = { configured: false, hasSaved: false };
+
+  function initDrives(current) {
+    var sel = $('drive');
+    sel.innerHTML = '';
+    var opt0 = document.createElement('option');
+    opt0.value = '';
+    opt0.textContent = '不挂载盘符（仅网页代理）';
+    sel.appendChild(opt0);
+    DRIVES.forEach(function (d) {
+      var o = document.createElement('option');
+      o.value = d;
+      o.textContent = d + ' 盘';
+      sel.appendChild(o);
+    });
+    sel.value = current || '';
+  }
+
+  function showMsg(text, ok) {
+    var el = $('msg');
+    el.textContent = text;
+    el.className = 'msg ' + (ok ? 'ok' : 'err');
+  }
+
+  function loadStatus() {
+    return fetch('/__client__/api/status', { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (s) {
+        state.configured = !!s.configured;
+        state.hasSaved = !!s.configured;
+        $('stConfigured').textContent = s.configured ? '已配置' : '未配置（首次使用）';
+        $('stServer').textContent = s.server || '-';
+        $('stUser').textContent = s.username || '-';
+        $('stPort').textContent = 'http://127.0.0.1:' + s.port + '/';
+        $('tipPort').textContent = s.port;
+        var mountEl = $('stMount');
+        if (!s.mount_enabled) {
+          mountEl.textContent = '未开启';
+        } else {
+            mountEl.innerHTML = '<span class="dot ' + (s.mounted ? 'on' : 'off') + '"></span>' +
+            (s.mounted ? '已挂载到 ' + s.drive :
+              '未挂载' + (!s.winfsp ? '（未安装 WinFsp）' :
+                (s.mount_error ? '（' + s.mount_error + '）' : '（' + s.drive + '，挂载中或等待服务端可用）')));
+        }
+        $('firstTip').style.display = s.configured ? 'none' : 'block';
+        $('formTitle').textContent = s.configured ? '修改连接设置' : '首次连接设置';
+        $('pwHint').style.display = s.configured ? 'block' : 'none';
+        if (s.configured) {
+          $('server').value = s.server || '';
+          $('username').value = s.username || '';
+          $('drive').value = s.mount_enabled ? (s.drive || 'X:') : '';
+          $('password').value = '';
+          $('password').placeholder = '留空表示不修改密码';
+        } else if (!$('drive').options.length) {
+          initDrives('X:');
+        }
+        return s;
+      })
+      .catch(function () {
+        $('stConfigured').textContent = '无法连接本地服务';
+      });
+  }
+
+  function save() {
+    var server = $('server').value.trim();
+    var username = $('username').value.trim();
+    var password = $('password').value;
+    var drive = $('drive').value;
+    if (!server) { showMsg('请填写服务端地址', false); return; }
+    if (!username) { showMsg('请填写用户名', false); return; }
+    if (!password && !state.hasSaved) { showMsg('请填写密码', false); return; }
+    $('btnSave').disabled = true;
+    $('btnSave').textContent = '正在验证并保存…';
+    fetch('/__client__/api/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ server: server, username: username, password: password, mount_enabled: !!drive, drive: drive })
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        $('btnSave').disabled = false;
+        $('btnSave').textContent = '保存并连接';
+        if (j && j.ok) {
+          showMsg(j.msg || '已保存', true);
+          var wasConfigured = state.configured;
+          loadStatus();
+          if (!wasConfigured) {
+            setTimeout(function () { window.location.href = '/'; }, 600);
+          }
+        } else {
+          showMsg((j && j.msg) || '保存失败', false);
+        }
+      })
+      .catch(function (e) {
+        $('btnSave').disabled = false;
+        $('btnSave').textContent = '保存并连接';
+        showMsg('保存失败：' + (e && e.message ? e.message : e), false);
+      });
+  }
+
+  function post(path) {
+    return fetch(path, { method: 'POST' }).then(function (r) { return r.json(); }).then(function () { loadStatus(); });
+  }
+
+  document.addEventListener('DOMContentLoaded', function () {
+    initDrives('X:');
+    $('btnSave').addEventListener('click', save);
+    $('btnRefresh').addEventListener('click', loadStatus);
+    $('btnRemount').addEventListener('click', function () { post('/__client__/api/remount'); });
+    $('btnUnmount').addEventListener('click', function () { post('/__client__/api/unmount'); });
+    $('password').addEventListener('keydown', function (e) { if (e.key === 'Enter') save(); });
+    $('openWeb').addEventListener('click', function (e) {
+      if (!state.configured) { e.preventDefault(); showMsg('请先保存连接设置', false); }
+    });
+    loadStatus();
+    setInterval(function () { if (!document.hidden) loadStatus(); }, 4000);
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,351 @@
+/* Budding 内建图标子集：由 scripts/build-embed-icons.mjs 生成，勿手改。 */
+@font-face {
+  font-family: "Budding Icons";
+  src: url("./budding-icons.woff2") format("woff2");
+  font-weight: normal;
+  font-style: normal;
+  font-display: block;
+}
+
+.mdi:before,
+.mdi-set {
+  display: inline-block;
+  font: normal normal normal 24px/1 "Budding Icons";
+  font-size: inherit;
+  text-rendering: auto;
+  line-height: inherit;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.mdi-account-outline::before {
+  content: "\F0013";
+}
+
+.mdi-alert::before {
+  content: "\F0026";
+}
+
+.mdi-alert-circle::before {
+  content: "\F0028";
+}
+
+.mdi-apple-keyboard-command::before {
+  content: "\F0633";
+}
+
+.mdi-apple-keyboard-control::before {
+  content: "\F0634";
+}
+
+.mdi-apple-keyboard-option::before {
+  content: "\F0635";
+}
+
+.mdi-apple-keyboard-shift::before {
+  content: "\F0636";
+}
+
+.mdi-archive-outline::before {
+  content: "\F120E";
+}
+
+.mdi-arrow-down::before {
+  content: "\F0045";
+}
+
+.mdi-arrow-left::before {
+  content: "\F004D";
+}
+
+.mdi-arrow-right::before {
+  content: "\F0054";
+}
+
+.mdi-arrow-up::before {
+  content: "\F005D";
+}
+
+.mdi-backspace::before {
+  content: "\F006E";
+}
+
+.mdi-cached::before {
+  content: "\F00E8";
+}
+
+.mdi-calendar::before {
+  content: "\F00ED";
+}
+
+.mdi-check::before {
+  content: "\F012C";
+}
+
+.mdi-check-circle::before {
+  content: "\F05E0";
+}
+
+.mdi-checkbox-blank-outline::before {
+  content: "\F0131";
+}
+
+.mdi-checkbox-marked::before {
+  content: "\F0132";
+}
+
+.mdi-chevron-double-left::before {
+  content: "\F013D";
+}
+
+.mdi-chevron-double-right::before {
+  content: "\F013E";
+}
+
+.mdi-chevron-down::before {
+  content: "\F0140";
+}
+
+.mdi-chevron-left::before {
+  content: "\F0141";
+}
+
+.mdi-chevron-right::before {
+  content: "\F0142";
+}
+
+.mdi-chevron-up::before {
+  content: "\F0143";
+}
+
+.mdi-circle::before {
+  content: "\F0765";
+}
+
+.mdi-circle-outline::before {
+  content: "\F0766";
+}
+
+.mdi-clock-outline::before {
+  content: "\F0150";
+}
+
+.mdi-close::before {
+  content: "\F0156";
+}
+
+.mdi-close-circle::before {
+  content: "\F0159";
+}
+
+.mdi-cloud-upload::before {
+  content: "\F0167";
+}
+
+.mdi-cog::before {
+  content: "\F0493";
+}
+
+.mdi-content-copy::before {
+  content: "\F018F";
+}
+
+.mdi-cube-outline::before {
+  content: "\F01A7";
+}
+
+.mdi-docker::before {
+  content: "\F0868";
+}
+
+.mdi-dots-horizontal::before {
+  content: "\F01D8";
+}
+
+.mdi-eye::before {
+  content: "\F0208";
+}
+
+.mdi-eye-off::before {
+  content: "\F0209";
+}
+
+.mdi-eyedropper::before {
+  content: "\F020A";
+}
+
+.mdi-file-document::before {
+  content: "\F0219";
+}
+
+.mdi-filter-outline::before {
+  content: "\F0233";
+}
+
+.mdi-folder-outline::before {
+  content: "\F0256";
+}
+
+.mdi-format-list-bulleted::before {
+  content: "\F0279";
+}
+
+.mdi-fullscreen::before {
+  content: "\F0293";
+}
+
+.mdi-fullscreen-exit::before {
+  content: "\F0294";
+}
+
+.mdi-harddisk::before {
+  content: "\F02CA";
+}
+
+.mdi-image-outline::before {
+  content: "\F0976";
+}
+
+.mdi-information::before {
+  content: "\F02FC";
+}
+
+.mdi-keyboard-return::before {
+  content: "\F0311";
+}
+
+.mdi-keyboard-space::before {
+  content: "\F1050";
+}
+
+.mdi-lan::before {
+  content: "\F0317";
+}
+
+.mdi-lock-outline::before {
+  content: "\F0341";
+}
+
+.mdi-magnify::before {
+  content: "\F0349";
+}
+
+.mdi-menu::before {
+  content: "\F035C";
+}
+
+.mdi-menu-down::before {
+  content: "\F035D";
+}
+
+.mdi-menu-right::before {
+  content: "\F035F";
+}
+
+.mdi-minus::before {
+  content: "\F0374";
+}
+
+.mdi-minus-box::before {
+  content: "\F0375";
+}
+
+.mdi-open-in-new::before {
+  content: "\F03CC";
+}
+
+.mdi-page-first::before {
+  content: "\F0600";
+}
+
+.mdi-page-last::before {
+  content: "\F0601";
+}
+
+.mdi-palette::before {
+  content: "\F03D8";
+}
+
+.mdi-paperclip::before {
+  content: "\F03E2";
+}
+
+.mdi-pause::before {
+  content: "\F03E4";
+}
+
+.mdi-pencil::before {
+  content: "\F03EB";
+}
+
+.mdi-play::before {
+  content: "\F040A";
+}
+
+.mdi-plus::before {
+  content: "\F0415";
+}
+
+.mdi-pulse::before {
+  content: "\F0430";
+}
+
+.mdi-puzzle::before {
+  content: "\F0431";
+}
+
+.mdi-radiobox-blank::before {
+  content: "\F043D";
+}
+
+.mdi-radiobox-marked::before {
+  content: "\F043E";
+}
+
+.mdi-shield-outline::before {
+  content: "\F0499";
+}
+
+.mdi-star::before {
+  content: "\F04CE";
+}
+
+.mdi-star-half-full::before {
+  content: "\F04D0";
+}
+
+.mdi-star-outline::before {
+  content: "\F04D2";
+}
+
+.mdi-unfold-more-horizontal::before {
+  content: "\F054F";
+}
+
+.mdi-view-dashboard::before {
+  content: "\F056E";
+}
+
+.mdi-volume-high::before {
+  content: "\F057E";
+}
+
+.mdi-volume-low::before {
+  content: "\F057F";
+}
+
+.mdi-volume-medium::before {
+  content: "\F0580";
+}
+
+.mdi-volume-variant-off::before {
+  content: "\F0E08";
+}
+
+.mdi-web::before {
+  content: "\F059F";
+}
+
+.mdi-wrench::before {
+  content: "\F05B7";
+}

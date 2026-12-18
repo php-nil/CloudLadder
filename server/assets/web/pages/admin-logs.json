@@ -1,0 +1,175 @@
+{
+  "type": "query-table",
+  "id": "logsTable",
+  "source": {
+    "method": "GET",
+    "url": "/__api__/admin/logs"
+  },
+  "props": {
+    "title": "操作日志",
+    "rowKey": "id",
+    "perPage": 20,
+    "perPageOptions": [
+      20,
+      50,
+      100
+    ],
+    "density": "compact",
+    "emptyText": "暂无日志记录",
+    "paramNames": {
+      "page": "page",
+      "perPage": "perPage"
+    },
+    "columns": [
+      {
+        "key": "time_text",
+        "label": "时间",
+        "width": 168
+      },
+      {
+        "key": "username",
+        "label": "用户",
+        "width": 120
+      },
+      {
+        "key": "method",
+        "label": "方法",
+        "width": 110,
+        "body": {
+          "type": "chip",
+          "props": {
+            "text": "${record.method}",
+            "size": "small",
+            "variant": "tonal",
+            "color": "${methodColor(record.method)}"
+          }
+        }
+      },
+      {
+        "key": "path",
+        "label": "路径"
+      },
+      {
+        "key": "status",
+        "label": "状态码",
+        "width": 90,
+        "align": "end",
+        "body": {
+          "type": "text",
+          "props": {
+            "text": "${record.status}",
+            "color": "${record.status < 400 ? 'success' : 'error'}",
+            "weight": "medium"
+          }
+        }
+      },
+      {
+        "key": "ip",
+        "label": "来源 IP",
+        "width": 140
+      }
+    ],
+    "filterActionsLayout": "inline"
+  },
+  "content": {
+    "filter": [
+      {
+        "type": "flex",
+        "props": {
+          "gap": 8,
+          "wrap": true,
+          "align": "center"
+        },
+        "body": [
+          {
+            "type": "input-text",
+            "props": {
+              "name": "username",
+              "label": "用户",
+              "placeholder": "按用户名筛选",
+              "clearable": true,
+              "density": "compact"
+            },
+            "style": {
+              "width": "200px"
+            }
+          },
+          {
+            "type": "select",
+            "props": {
+              "name": "method",
+              "label": "方法",
+              "placeholder": "全部方法",
+              "clearable": true,
+              "density": "compact",
+              "items": [
+                {
+                  "label": "GET",
+                  "value": "GET"
+                },
+                {
+                  "label": "HEAD",
+                  "value": "HEAD"
+                },
+                {
+                  "label": "PUT",
+                  "value": "PUT"
+                },
+                {
+                  "label": "POST",
+                  "value": "POST"
+                },
+                {
+                  "label": "DELETE",
+                  "value": "DELETE"
+                },
+                {
+                  "label": "PROPFIND",
+                  "value": "PROPFIND"
+                },
+                {
+                  "label": "MKCOL",
+                  "value": "MKCOL"
+                },
+                {
+                  "label": "COPY",
+                  "value": "COPY"
+                },
+                {
+                  "label": "MOVE",
+                  "value": "MOVE"
+                }
+              ]
+            },
+            "style": {
+              "width": "160px"
+            }
+          }
+        ]
+      }
+    ],
+    "toolbar": [
+      {
+        "type": "button",
+        "props": {
+          "text": "刷新",
+          "variant": "tonal",
+          "prependIcon": "mdi-cached"
+        },
+        "onEvent": {
+          "click": {
+            "actions": [
+              {
+                "type": "invoke",
+                "props": {
+                  "component": "logsTable",
+                  "command": "reload"
+                }
+              }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

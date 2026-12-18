@@ -1,0 +1,74 @@
+{
+  "type": "page",
+  "props": { "maxWidth": 460 },
+  "style": { "minHeight": "100vh", "display": "flex", "flexDirection": "column", "justifyContent": "center", "paddingBottom": "10vh" },
+  "body": [
+    {
+      "type": "wrapper",
+      "className": "text-center mb-6",
+      "body": [
+        { "type": "icon", "props": { "icon": "mdi-web", "size": 60, "color": "primary" } },
+        {
+          "type": "text",
+          "props": { "tag": "h1", "text": "文件共享", "size": "h4", "weight": "bold" },
+          "style": { "marginTop": "8px" }
+        },
+        {
+          "type": "text",
+          "props": { "text": "登录后在线管理文件；WebDAV 客户端可使用相同的账号与密码连接", "size": "body-2", "color": "medium-emphasis" }
+        }
+      ]
+    },
+    {
+      "type": "card",
+      "props": { "variant": "elevated", "rounded": "lg" },
+      "style": { "padding": "8px 4px" },
+      "body": [
+        {
+          "type": "form",
+          "props": {
+            "layout": "vertical",
+            "api": { "method": "POST", "url": "/__api__/login" },
+            "successMessage": false,
+            "onSuccess": [ { "type": "custom", "props": { "name": "afterLogin" } } ]
+          },
+          "body": [
+            {
+              "type": "input-text",
+              "props": {
+                "name": "username",
+                "label": "用户名",
+                "placeholder": "请输入用户名",
+                "prependInnerIcon": "mdi-account-outline",
+                "autocomplete": "username",
+                "required": true
+              }
+            },
+            {
+              "type": "input-text",
+              "props": {
+                "name": "password",
+                "label": "密码",
+                "placeholder": "请输入密码",
+                "type": "password",
+                "revealable": true,
+                "prependInnerIcon": "mdi-lock-outline",
+                "autocomplete": "current-password",
+                "required": true
+              }
+            }
+          ],
+          "content": {
+            "actions": [
+              {
+                "type": "button",
+                "props": { "text": "登录", "color": "primary", "block": true, "size": "large" },
+                "action": { "type": "submit" }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

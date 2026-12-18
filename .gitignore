@@ -1,0 +1,19 @@
+# Rust 构建产物
+**/target/
+
+# 分发产物（由 scripts/build.sh 生成，不进版本库）
+dist/*.exe
+dist/payload/
+
+# 本地测试与调试产物
+tmpshare/
+*.db
+*.db-journal
+*.log
+
+# WorkBuddy 项目数据（本地）
+.workbuddy/
+
+# 系统杂项
+Thumbs.db
+Desktop.ini

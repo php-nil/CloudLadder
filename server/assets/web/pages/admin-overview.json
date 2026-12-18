@@ -1,0 +1,66 @@
+{
+  "type": "page",
+  "id": "overviewPage",
+  "source": { "method": "GET", "url": "/__api__/admin/stats" },
+  "props": { "title": "概览", "subtitle": "服务运行状态与快捷入口", "maxWidth": 1200 },
+  "body": [
+    {
+      "type": "grid",
+      "props": { "columns": 3, "gap": 12 },
+      "body": [
+        {
+          "type": "statistic",
+          "props": { "label": "用户总数", "value": "${users ?? 0}", "suffix": "人", "prependIcon": "mdi-account-outline" }
+        },
+        {
+          "type": "statistic",
+          "props": { "label": "操作日志总数", "value": "${logs ?? 0}", "suffix": "条", "prependIcon": "mdi-format-list-bulleted" }
+        },
+        {
+          "type": "statistic",
+          "props": { "label": "近 24 小时操作", "value": "${recent_24h ?? 0}", "suffix": "次", "prependIcon": "mdi-clock-outline" }
+        }
+      ]
+    },
+    {
+      "type": "card",
+      "props": { "title": "我的账号", "variant": "outlined", "rounded": "lg" },
+      "body": [
+        { "type": "text", "props": { "text": "当前登录：${username ?? ''}（管理员）", "size": "body-2" } },
+        { "type": "text", "props": { "text": "权限范围：${perms_text ?? ''}", "size": "small", "color": "medium-emphasis" }, "style": { "marginTop": "8px" } }
+      ]
+    },
+    {
+      "type": "card",
+      "props": { "title": "快捷入口", "variant": "outlined", "rounded": "lg" },
+      "body": [
+        {
+          "type": "flex",
+          "props": { "gap": 10, "wrap": true },
+          "body": [
+            {
+              "type": "button",
+              "props": { "text": "文件管理", "color": "primary", "prependIcon": "mdi-folder-outline" },
+              "onEvent": { "click": { "actions": [ { "type": "navigate", "props": { "path": "/" } } ] } }
+            },
+            {
+              "type": "button",
+              "props": { "text": "用户与权限", "variant": "tonal", "color": "primary", "prependIcon": "mdi-account-outline" },
+              "onEvent": { "click": { "actions": [ { "type": "navigate", "props": { "path": "/users" } } ] } }
+            },
+            {
+              "type": "button",
+              "props": { "text": "操作日志", "variant": "tonal", "color": "primary", "prependIcon": "mdi-format-list-bulleted" },
+              "onEvent": { "click": { "actions": [ { "type": "navigate", "props": { "path": "/logs" } } ] } }
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "props": { "text": "提示：Windows 资源管理器、「映射网络驱动器」或任意 WebDAV 客户端可使用 http(s)://本机地址:端口/ 连接；账号与权限与网页端一致。", "size": "small", "color": "medium-emphasis" },
+          "style": { "marginTop": "12px" }
+        }
+      ]
+    }
+  ]
+}

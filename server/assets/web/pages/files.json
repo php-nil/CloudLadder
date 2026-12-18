@@ -1,0 +1,252 @@
+{
+  "type": "page",
+  "id": "filesPage",
+  "source": {
+    "method": "GET",
+    "url": "/__api__/files",
+    "params": { "path": "${$route.query.path ?? '/'}" },
+    "reloadOn": [ "${$route.query.path ?? '/'}", "${lastUpload}" ],
+    "write": { "keys": [ "path", "parent", "can_write", "items" ] }
+  },
+  "data": { "lastUpload": null },
+  "props": { "maxWidth": 1200 },
+  "body": [
+    {
+      "type": "flex",
+      "props": { "align": "center", "gap": 8, "wrap": true },
+      "body": [
+        {
+          "type": "button",
+          "props": { "text": "上级", "variant": "text", "size": "small", "prependIcon": "mdi-arrow-up", "density": "compact" },
+          "visibleOn": "${path !== '/'}",
+          "onEvent": {
+            "click": {
+              "actions": [
+                { "type": "navigate", "props": { "path": "/", "query": { "path": "${parent}" } } }
+              ]
+            }
+          }
+        },
+        {
+          "type": "breadcrumbs",
+          "props": { "items": "${dirCrumbs(path)}", "density": "compact" },
+          "style": { "flex": "1 1 auto", "minWidth": "120px" }
+        },
+        {
+          "type": "button",
+          "props": { "text": "刷新", "variant": "text", "size": "small", "prependIcon": "mdi-cached", "density": "compact" },
+          "onEvent": {
+            "click": {
+              "actions": [
+                { "type": "invoke", "props": { "component": "filesPage", "command": "reload" } }
+              ]
+            }
+          }
+        },
+        {
+          "type": "button",
+          "props": { "text": "新建文件夹", "color": "primary", "variant": "tonal", "size": "small", "prependIcon": "mdi-plus", "density": "compact" },
+          "visibleOn": "${can_write && path !== undefined}",
+          "action": {
+            "type": "dialog",
+            "props": { "title": "新建文件夹", "data": { "dirPath": "${path}" } },
+            "content": {
+              "body": [
+                {
+                  "type": "form",
+                  "props": {
+                    "api": {
+                      "method": "POST",
+                      "url": "/__api__/files/mkdir",
+                      "data": { "parent": "${dirPath}", "name": "${name}" }
+                    },
+                    "successMessage": "文件夹已创建",
+                    "onSuccess": [
+                      { "type": "invoke", "props": { "component": "filesPage", "command": "reload" } },
+                      { "type": "close" }
+                    ]
+                  },
+                  "body": [
+                    { "type": "text", "props": { "text": "创建位置：${dirPath}", "size": "small", "color": "medium-emphasis" }, "style": { "marginBottom": "8px" } },
+                    {
+                      "type": "input-text",
+                      "props": {
+                        "name": "name",
+                        "label": "文件夹名称",
+                        "placeholder": "例如：项目资料",
+                        "required": true,
+                        "autofocus": true,
+                        "rules": { "pattern": "^[^/\\\\]+$", "message": "名称不能包含斜杠或反斜杠" }
+                      }
+                    }
+                  ]
+                }
+              ],
+              "footer": [
+                { "type": "button", "props": { "text": "取消", "variant": "outlined" }, "action": { "type": "close" } },
+                { "type": "button", "props": { "text": "创建", "color": "primary" }, "action": { "type": "submit" } }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "flex",
+      "props": { "align": "center", "gap": 10, "wrap": true },
+      "visibleOn": "${can_write && path !== undefined}",
+      "body": [
+        { "type": "text", "props": { "text": "上传到 ${path}：", "size": "small", "color": "medium-emphasis" } },
+        {
+          "type": "file",
+          "props": {
+            "name": "uploadFiles",
+            "label": "选择文件（可多选，选择后立即上传）",
+            "multiple": true,
+            "density": "compact",
+            "uploadApi": {
+              "method": "POST",
+              "url": "/__api__/files/upload?path=${enc(path)}",
+              "write": false
+            },
+            "uploadTarget": "lastUpload",
+            "hint": "上传完成后列表会自动刷新"
+          },
+          "style": { "flex": "1 1 340px" }
+        }
+      ]
+    },
+    {
+      "type": "alert",
+      "props": { "type": "info", "variant": "tonal", "density": "compact", "text": "当前目录为只读权限，只能浏览与下载。" },
+      "hiddenOn": "${can_write || path === undefined}"
+    },
+    {
+      "type": "table",
+      "props": {
+        "items": "${items ?? []}",
+        "rowKey": "path",
+        "pagination": false,
+        "density": "compact",
+        "emptyText": "此目录为空",
+        "actionsLabel": "操作",
+        "columns": [
+          {
+            "key": "name",
+            "label": "名称",
+            "body": {
+              "type": "flex",
+              "props": { "align": "center", "gap": 6 },
+              "body": [
+                { "type": "icon", "props": { "icon": "${fileIcon(record)}", "color": "${fileColor(record)}", "size": "small" } },
+                {
+                  "type": "button",
+                  "props": { "text": "${record.name}", "variant": "text", "size": "small", "color": "primary", "density": "compact" },
+                  "style": { "textTransform": "none" },
+                  "visibleOn": "${record.is_dir}",
+                  "onEvent": {
+                    "click": {
+                      "actions": [
+                        { "type": "navigate", "props": { "path": "/", "query": { "path": "${record.path}" } } }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "type": "link",
+                  "props": { "text": "${record.name}", "href": "${record.url}", "color": "primary", "truncate": true },
+                  "visibleOn": "${!record.is_dir}"
+                }
+              ]
+            }
+          },
+          { "key": "size_text", "label": "大小", "align": "end", "width": 110 },
+          { "key": "mtime_text", "label": "修改时间", "width": 170 }
+        ]
+      },
+      "content": {
+        "rowActions": [
+          {
+            "type": "button",
+            "props": { "text": "重命名", "variant": "text", "size": "small", "density": "compact" },
+            "visibleOn": "${record.can_write}",
+            "action": {
+              "type": "dialog",
+              "props": { "title": "重命名", "data": { "record": "${record}" } },
+              "content": {
+                "body": [
+                  {
+                    "type": "form",
+                    "props": {
+                      "initialValues": "${record}",
+                      "api": {
+                        "method": "POST",
+                        "url": "/__api__/files/rename",
+                        "data": { "from": "${record.path}", "to": "${joinPath(parentOf(record.path), name)}" }
+                      },
+                      "successMessage": "已重命名",
+                      "onSuccess": [
+                        { "type": "invoke", "props": { "component": "filesPage", "command": "reload" } },
+                        { "type": "close" }
+                      ]
+                    },
+                    "body": [
+                      { "type": "text", "props": { "text": "原位置：${record.path}", "size": "small", "color": "medium-emphasis" }, "style": { "marginBottom": "8px" } },
+                      {
+                        "type": "input-text",
+                        "props": {
+                          "name": "name",
+                          "label": "新名称",
+                          "required": true,
+                          "autofocus": true,
+                          "rules": { "pattern": "^[^/\\\\]+$", "message": "名称不能包含斜杠或反斜杠" }
+                        }
+                      }
+                    ]
+                  }
+                ],
+                "footer": [
+                  { "type": "button", "props": { "text": "取消", "variant": "outlined" }, "action": { "type": "close" } },
+                  { "type": "button", "props": { "text": "保存", "color": "primary" }, "action": { "type": "submit" } }
+                ]
+              }
+            }
+          },
+          {
+            "type": "button",
+            "props": { "text": "删除", "variant": "text", "size": "small", "color": "error", "density": "compact" },
+            "visibleOn": "${record.can_delete}",
+            "onEvent": {
+              "click": {
+                "actions": [
+                  {
+                    "type": "confirm",
+                    "props": {
+                      "title": "确认删除",
+                      "content": "${deleteTip(record)}",
+                      "confirmText": "删除",
+                      "cancelText": "取消",
+                      "color": "error"
+                    }
+                  },
+                  {
+                    "type": "request",
+                    "props": {
+                      "api": { "method": "POST", "url": "/__api__/files/delete", "data": { "path": "${record.path}" } },
+                      "messages": { "success": "已删除" }
+                    }
+                  },
+                  { "type": "invoke", "props": { "component": "filesPage", "command": "reload" } }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "text",
+      "props": { "text": "共 ${items ? items.length : 0} 项", "size": "small", "color": "medium-emphasis" }
+    }
+  ]
+}
