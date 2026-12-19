@@ -1,0 +1,66 @@
+# 通云梯 Release：打 tag（v*）触发，全量构建 + 冒烟验证 + 发布 GitHub Release
+# 产物包：CloudLadder-<版本>-windows-x64.zip（服务端 / 客户端 / CLI / 安装器 / 配置模板）
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: 构建并发布 ${{ github.ref_name }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 一键构建全部产物（scripts/build.sh）
+        shell: bash
+        run: bash scripts/build.sh
+
+      - name: 发布前验证 —— CLI 端到端冒烟（78 项）
+        shell: pwsh
+        run: pwsh -NoProfile -File tests/smoke-cli.ps1
+
+      - name: 发布前验证 —— 安装器隔离验证（31 项）
+        shell: pwsh
+        run: pwsh -NoProfile -File tests/test-installer.ps1
+
+      - name: 打包
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $Tag = '${{ github.ref_name }}'
+          $Stage = Join-Path $env:RUNNER_TEMP 'release-stage'
+          New-Item -ItemType Directory -Force -Path $Stage | Out-Null
+          Copy-Item dist/cld-server.exe, dist/cld.exe, dist/cld-cli.exe, dist/CloudLadder-Setup.exe, dist/config.toml.example -Destination $Stage
+          Copy-Item README.md, LICENSE-MIT, LICENSE-APACHE -Destination $Stage
+          $Zip = "CloudLadder-$Tag-windows-x64.zip"
+          Compress-Archive -Path (Join-Path $Stage '*') -DestinationPath $Zip -Force
+          Write-Host "已打包 $Zip"
+          Get-Item $Zip | Select-Object Name, Length
+
+      - name: 创建 GitHub Release 并上传产物
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "通云梯 (CloudLadder) $TAG" \
+            --generate-notes \
+            "CloudLadder-$TAG-windows-x64.zip" \
+            "dist/CloudLadder-Setup.exe#CloudLadder-Setup.exe（Windows 安装器，含卸载程序）" \
+            "dist/cld-server.exe#cld-server.exe（服务端）"

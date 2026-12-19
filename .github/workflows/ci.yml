@@ -1,0 +1,71 @@
+# 通云梯 CI：单元测试 + 全量构建 + 端到端冒烟
+# 说明：仓库为 Windows 优先（MSVC 工具链 + WinFsp 客户端 + 安装器），故统一在 windows-latest 上跑。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: 单元测试（server / cli）
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 服务端单元测试（cargo test --release）
+        working-directory: server
+        run: cargo test --release
+
+      - name: CLI 客户端单元测试（cargo test）
+        working-directory: clients/cli
+        run: cargo test
+
+  build-and-smoke:
+    name: 全量构建 + 端到端冒烟
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 一键构建全部产物（scripts/build.sh）
+        shell: bash
+        run: bash scripts/build.sh
+
+      - name: CLI 端到端冒烟（78 项）
+        shell: pwsh
+        run: pwsh -NoProfile -File tests/smoke-cli.ps1
+
+      - name: 安装器隔离验证（31 项）
+        shell: pwsh
+        run: pwsh -NoProfile -File tests/test-installer.ps1
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: |
+            dist/cld-server.exe
+            dist/cld.exe
+            dist/cld-cli.exe
+            dist/CloudLadder-Setup.exe
+            dist/config.toml.example
+          if-no-files-found: error
+          retention-days: 7
