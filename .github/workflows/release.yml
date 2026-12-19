@@ -25,12 +25,19 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: 安装 WinFsp（winfsp_wrs_sys 编译期需要注册表 InstallDir）
+      - name: 安装 WinFsp（winfsp_wrs_sys 编译期需要注册表 InstallDir 与链接库）
         shell: pwsh
         run: |
           $msi = (Get-ChildItem clients/windows-winfsp/vendor/winfsp-*.msi | Select-Object -First 1).FullName
           if (-not $msi) { throw "未找到 vendor 内的 WinFsp MSI" }
-          Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -Wait
+          $p = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart ADDLOCAL=ALL" -Wait -PassThru
+          Write-Host "msiexec 退出码：$($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "WinFsp 安装失败，退出码 $($p.ExitCode)" }
+          $installDir = (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\WinFsp').InstallDir
+          if (-not (Test-Path (Join-Path $installDir 'lib\winfsp-x64.lib'))) {
+            throw "WinFsp 已安装但缺少链接库：$installDir\lib\winfsp-x64.lib"
+          }
+          Write-Host "WinFsp 就绪：$installDir"
 
       - name: 一键构建全部产物（scripts/build.sh）
         shell: bash
