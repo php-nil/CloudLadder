@@ -1,43 +1,23 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="通云梯 CloudLadder">
   <title>通云梯 (CloudLadder)</title>
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#0B4FB3"/>
-      <stop offset="0.55" stop-color="#1E7BE0"/>
-      <stop offset="1" stop-color="#56B8FF"/>
-    </linearGradient>
-    <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.22"/>
-      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0"/>
-    </linearGradient>
-    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
-      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#062A66" flood-opacity="0.35"/>
-    </filter>
-  </defs>
 
-  <!-- 圆角方形底：深蓝 → 天蓝 -->
-  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#bg)"/>
-  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#glass)"/>
-  <rect x="8" y="8" width="240" height="240" rx="56" fill="none" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="2"/>
+  <!-- 圆角方形底：纯色 -->
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="#1E7BE0"/>
 
-  <!-- 梯子：自左下方向云中斜升（先画，顶部被云遮住，形成“没入云中”的层次） -->
-  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
-    <g stroke="#FFFFFF" stroke-width="14">
-      <path d="M65 165 L99 199"/>
-      <path d="M84 146 L118 180"/>
-      <path d="M103 127 L137 161"/>
-    </g>
-    <g stroke="#D6EBFF" stroke-width="14">
-      <path d="M50 180 L118 112"/>
-      <path d="M84 214 L152 146"/>
-    </g>
+  <!-- 梯子：自左下方向云中斜升，顶部被云遮住 -->
+  <g fill="none" stroke="#FFFFFF" stroke-width="18" stroke-linecap="round">
+    <path d="M54 190 L124 120"/>
+    <path d="M92 228 L162 158"/>
+    <path d="M71.5 172.5 L109.5 210.5"/>
+    <path d="M89 155 L127 193"/>
+    <path d="M106.5 137.5 L144.5 175.5"/>
   </g>
 
-  <!-- 云（上方偏右，压在梯子顶部之上） -->
-  <g fill="#FFFFFF" filter="url(#shadow)" transform="translate(4,-6)">
-    <circle cx="106" cy="112" r="25"/>
-    <circle cx="150" cy="88" r="37"/>
-    <circle cx="192" cy="112" r="27"/>
-    <rect x="83" y="106" width="132" height="42" rx="21"/>
+  <!-- 云（压在梯子顶部之上） -->
+  <g fill="#FFFFFF">
+    <circle cx="104" cy="116" r="28"/>
+    <circle cx="150" cy="90" r="38"/>
+    <circle cx="196" cy="114" r="26"/>
+    <rect x="84" y="106" width="130" height="38" rx="19"/>
   </g>
 </svg>
