@@ -53,9 +53,24 @@ function Remove-TestKey {
   }
 }
 
+# 启动安装/卸载程序并收集输出，失败时打印 stderr 便于定位（静默模式错误走 stderr）
+function Invoke-SetupExe([string]$Exe, [string[]]$ArgList, [string]$Tag) {
+  $outLog = Join-Path $root "$Tag-out.log"
+  $errLog = Join-Path $root "$Tag-err.log"
+  $p = Start-Process -FilePath $Exe -ArgumentList $ArgList -Wait -PassThru `
+        -WindowStyle Hidden -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+  if ($p.ExitCode -ne 0) {
+    Write-Host "--- $Tag stdout ---"
+    Get-Content $outLog -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  $_" }
+    Write-Host "--- $Tag stderr ---"
+    Get-Content $errLog -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  $_" }
+  }
+  return $p
+}
+
 try {
   Write-Host "== 1) 安装（静默） =="
-  $p = Start-Process -FilePath $setup -ArgumentList '--silent' -Wait -PassThru
+  $p = Invoke-SetupExe $setup @('--silent') 'setup'
   Check '安装程序退出码 0' ($p.ExitCode -eq 0) "exit=$($p.ExitCode)"
 
   $client = Join-Path $installDir 'cld.exe'
@@ -118,7 +133,7 @@ try {
   Set-Content -Path (Join-Path $cfgDir 'config.json') -Value '{"server":"http://example"}' -Encoding UTF8
   Set-Content -Path (Join-Path $cfgDir 'client.log') -Value 'log' -Encoding UTF8
 
-  $p = Start-Process -FilePath $uninstaller -ArgumentList '--uninstall','--yes' -Wait -PassThru
+  $p = Invoke-SetupExe $uninstaller @('--uninstall','--yes') 'uninstall-keep'
   Check '卸载程序退出码 0' ($p.ExitCode -eq 0) "exit=$($p.ExitCode)"
   Start-Sleep -Seconds 4
   Check '桌面快捷方式已删除' (-not (Test-Path $desktopLnk))
@@ -128,10 +143,10 @@ try {
   Check '账号配置与日志按选择保留' ((Test-Path (Join-Path $cfgDir 'config.json')) -and (Test-Path (Join-Path $cfgDir 'client.log')))
 
   Write-Host "== 3) 重新安装后带 --purge-config 卸载 =="
-  $p = Start-Process -FilePath $setup -ArgumentList '--silent' -Wait -PassThru
+  $p = Invoke-SetupExe $setup @('--silent') 'setup2'
   Check '重新安装退出码 0' ($p.ExitCode -eq 0)
   Check '重新安装后 cld.exe 与 Uninstall.exe 就位' ((Test-Path $client) -and (Test-Path $uninstaller))
-  $p = Start-Process -FilePath $uninstaller -ArgumentList '--uninstall','--yes','--purge-config' -Wait -PassThru
+  $p = Invoke-SetupExe $uninstaller @('--uninstall','--yes','--purge-config') 'uninstall-purge'
   Check '卸载（清除配置）退出码 0' ($p.ExitCode -eq 0)
   Start-Sleep -Seconds 4
   Check '安装目录已删除' (-not (Test-Path $installDir))
