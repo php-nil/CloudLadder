@@ -39,8 +39,65 @@ function Check([string]$name, [bool]$ok, [string]$detail = '') {
 }
 
 function Read-Shortcut([string]$lnk) {
-  $ws = New-Object -ComObject WScript.Shell
-  return $ws.CreateShortcut($lnk)
+  # 直接解析 .lnk 二进制（MS-SHLLINK）：脚本 COM 的 CreateShortcut 在 ANSI 代码页
+  # 不含中文字符的系统上无法处理中文文件名（CI en-US 实测返回空属性），不能用。
+  $b = [IO.File]::ReadAllBytes($lnk)
+  $flags = [BitConverter]::ToUInt32($b, 0x14)
+  $iconIndex = [BitConverter]::ToInt32($b, 0x38)
+  $pos = 0x4C
+  if ($flags -band 1) { # HasLinkTargetIDList
+    $idListSize = [BitConverter]::ToUInt16($b, $pos)
+    $pos += 2 + $idListSize
+  }
+  $target = ''
+  if ($flags -band 2) { # HasLinkInfo
+    $liSize = [BitConverter]::ToUInt32($b, $pos)
+    $liHeaderSize = [BitConverter]::ToUInt32($b, $pos + 4)
+    $liFlags = [BitConverter]::ToUInt32($b, $pos + 8)
+    if ($liFlags -band 1) { # VolumeIDAndLocalBasePath
+      $lbpOff = [BitConverter]::ToUInt32($b, $pos + 0x10)
+      if ($liHeaderSize -ge 0x24) {
+        $uniOff = [BitConverter]::ToUInt32($b, $pos + 0x20)
+        if ($uniOff -ne 0) {
+          $p = $pos + $uniOff
+          $end = $p
+          while ($end + 1 -lt $b.Length -and ($b[$end] -ne 0 -or $b[$end + 1] -ne 0)) { $end += 2 }
+          $target = [Text.Encoding]::Unicode.GetString($b, $p, $end - $p)
+        }
+      }
+      if (-not $target) {
+        $p = $pos + $lbpOff
+        $end = $p
+        while ($end -lt $b.Length -and $b[$end] -ne 0) { $end++ }
+        $target = [Text.Encoding]::Latin1.GetString($b, $p, $end - $p)
+      }
+    }
+    $pos += $liSize
+  }
+  # StringData：名称（说明）/ 相对路径 / 工作目录 / 参数 / 图标位置
+  $names = @('Description', 'RelativePath', 'WorkingDirectory', 'Arguments', 'IconLocation')
+  $bit = 2; $strings = @{}
+  foreach ($n in $names) {
+    if ($flags -band $bit) {
+      $count = [BitConverter]::ToUInt16($b, $pos)
+      if ($flags -band 0x80) { # IsUnicode
+        $strings[$n] = [Text.Encoding]::Unicode.GetString($b, $pos + 2, $count * 2)
+        $pos += 2 + $count * 2
+      } else {
+        $strings[$n] = [Text.Encoding]::Latin1.GetString($b, $pos + 2, $count)
+        $pos += 2 + $count
+      }
+    }
+    $bit = $bit -shl 1
+  }
+  return [PSCustomObject]@{
+    TargetPath = $target
+    Description = $strings['Description']
+    RelativePath = $strings['RelativePath']
+    WorkingDirectory = $strings['WorkingDirectory']
+    Arguments = $strings['Arguments']
+    IconLocation = if ($strings['IconLocation']) { "{0},{1}" -f $strings['IconLocation'], $iconIndex } else { '' }
+  }
 }
 
 function Get-TestUninstallKey {
