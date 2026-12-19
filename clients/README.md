@@ -5,7 +5,7 @@
 
 | 目录 | 说明 | 状态 |
 | --- | --- | --- |
-| `windows-winfsp/` | Windows 盘符客户端 `cld.exe`（本地免登录代理 + 控制台 + WinFsp 文件系统），自带 `installer/` 与 `vendor/` | 进行中：当前挂载仍是 rclone 脚手架，M1 替换为自有 WinFsp 文件系统 |
+| `windows-winfsp/` | Windows 盘符客户端 `cld.exe`（本地免登录代理 + 控制台 + 自有 WinFsp 文件系统），自带 `installer/` 与 `vendor/` | 可用（M1）：自有 WinFsp 文件系统 + 标准 WebDAV 挂载，已移除 rclone |
 
 后续客户端按需新增（不预先建空目录），例如：`web/`（独立 PWA/SPA）、`cli/`（同步/批量工具）、`desktop-gui/`（壳客户端）、`mobile/` 等——可以用任意语言与框架，不必是 Rust。
 

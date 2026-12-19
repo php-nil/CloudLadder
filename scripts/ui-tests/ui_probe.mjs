@@ -1,8 +1,10 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-const CHROME = process.env.CHROME_BIN || 'C:/Users/note3510/AppData/Local/ms-playwright/chromium-1248/chrome-win64/chrome.exe';
+import path from 'node:path';
+import { CHROME, TMP } from './env.mjs';
 const PORT = 9335; const BASE = process.env.BASE_URL || 'http://127.0.0.1:5055';
-const chrome = spawn(CHROME, [`--remote-debugging-port=${PORT}`, '--user-data-dir=tmpshare/chrome-profile3', '--headless=new', '--no-sandbox', '--disable-gpu', '--window-size=1440,960', 'about:blank'], { stdio: 'ignore' });
+const PROFILE = path.join(TMP, 'chrome-profile3');
+const chrome = spawn(CHROME, [`--remote-debugging-port=${PORT}`, `--user-data-dir=${PROFILE}`, '--headless=new', '--no-sandbox', '--disable-gpu', '--window-size=1440,960', 'about:blank'], { stdio: 'ignore' });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let id = 0; const pending = new Map(); let ws;
 function send(m, p = {}) { const i = ++id; ws.send(JSON.stringify({ id: i, method: m, params: p })); return new Promise((res, rej) => pending.set(i, { res, rej })); }
@@ -34,7 +36,7 @@ async function main() {
   await sleep(1200);
   console.log('after edit active:', await dump());
   console.log('overlays:', await ev(`JSON.stringify([...document.querySelectorAll('.v-overlay')].map(o=>({cls:o.className, active:o.classList.contains('v-overlay--active'), disp:getComputedStyle(o).display, text:o.innerText.slice(0,60), inputs:[...o.querySelectorAll('input,textarea')].map(i=>({v:i.value, type:i.type, nm:i.name, ph:i.placeholder, vis:i.offsetParent!==null, disp:getComputedStyle(i).display}))})))`));
-  fs.writeFileSync('../../tmpshare/probe.png', Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+  fs.writeFileSync(path.join(TMP, 'probe.png'), Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
   ws.close(); chrome.kill();
 }
 main().catch((e) => { console.error(e); try { chrome.kill(); } catch {} });

@@ -19,8 +19,6 @@ const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 
 #[derive(Debug, Clone)]
 pub struct DavEntry {
-    /// 已解码、去掉尾部 `/` 的 href 路径（仅用于解析名字/过滤自身）
-    pub href_path: String,
     /// 条目名（最后一段，已解码）
     pub name: String,
     pub is_dir: bool,
@@ -271,7 +269,6 @@ fn parse_multistatus(xml: &str) -> Result<Vec<DavEntry>, NTSTATUS> {
             .to_string();
         let name = basename_of(&href_path).to_string();
         out.push(DavEntry {
-            href_path,
             name,
             is_dir,
             size,

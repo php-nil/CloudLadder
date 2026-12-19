@@ -5,7 +5,7 @@ Web UI 的自动化冒烟脚本（无 npm 依赖，用 Node 22+ 内置 WebSocket
 ## 使用
 
 1. 先启动服务端（默认假定 `http://127.0.0.1:5055`，Web 管理员 `admin`）。
-2. 运行对应脚本（在 `scripts/ui-tests/` 目录内执行，截图输出到 `tmpshare/shots/`）：
+2. 运行对应脚本（任意工作目录均可，公共路径解析在 `env.mjs`；截图输出到 `<仓库根>/tmpshare/shots/`）：
 
 | 脚本 | 用途 |
 | --- | --- |
@@ -16,6 +16,6 @@ Web UI 的自动化冒烟脚本（无 npm 依赖，用 Node 22+ 内置 WebSocket
 
 ## 环境变量
 
-- `CHROME_BIN`：Chrome/Chromium 可执行文件路径（默认取本机 playwright 缓存路径，可覆盖）。
+- `CHROME_BIN`：Chrome/Chromium/Edge 可执行文件路径（未设置时自动探测系统常见安装位置，找不到则退出并提示）。
 - `BASE_URL`：服务端地址（`ui_proxy_test.mjs` 固定连本地代理 8678）。
-- `ui_test.mjs` 支持把输出目录作为第一个参数传入。
+- `ui_test.mjs` 支持把输出目录作为第一个参数传入（默认 `<仓库根>/tmpshare/shots`）。

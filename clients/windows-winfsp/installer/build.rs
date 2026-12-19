@@ -2,6 +2,36 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../../../assets/brand/app.ico");
     embed_icon();
+    resolve_payload();
+}
+
+/// 安装器内嵌负载（客户端与 WinFsp MSI 的 gzip）路径解析：
+/// 默认取仓库 `dist/payload/`，可用环境变量 `CLD_PAYLOAD_DIR` 覆盖；
+/// 统一转成绝对路径并通过编译期环境变量传给 `main.rs`，避免源码硬编码相对路径。
+fn resolve_payload() {
+    use std::path::PathBuf;
+    println!("cargo:rerun-if-env-changed=CLD_PAYLOAD_DIR");
+    let payload_dir = std::env::var_os("CLD_PAYLOAD_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
+                .join("../../../dist/payload")
+        });
+    for (env_key, file_name) in [
+        ("CLD_PAYLOAD_CLIENT_GZ", "cld.exe.gz"),
+        ("CLD_PAYLOAD_WINFSP_MSI_GZ", "winfsp.msi.gz"),
+    ] {
+        let path = payload_dir.join(file_name);
+        if !path.is_file() {
+            panic!(
+                "缺少安装包负载 {}：请先运行 scripts/build.sh（或 scripts/prepare_payload.py），或用 CLD_PAYLOAD_DIR 指定负载目录",
+                path.display()
+            );
+        }
+        let path = path.canonicalize().unwrap_or(path);
+        println!("cargo:rustc-env={env_key}={}", path.display());
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
 }
 
 /// 用 Windows SDK 的 rc.exe 把 assets/brand/app.ico 编译为资源并链接进安装程序（同时作为 Uninstall.exe 的图标）。

@@ -72,15 +72,20 @@ pub fn normalize_server(input: &str) -> String {
     s
 }
 
-/// 数据目录：%LOCALAPPDATA%\cld
+/// 数据目录：%LOCALAPPDATA%\cld（进程内只初始化/迁移一次）
 pub fn data_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir());
-    let dir = base.join("cld");
-    let _ = std::fs::create_dir_all(&dir);
-    migrate_legacy_dir(&base, &dir);
-    dir
+    static DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DATA_DIR
+        .get_or_init(|| {
+            let base = std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| std::env::temp_dir());
+            let dir = base.join("cld");
+            let _ = std::fs::create_dir_all(&dir);
+            migrate_legacy_dir(&base, &dir);
+            dir
+        })
+        .clone()
 }
 
 /// 旧版（ShareClient 时期）数据目录迁移：config.json / client.log 搬到新目录。

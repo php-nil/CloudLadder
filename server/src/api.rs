@@ -1,128 +1,25 @@
-//! 管理/用户端 JSON API 与内置 Web 前端（budding 静态资源）
-use crate::auth::AccessPaths;
+//! 管理/用户端 JSON API（/__api__/*）。
+//! 会话解析见 `crate::session`，内置 Web 前端静态资源见 `crate::web`。
+use crate::auth::refresh_auth;
+use crate::fs_path::{
+    guard_root_contained, is_valid_request_component, resolve_fs_path, uses_short_name_alias,
+    FsPathResolution,
+};
 use crate::http_utils::body_full;
 use crate::server::{Response, Server, REQ_USER};
-use crate::store::{normalize_perm, normalize_perm_path, PermInfo, SessionUser, Store};
-use crate::utils::{encode_uri, join_within};
+use crate::session::{current_user, set_session_cookie, cookie_token, bearer_token, SESSION_TTL};
+use crate::store::{normalize_perm, normalize_perm_path, PermInfo, SessionUser, UserInfo};
 use anyhow::Result;
-use base64::{engine::general_purpose::STANDARD, Engine as _};
 use bytes::Bytes;
 use headers::{ContentLength, HeaderMapExt};
 use hyper::body::Incoming;
-use hyper::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE, COOKIE, SET_COOKIE};
+use hyper::header::{HeaderValue, CONTENT_TYPE};
 use hyper::{Method, Request, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::{Component, Path, PathBuf};
+use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 use tokio::io::AsyncWriteExt;
-
-// ---------------- 内置前端资源 ----------------
-const WEB_INDEX_HTML: &str = include_str!("../assets/web/index.html");
-const WEB_APP_JS: &str = include_str!("../assets/web/app.js");
-const WEB_BUDDING_JS: &[u8] = include_bytes!("../assets/web/budding.js");
-const WEB_BUDDING_CSS: &[u8] = include_bytes!("../assets/web/budding.css");
-const WEB_ICONS_CSS: &[u8] = include_bytes!("../assets/web/budding-icons.css");
-const WEB_ICONS_WOFF2: &[u8] = include_bytes!("../assets/web/budding-icons.woff2");
-const WEB_PAGE_LOGIN: &str = include_str!("../assets/web/pages/login.json");
-const WEB_PAGE_FILES: &str = include_str!("../assets/web/pages/files.json");
-const WEB_PAGE_OVERVIEW: &str = include_str!("../assets/web/pages/admin-overview.json");
-const WEB_PAGE_USERS: &str = include_str!("../assets/web/pages/admin-users.json");
-const WEB_PAGE_LOGS: &str = include_str!("../assets/web/pages/admin-logs.json");
-
-const SESSION_COOKIE: &str = "dufs_sid";
-const SESSION_TTL: i64 = 7 * 24 * 3600;
-
-pub fn handle_web(server: &Server, path: &str, head_only: bool, res: &mut Response) -> Result<()> {
-    let _ = server;
-    let (name, bytes, ctype, cache): (&str, &[u8], &str, &str) = match path {
-        "" | "index.html" => ("index.html", WEB_INDEX_HTML.as_bytes(), "text/html; charset=utf-8", "no-cache"),
-        "app.js" => ("app.js", WEB_APP_JS.as_bytes(), "application/javascript; charset=utf-8", "no-cache"),
-        "budding.js" => ("budding.js", WEB_BUDDING_JS, "application/javascript; charset=utf-8", "public, max-age=86400"),
-        "budding.css" => ("budding.css", WEB_BUDDING_CSS, "text/css; charset=utf-8", "public, max-age=86400"),
-        "budding-icons.css" => ("budding-icons.css", WEB_ICONS_CSS, "text/css; charset=utf-8", "public, max-age=86400"),
-        "budding-icons.woff2" => ("budding-icons.woff2", WEB_ICONS_WOFF2, "font/woff2", "public, max-age=86400"),
-        "pages/login.json" => ("login.json", WEB_PAGE_LOGIN.as_bytes(), "application/json; charset=utf-8", "no-cache"),
-        "pages/files.json" => ("files.json", WEB_PAGE_FILES.as_bytes(), "application/json; charset=utf-8", "no-cache"),
-        "pages/admin-overview.json" => ("admin-overview.json", WEB_PAGE_OVERVIEW.as_bytes(), "application/json; charset=utf-8", "no-cache"),
-        "pages/admin-users.json" => ("admin-users.json", WEB_PAGE_USERS.as_bytes(), "application/json; charset=utf-8", "no-cache"),
-        "pages/admin-logs.json" => ("admin-logs.json", WEB_PAGE_LOGS.as_bytes(), "application/json; charset=utf-8", "no-cache"),
-        _ => {
-            res.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));
-            *res.status_mut() = StatusCode::NOT_FOUND;
-            *res.body_mut() = body_full("not found");
-            return Ok(());
-        }
-    };
-    let _ = name;
-    res.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static(ctype));
-    res.headers_mut().insert("cache-control", HeaderValue::from_static(cache));
-    res.headers_mut().typed_insert(ContentLength(bytes.len() as u64));
-    if !head_only {
-        *res.body_mut() = body_full(Bytes::copy_from_slice(bytes));
-    }
-    Ok(())
-}
-
-// ---------------- 会话 / 认证 ----------------
-
-fn cookie_token(headers: &HeaderMap<HeaderValue>) -> Option<String> {
-    let raw = headers.get(COOKIE)?.to_str().ok()?;
-    for part in raw.split(';') {
-        let part = part.trim();
-        if let Some(v) = part.strip_prefix(&format!("{SESSION_COOKIE}=")) {
-            if !v.is_empty() {
-                return Some(v.to_string());
-            }
-        }
-    }
-    None
-}
-
-fn bearer_token(headers: &HeaderMap<HeaderValue>) -> Option<String> {
-    let a = headers.get(AUTHORIZATION)?.to_str().ok()?;
-    let a = a.trim();
-    if a.len() > 7 && a[..7].eq_ignore_ascii_case("bearer ") {
-        Some(a[7..].trim().to_string())
-    } else {
-        None
-    }
-}
-
-/// 从 Cookie 或 `Authorization: Bearer` 解析会话用户（不含 Basic）。
-pub fn session_user_from_headers(store: &Store, headers: &HeaderMap<HeaderValue>) -> Option<SessionUser> {
-    let token = bearer_token(headers).or_else(|| cookie_token(headers))?;
-    store.get_session(&token)
-}
-
-fn basic_user(server: &Server, req: &Request<()>) -> Option<SessionUser> {
-    let a = req.headers().get(AUTHORIZATION)?.to_str().ok()?.trim();
-    if a.len() < 6 || !a[..6].eq_ignore_ascii_case("basic ") {
-        return None;
-    }
-    let raw = STANDARD.decode(a[6..].trim()).ok()?;
-    let s = String::from_utf8(raw).ok()?;
-    let (u, p) = s.split_once(':')?;
-    server.store.verify_password(u, p)
-}
-
-fn current_user(server: &Server, req: &Request<()>) -> Option<SessionUser> {
-    session_user_from_headers(&server.store, req.headers()).or_else(|| basic_user(server, req))
-}
-
-fn set_session_cookie(res: &mut Response, token: &str, max_age: i64) {
-    let v = format!("{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}");
-    if let Ok(hv) = HeaderValue::from_str(&v) {
-        res.headers_mut().append(SET_COOKIE, hv);
-    }
-}
-
-fn refresh_auth(server: &Server) -> Result<()> {
-    let secret = server.store.get_meta("tokengen_secret").unwrap_or_default();
-    let ac = crate::build_access_control(&server.store, &secret)?;
-    server.args.auth.store(ac);
-    Ok(())
-}
 
 // ---------------- 响应工具 ----------------
 
@@ -161,8 +58,7 @@ fn query_params(req: &Request<()>) -> std::collections::HashMap<String, String> 
         .collect()
 }
 
-async fn read_json_body(req: &Request<()>, body: &mut Option<Incoming>) -> Result<Value, String> {
-    let _ = req;
+async fn read_json_body(body: &mut Option<Incoming>) -> Result<Value, String> {
     let Some(incoming) = body.take() else {
         return Ok(Value::Null);
     };
@@ -194,27 +90,27 @@ fn norm_rel(input: &str) -> Result<String, String> {
     Ok(parts.join("/"))
 }
 
-fn safe_fs_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
-    if rel.is_empty() {
-        return Ok(root.to_path_buf());
+/// 与 WebDAV 入口共用的文件路径解析：拒绝 8.3 短名 / NTFS 流等别名、
+/// 逐段匹配真实目录项（Windows 下大小写不敏感保留真实项名），并做符号链接越界防护。
+async fn resolve_api_fs_path(server: &Server, rel: &str) -> Result<PathBuf, (StatusCode, String)> {
+    let root = &server.args.serve_path;
+    if uses_short_name_alias(root, rel).await {
+        return Err(bad("路径不合法".to_string()));
     }
-    let mut out = root.to_path_buf();
-    for seg in rel.split('/') {
-        if seg.is_empty() || seg == "." || seg == ".." {
-            return Err("路径不合法".to_string());
+    if !rel.is_empty() && rel.split('/').any(|seg| !is_valid_request_component(seg)) {
+        return Err(bad("路径不合法".to_string()));
+    }
+    let path = match resolve_fs_path(root, rel).await {
+        FsPathResolution::Found(path) => path,
+        FsPathResolution::Alias => {
+            return Err((StatusCode::FORBIDDEN, "路径包含别名或非法分量".into()))
         }
-        out.push(seg);
+        FsPathResolution::Invalid => return Err(bad("路径不合法".to_string())),
+    };
+    if guard_root_contained(root, server.args.external_symlinks, &path).await {
+        return Err((StatusCode::FORBIDDEN, "路径越出共享目录".into()));
     }
-    let mut check = PathBuf::new();
-    for c in out.components() {
-        match c {
-            Component::Normal(p) => check.push(p),
-            Component::Prefix(p) => check.push(p.as_os_str()),
-            Component::RootDir => check.push(Component::RootDir.as_os_str()),
-            _ => return Err("路径不合法".to_string()),
-        }
-    }
-    Ok(out)
+    Ok(path)
 }
 
 fn url_for_rel(rel: &str) -> String {
@@ -286,14 +182,10 @@ fn user_json(u: &crate::store::UserInfo) -> Value {
 }
 
 #[derive(Deserialize, Default)]
-struct PermsPayload {
-    #[serde(default)]
-    perms: Vec<PermInfo>,
-}
-
-#[derive(Serialize, Deserialize)]
 struct UserBody {
+    #[serde(default)]
     username: Option<String>,
+    #[serde(default)]
     password: Option<String>,
     #[serde(default)]
     is_admin: Option<bool>,
@@ -303,6 +195,56 @@ struct UserBody {
     perms: Option<Vec<PermInfo>>,
     #[serde(default)]
     perms_text: Option<String>,
+}
+
+/// 角色字段二选一：`role_mode`（admin/user）优先于旧字段 `is_admin`。
+fn resolve_role(role_mode: Option<&str>, is_admin: Option<bool>) -> Option<bool> {
+    match role_mode {
+        Some("admin") => Some(true),
+        Some("user") => Some(false),
+        _ => is_admin,
+    }
+}
+
+/// 权限文本 `perms_text` 优先于结构化 `perms`；两者都缺省表示不传。
+fn resolve_update_perms(
+    perms_text: Option<&str>,
+    perms: Option<&Vec<PermInfo>>,
+) -> Result<Option<Vec<PermInfo>>, String> {
+    match (perms_text, perms) {
+        (Some(t), _) => Ok(Some(parse_perms_text(t)?)),
+        (None, Some(p)) => Ok(Some(validate_perms(p)?)),
+        (None, None) => Ok(None),
+    }
+}
+
+async fn parse_user_body(body: &mut Option<Incoming>) -> Result<UserBody, (StatusCode, String)> {
+    read_json_body(body)
+        .await
+        .and_then(|v| serde_json::from_value::<UserBody>(v).map_err(|e| format!("参数错误: {e}")))
+        .map_err(bad)
+}
+
+/// 更新用户公共流程（按用户名 / 按 id 两个入口共用）：至少保留一个管理员、权限解析、改密与热更新鉴权。
+fn apply_user_update(
+    server: &Server,
+    target: UserInfo,
+    b: UserBody,
+) -> Result<UserInfo, (StatusCode, String)> {
+    let is_admin = resolve_role(b.role_mode.as_deref(), b.is_admin);
+    if let Some(admin) = is_admin {
+        if target.is_admin && !admin && admin_count(server) <= 1 {
+            return Err((StatusCode::BAD_REQUEST, "至少保留一个管理员".into()));
+        }
+    }
+    let perms = resolve_update_perms(b.perms_text.as_deref(), b.perms.as_ref()).map_err(bad)?;
+    let pw = b.password.as_deref().filter(|s| !s.is_empty());
+    let u = server
+        .store
+        .update_user(target.id, pw, is_admin, perms.as_deref())
+        .map_err(|e| bad(e.to_string()))?;
+    refresh_auth(server).map_err(internal)?;
+    Ok(u)
 }
 
 fn parse_perms_text(text: &str) -> Result<Vec<PermInfo>, String> {
@@ -351,7 +293,7 @@ pub async fn handle_api(
 
     // --- 无需登录 ---
     if sub == "login" && method == Method::POST {
-        if let Err(msg) = api_login(server, req, body, res).await {
+        if let Err(msg) = api_login(server, body, res).await {
             fail(res, StatusCode::BAD_REQUEST, msg);
         }
         return Ok(());
@@ -414,21 +356,13 @@ async fn dispatch(
             if !user.is_admin {
                 return Err((StatusCode::FORBIDDEN, "需要管理员权限".into()));
             }
-            let b: UserBody = read_json_body(req, body)
-                .await
-                .and_then(|v| serde_json::from_value(v).map_err(|e| format!("参数错误: {e}")))
-                .map_err(bad)?;
-            let username = b.username.unwrap_or_default();
-            let password = b.password.unwrap_or_default();
-            let is_admin = match b.role_mode.as_deref() {
-                Some("admin") => true,
-                Some("user") => false,
-                _ => b.is_admin.unwrap_or(false),
-            };
-            let perms = match b.perms_text {
-                Some(t) => parse_perms_text(&t).map_err(bad)?,
-                None => validate_perms(&b.perms.unwrap_or_default()).map_err(bad)?,
-            };
+            let b = parse_user_body(body).await?;
+            let username = b.username.clone().unwrap_or_default();
+            let password = b.password.clone().unwrap_or_default();
+            let is_admin = resolve_role(b.role_mode.as_deref(), b.is_admin).unwrap_or(false);
+            let perms = resolve_update_perms(b.perms_text.as_deref(), b.perms.as_ref())
+                .map_err(bad)?
+                .unwrap_or_default();
             let u = server
                 .store
                 .create_user(&username, &password, is_admin, &perms)
@@ -519,44 +453,15 @@ async fn dispatch(
             if !user.is_admin {
                 return Err((StatusCode::FORBIDDEN, "需要管理员权限".into()));
             }
-            #[derive(Deserialize, Default)]
-            struct UpdateByName {
-                username: Option<String>,
-                password: Option<String>,
-                is_admin: Option<bool>,
-                role_mode: Option<String>,
-                perms: Option<Vec<PermInfo>>,
-                perms_text: Option<String>,
+            let b = parse_user_body(body).await?;
+            let uname = b.username.clone().unwrap_or_default().trim().to_string();
+            if uname.is_empty() {
+                return Err(bad("缺少用户名".to_string()));
             }
-            let b: UpdateByName = read_json_body(req, body)
-                .await
-                .and_then(|v| serde_json::from_value(v).map_err(|e| format!("参数错误: {e}")))
-                .map_err(bad)?;
-            let uname = b.username.unwrap_or_default().trim().to_string();
-            let is_admin = match b.role_mode.as_deref() {
-                Some("admin") => Some(true),
-                Some("user") => Some(false),
-                _ => b.is_admin,
-            };
             let Some(target) = server.store.get_user(&uname) else {
                 return Err((StatusCode::NOT_FOUND, "用户不存在".into()));
             };
-            if let Some(admin) = is_admin {
-                if target.is_admin && !admin && admin_count(server) <= 1 {
-                    return Err((StatusCode::BAD_REQUEST, "至少保留一个管理员".into()));
-                }
-            }
-            let perms = match (&b.perms_text, &b.perms) {
-                (Some(t), _) => Some(parse_perms_text(t).map_err(bad)?),
-                (None, Some(p)) => Some(validate_perms(p).map_err(bad)?),
-                (None, None) => None,
-            };
-            let pw = b.password.as_deref().filter(|s| !s.is_empty());
-            let u = server
-                .store
-                .update_user(target.id, pw, is_admin, perms.as_deref())
-                .map_err(|e| bad(e.to_string()))?;
-            refresh_auth(server).map_err(internal)?;
+            let u = apply_user_update(server, target, b)?;
             Ok(user_json(&u))
         }
         (m, rest) if rest.starts_with("admin/users/") => {
@@ -566,34 +471,11 @@ async fn dispatch(
             let id_str = rest.trim_start_matches("admin/users/").trim_end_matches('/');
             let id: i64 = id_str.parse().map_err(|_| bad("无效的用户 ID".to_string()))?;
             if m == Method::PUT {
-                #[derive(Deserialize, Default)]
-                struct UpdateBody {
-                    password: Option<String>,
-                    is_admin: Option<bool>,
-                    perms: Option<Vec<PermInfo>>,
-                }
-                let b: UpdateBody = read_json_body(req, body)
-                    .await
-                    .and_then(|v| serde_json::from_value(v).map_err(|e| format!("参数错误: {e}")))
-                    .map_err(bad)?;
+                let b = parse_user_body(body).await?;
                 let Some(target) = server.store.get_user_by_id(id) else {
                     return Err((StatusCode::NOT_FOUND, "用户不存在".into()));
                 };
-                if let Some(admin) = b.is_admin {
-                    if target.is_admin && !admin && admin_count(server) <= 1 {
-                        return Err((StatusCode::BAD_REQUEST, "至少保留一个管理员".into()));
-                    }
-                }
-                let perms = match b.perms {
-                    Some(p) => Some(validate_perms(&p).map_err(bad)?),
-                    None => None,
-                };
-                let pw = b.password.as_deref().filter(|s| !s.is_empty());
-                let u = server
-                    .store
-                    .update_user(id, pw, b.is_admin, perms.as_deref())
-                    .map_err(|e| bad(e.to_string()))?;
-                refresh_auth(server).map_err(internal)?;
+                let u = apply_user_update(server, target, b)?;
                 Ok(json!({"id": u.id, "username": u.username, "is_admin": u.is_admin, "perms": u.perms}))
             } else if m == Method::DELETE {
                 if id == user.id {
@@ -628,7 +510,7 @@ async fn dispatch(
                 name: Option<String>,
                 parent: Option<String>,
             }
-            let b: B = read_json_body(req, body)
+            let b: B = read_json_body(body)
                 .await
                 .and_then(|v| serde_json::from_value(v).map_err(|e| format!("参数错误: {e}")))
                 .map_err(bad)?;
@@ -657,7 +539,7 @@ async fn dispatch(
             if !can(server, &user.username, &rel, &Method::PUT).await {
                 return Err((StatusCode::FORBIDDEN, "无权在该位置创建目录".into()));
             }
-            let fs_path = safe_fs_path(&server.args.serve_path, &rel).map_err(bad)?;
+            let fs_path = resolve_api_fs_path(server, &rel).await?;
             match tokio::fs::create_dir(&fs_path).await {
                 Ok(()) => Ok(json!({"path": format!("/{rel}")})),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -671,7 +553,7 @@ async fn dispatch(
             struct B {
                 path: String,
             }
-            let b: B = read_json_body(req, body)
+            let b: B = read_json_body(body)
                 .await
                 .and_then(|v| serde_json::from_value(v).map_err(|e| format!("参数错误: {e}")))
                 .map_err(bad)?;
@@ -682,7 +564,7 @@ async fn dispatch(
             if !can(server, &user.username, &rel, &Method::DELETE).await {
                 return Err((StatusCode::FORBIDDEN, "无删除权限".into()));
             }
-            let fs_path = safe_fs_path(&server.args.serve_path, &rel).map_err(bad)?;
+            let fs_path = resolve_api_fs_path(server, &rel).await?;
             let meta = tokio::fs::symlink_metadata(&fs_path)
                 .await
                 .map_err(|_| (StatusCode::NOT_FOUND, "文件或目录不存在".to_string()))?;
@@ -703,7 +585,7 @@ async fn dispatch(
                 from: String,
                 to: String,
             }
-            let b: B = read_json_body(req, body)
+            let b: B = read_json_body(body)
                 .await
                 .and_then(|v| serde_json::from_value(v).map_err(|e| format!("参数错误: {e}")))
                 .map_err(bad)?;
@@ -717,8 +599,8 @@ async fn dispatch(
             {
                 return Err((StatusCode::FORBIDDEN, "无重命名权限".into()));
             }
-            let from_fs = safe_fs_path(&server.args.serve_path, &from).map_err(bad)?;
-            let to_fs = safe_fs_path(&server.args.serve_path, &to).map_err(bad)?;
+            let from_fs = resolve_api_fs_path(server, &from).await?;
+            let to_fs = resolve_api_fs_path(server, &to).await?;
             if tokio::fs::symlink_metadata(&from_fs).await.is_err() {
                 return Err((StatusCode::NOT_FOUND, "源文件不存在".into()));
             }
@@ -758,12 +640,10 @@ fn internal(err: anyhow::Error) -> (StatusCode, String) {
 
 async fn api_login(
     server: &Server,
-    req: &Request<()>,
     body: &mut Option<Incoming>,
     res: &mut Response,
 ) -> Result<(), String> {
-    let _ = req;
-    let v: Value = read_json_body(req, body).await?;
+    let v: Value = read_json_body(body).await?;
     let username = v.get("username").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
     let password = v.get("password").and_then(|x| x.as_str()).unwrap_or("").to_string();
     let Some(user) = server.store.verify_password(&username, &password) else {
@@ -788,7 +668,7 @@ async fn api_login(
 }
 
 async fn api_list_files(server: &Server, username: &str, rel: &str) -> Result<Value, (StatusCode, String)> {
-    let dir_fs = safe_fs_path(&server.args.serve_path, rel).map_err(bad)?;
+    let dir_fs = resolve_api_fs_path(server, rel).await?;
     let meta = tokio::fs::symlink_metadata(&dir_fs).await.map_err(|_| (StatusCode::NOT_FOUND, "目录不存在".to_string()))?;
     if !meta.is_dir() {
         return Err(bad("不是目录".to_string()));
@@ -869,7 +749,7 @@ async fn api_upload(
     };
     let stream = http_body_util::BodyDataStream::new(incoming);
     let mut multipart = multer::Multipart::new(stream, boundary);
-    let dir_fs = safe_fs_path(&server.args.serve_path, dir_rel).map_err(bad)?;
+    resolve_api_fs_path(server, dir_rel).await?;
     let mut uploaded: Vec<String> = Vec::new();
     loop {
         let field = match multipart.next_field().await {
@@ -885,7 +765,13 @@ async fn api_upload(
         if name.is_empty() || name == "." || name == ".." || name.contains('\0') {
             continue;
         }
-        let dest = dir_fs.join(&name);
+        let item_rel = if dir_rel.is_empty() { name.clone() } else { format!("{dir_rel}/{name}") };
+        let dest = resolve_api_fs_path(server, &item_rel).await?;
+        let actual_name = dest
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(name.as_str())
+            .to_string();
         let mut file = tokio::fs::File::create(&dest)
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("创建文件失败: {e}")))?;
@@ -902,19 +788,10 @@ async fn api_upload(
             }
         }
         file.flush().await.map_err(|e| internal(e.into()))?;
-        uploaded.push(if dir_rel.is_empty() { format!("/{name}") } else { format!("/{dir_rel}/{name}") });
+        uploaded.push(if dir_rel.is_empty() { format!("/{actual_name}") } else { format!("/{dir_rel}/{actual_name}") });
     }
     if uploaded.is_empty() {
         return Err(bad("没有收到文件".to_string()));
     }
     Ok(json!({"uploaded": uploaded}))
 }
-
-// 让 join_within / encode_uri / AccessPaths / PermsPayload 等引用不报警（保留给后续扩展）
-#[allow(dead_code)]
-fn _unused(root: &Path, name: &str) -> Option<PathBuf> {
-    let _ = encode_uri(name);
-    join_within(root, name)
-}
-#[allow(dead_code)]
-fn _unused2(_: AccessPaths, _: PermsPayload) {}

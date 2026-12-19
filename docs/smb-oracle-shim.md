@@ -135,7 +135,7 @@ python -m venv .venv
 # 示例目录：C:\dev\dufs\tmpshare\oracle\{root,db}
 dist\cld-server.exe C:\dev\dufs\tmpshare\oracle\root -b 127.0.0.1 -p 5011 `
   --db C:\dev\dufs\tmpshare\oracle\db\cld-server.db `
-  --admin-password admin123 -A --allow-upload --allow-delete --allow-search
+  --admin-password admin123 -A --allow-upload --allow-delete
 ```
 
 ### 5.3 方式 A：自动回放语料（推荐先跑这个）

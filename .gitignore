@@ -22,3 +22,6 @@ Desktop.ini
 # Python 测试工具缓存
 __pycache__/
 *.pyc
+
+# WorkBuddy 设计稿/内部产物
+*.miora

@@ -1,8 +1,12 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-const CHROME = process.env.CHROME_BIN || 'C:/Users/note3510/AppData/Local/ms-playwright/chromium-1248/chrome-win64/chrome.exe';
+import path from 'node:path';
+import { CHROME, TMP } from './env.mjs';
 const PORT = 9336; const BASE = 'http://127.0.0.1:8678';
-const chrome = spawn(CHROME, [`--remote-debugging-port=${PORT}`, '--user-data-dir=tmpshare/chrome-profile4', '--headless=new', '--no-sandbox', '--disable-gpu', '--window-size=1440,960', 'about:blank'], { stdio: 'ignore' });
+const OUT = path.join(TMP, 'shots');
+fs.mkdirSync(OUT, { recursive: true });
+const PROFILE = path.join(TMP, 'chrome-profile4');
+const chrome = spawn(CHROME, [`--remote-debugging-port=${PORT}`, `--user-data-dir=${PROFILE}`, '--headless=new', '--no-sandbox', '--disable-gpu', '--window-size=1440,960', 'about:blank'], { stdio: 'ignore' });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let id = 0; const pending = new Map(); const events = []; let ws;
 function send(m, p = {}) { const i = ++id; ws.send(JSON.stringify({ id: i, method: m, params: p })); return new Promise((res, rej) => pending.set(i, { res, rej })); }
@@ -23,7 +27,7 @@ async function main() {
   const ok = url.includes('/__web__/') && body.includes('用户与权限') && body.includes('操作日志') && !body.includes('登录后在线管理文件');
   console.log(ok ? 'PASS auto-login web UI via local proxy' : 'FAIL auto-login');
   console.log('events:', events.length ? events.join('\n') : '(none)');
-  fs.writeFileSync('../../tmpshare/shots/client-home.png', Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+  fs.writeFileSync(path.join(OUT, 'client-home.png'), Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
   ws.close(); chrome.kill();
   process.exit(ok ? 0 : 1);
 }

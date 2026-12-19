@@ -175,7 +175,6 @@ impl FsCore {
     fn stat(&self, vpath: &str) -> Result<DavEntry, NTSTATUS> {
         if vpath == "/" {
             return Ok(DavEntry {
-                href_path: String::new(),
                 name: String::new(),
                 is_dir: true,
                 size: 0,
@@ -224,7 +223,6 @@ struct Inner {
 }
 
 pub struct FileHandle {
-    core: Arc<FsCore>,
     is_dir: bool,
     inner: Mutex<Inner>,
 }
@@ -303,7 +301,6 @@ impl FileSystemInterface for ShareFs {
             let (info, content) = if is_dir {
                 self.core.block(self.core.dav.mkcol(&vpath))?;
                 let entry = DavEntry {
-                    href_path: vpath.clone(),
                     name: basename_of(&vpath).to_string(),
                     is_dir: true,
                     size: 0,
@@ -314,7 +311,6 @@ impl FileSystemInterface for ShareFs {
                 let empty: Vec<u8> = Vec::new();
                 self.core.block(self.core.dav.put(&vpath, &empty))?;
                 let entry = DavEntry {
-                    href_path: vpath.clone(),
                     name: basename_of(&vpath).to_string(),
                     is_dir: false,
                     size: 0,
@@ -324,7 +320,6 @@ impl FileSystemInterface for ShareFs {
             };
 
             let handle = Arc::new(FileHandle {
-                core: self.core.clone(),
                 is_dir,
                 inner: Mutex::new(Inner {
                     path: vpath,
@@ -363,7 +358,6 @@ impl FileSystemInterface for ShareFs {
                 Some(self.core.block(self.core.dav.get(&vpath))?)
             };
             let handle = Arc::new(FileHandle {
-                core: self.core.clone(),
                 is_dir: entry.is_dir,
                 inner: Mutex::new(Inner {
                     path: vpath,

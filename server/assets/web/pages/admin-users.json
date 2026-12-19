@@ -103,7 +103,7 @@
                 "type": "form",
                 "props": {
                   "initialValues": "${record}",
-                  "api": { "method": "PUT", "url": "/__api__/admin/users" },
+                  "api": { "method": "PUT", "url": "/__api__/admin/users/${record.id}" },
                   "successMessage": "已保存",
                   "onSuccess": [
                     { "type": "invoke", "props": { "component": "usersTable", "command": "reload" } },

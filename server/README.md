@@ -12,4 +12,6 @@
 
 ## 保留的上游能力
 
-标准 WebDAV（PROPFIND / GET / PUT / MKCOL / DELETE / MOVE / PATCH 续传）、断点续传、zip 打包下载、文件搜索、`?hash` 校验、TLS 等能力继承自上游，客户端（`clients/windows-winfsp/`）当前只依赖其中标准 WebDAV 部分。
+标准 WebDAV（PROPFIND / GET / PUT / MKCOL / DELETE / MOVE / PATCH 续传）、断点续传、zip 打包下载（`?zip`）、`?hash` 校验、TLS 等能力继承自上游，客户端（`clients/windows-winfsp/`）当前只依赖其中标准 WebDAV 部分。
+
+dufs 原生页面已移除（不再内置 `assets/index.*`、`noscript`、`--render-*`、`--assets`、目录搜索与 `?json/?edit/?view/?simple`）；浏览器访问目录统一跳转到 `/__web__/`，旧配置文件中的 `render-*`/`assets`/`allow-search` 及 `[set]` 下的 `sort`/`order`/`upload-concurrency`/`edit-max-size` 仍可加载但不再生效。

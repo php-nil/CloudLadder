@@ -1,20 +1,25 @@
 mod api;
+mod archive;
 mod args;
 mod auth;
+mod dav;
 mod error;
+mod fs_path;
 mod http_logger;
 mod http_utils;
+mod listing;
 mod logger;
-mod noscript;
 mod server;
+mod session;
 mod store;
 mod utils;
+mod web;
 
 #[macro_use]
 extern crate log;
 
 use crate::args::{build_cli, print_completions, print_settings_help, Args};
-use crate::auth::{AccessControl, AuthHandle};
+use crate::auth::{build_access_control, AuthHandle};
 use crate::store::Store;
 use crate::server::Server;
 #[cfg(feature = "tls")]
@@ -102,7 +107,6 @@ async fn main() -> Result<()> {
     args.allow_all = true;
     args.allow_upload = true;
     args.allow_delete = true;
-    args.allow_search = true;
     args.allow_archive = true;
     args.allow_hash = true;
 
@@ -366,14 +370,6 @@ fn print_listening(args: &Args, print_addrs: &[BindAddr]) -> Result<String> {
     }
 
     Ok(output)
-}
-
-pub fn build_access_control(store: &Store, secret: &str) -> Result<AccessControl> {
-    let rules = store.auth_rules()?;
-    let refs: Vec<&str> = rules.iter().map(|s| s.as_str()).collect();
-    let mut ac = AccessControl::new(&refs)?;
-    ac.set_tokengen_secret(secret)?;
-    Ok(ac)
 }
 
 async fn shutdown_signal() {

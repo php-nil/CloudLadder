@@ -110,8 +110,9 @@ mod win {
     }
 }
 
-const CLIENT_EXE_GZ: &[u8] = include_bytes!("../../../../dist/payload/cld.exe.gz");
-const WINFSP_MSI_GZ: &[u8] = include_bytes!("../../../../dist/payload/winfsp.msi.gz");
+// 负载路径由 build.rs 解析（默认 dist/payload，可用 CLD_PAYLOAD_DIR 覆盖）
+const CLIENT_EXE_GZ: &[u8] = include_bytes!(env!("CLD_PAYLOAD_CLIENT_GZ"));
+const WINFSP_MSI_GZ: &[u8] = include_bytes!(env!("CLD_PAYLOAD_WINFSP_MSI_GZ"));
 
 fn gunzip(data: &[u8]) -> anyhow::Result<Vec<u8>> {
     use std::io::Read;

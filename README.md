@@ -19,10 +19,16 @@
 ```
 dufs/
 ├─ server/                             # 唯一服务端（Rust，fork 自 dufs v0.47）
-│  ├─ src/api.rs                       # /__api__/* JSON API + /__web__/* 内置前端资源
+│  ├─ src/api.rs                       # /__api__/* JSON API（登录、文件、用户权限、日志）
+│  ├─ src/web.rs                       # /__web__/* 内置 Budding 前端资源
+│  ├─ src/session.rs                   # Cookie / Bearer / Basic 会话解析
+│  ├─ src/fs_path.rs                   # WebDAV 与 API 共用的文件路径解析与越界防护
 │  ├─ src/store.rs                     # SQLite：users / perms / sessions / logs / meta
 │  ├─ src/auth.rs                      # 原 dufs 鉴权 + AuthHandle（可热更新）+ access_for_user
-│  ├─ src/server.rs                    # 路由挂载：__web__ / __api__ / 会话优先于 Basic
+│  ├─ src/server.rs                    # 请求入口/日志/CORS、路由与方法分发、鉴权衔接
+│  ├─ src/dav.rs                       # WebDAV/文件方法（上传下载、Range、PROPFIND、COPY/MOVE/LOCK 等）
+│  ├─ src/listing.rs                   # 目录项元数据、PROPFIND XML 与可见性过滤
+│  ├─ src/archive.rs                   # 目录 ?zip 打包下载与受限目录遍历流
 │  ├─ src/main.rs                      # 初始化 DB、默认管理员、build_access_control
 │  └─ assets/web/                      # Budding 运行时 + app.js + pages/*.json（登录/文件/概览/用户/日志）
 ├─ clients/                            # 多客户端：每个子目录自包含、独立依赖与构建（见 clients/README.md）
@@ -36,7 +42,7 @@ dufs/
 │     ├─ src/fs.rs                     # 自有 WinFsp 文件系统回调实现（列目录 / 读写 / 改名 / 删除 / 卷信息）
 │     ├─ src/mount.rs                  # 挂载管理：独立文件系统线程 + 失败重试 + 清理旧 rclone 遗留
 │     ├─ installer/                    # 安装程序（Rust）：安装 + 快捷方式 + Uninstall.exe + 卸载项（同一 exe 支持 --uninstall）
-│     └─ vendor/                       # 该客户端专用第三方二进制：winfsp-2.2.26323.msi（rclone.zip/rclone_tmp 为旧方案遗留，可删）
+│     └─ vendor/                       # 该客户端专用第三方二进制：winfsp-2.2.26323.msi（官方未修改 MSI）
 ├─ gateways/                           # 可选协议网关（部署在服务端侧，客户端零安装；见 gateways/README.md）
 │  └─ smb/                             # SMB 网关（原 smb-oracle，Python + impacket）：SMB2 → 公开 HTTP
 ├─ assets/brand/                       # 通云梯品牌 Logo：logo.svg / logo-lockup.svg / app.ico / PNG 预览
@@ -55,6 +61,7 @@ dufs/
 ├─ scripts/smoke-client.ps1            # 挂载盘冒烟测试脚本（在已挂载盘符的 Windows 上运行）
 ├─ scripts/test-installer.ps1          # 安装/卸载隔离验证（快捷方式、卸载程序、注册项，31 项）
 ├─ scripts/h2_check.py                 # 服务端 HTTP/2 冒烟（验证 Connection: close 修复）
+├─ scripts/ui-tests/                   # Web UI 调试脚本（CDP，无 npm 依赖；env.mjs 统一浏览器/路径解析）
 └─ dist/                               # 构建产物
 ```
 
@@ -87,7 +94,7 @@ log-file = "cld-server.log"
 
 - 配置文件优先级：`-c/--config <file>`（或 `DUFS_CONFIG`）> 程序目录下的 `config.toml`；`config.toml` 不存在时退回默认值 / 命令行参数。
 - 命令行参数 / `DUFS_*` 环境变量仍然生效，并覆盖配置文件中的同名项。
-- `config.toml` 中的相对路径（`serve-path`、`db`、`log-file`、`tls-cert`、`tls-key`、`assets`）一律相对于 `config.toml` 所在目录解析，不受启动时工作目录影响（适合注册为服务 / 计划任务）；`db` 缺省时数据库也默认放在配置文件同目录。
+- `config.toml` 中的相对路径（`serve-path`、`db`、`log-file`、`tls-cert`、`tls-key`）一律相对于 `config.toml` 所在目录解析，不受启动时工作目录影响（适合注册为服务 / 计划任务）；`db` 缺省时数据库也默认放在配置文件同目录。
 - 完整配置项见 `server/config.toml.example`；未知配置项或写错位置（如把 `sort` 写在顶层而非 `[set]` 下）会直接报错提示。
 - 仍然兼容原有 YAML 配置（`-c config.yaml`，解析规则不变）。
 
@@ -104,9 +111,11 @@ log-file = "cld-server.log"
 - 首次启动且数据库中没有用户时，会创建管理员 `admin`，密码取 `--admin-password`（或 config.toml 的 `admin-password`）/ 环境变量 `SHARE_ADMIN_PASSWORD`，都没有则为 `admin123`（启动日志会打印提示，请登录后修改）。
 - 数据库默认在配置文件同目录（无配置文件时在当前目录）的 `cld-server.db`。**账号、目录权限、会话、操作日志都在其中**，不再使用 `--auth` 规则。
 - **数据库 / 日志 / 配置文件必须放在共享目录之外**：启动时自检发现它们位于 `serve-path` 内会直接报错退出（防止被 Web/WebDAV 下载）。
-- 服务端已默认放开 `--allow-all / --allow-upload / --allow-delete / --allow-search / --allow-archive / --allow-hash`。
+- 服务端已默认放开 `--allow-all / --allow-upload / --allow-delete / --allow-archive / --allow-hash`（实际访问由账号与目录权限控制）。
 
 **浏览器打开 `http://服务器地址:5000/`** → 自动 302 到 `/__web__/` → 登录页。
+
+- 服务端已移除 dufs 原生页面（`server/assets/index.*`、`noscript`、`?edit / ?view / ?simple / ?json`、目录搜索、`--render-*` / `--assets` 等）；浏览器访问任意目录（`Accept: text/html`）同样 302 到 `/__web__/#/?path=/该目录`，非浏览器请求目录返回 404。目录打包下载（`?zip`）与文件哈希校验（`?hash`）保留。
 标准 WebDAV 客户端（Windows「映射网络驱动器」、RaiDrive、rclone 等）直接使用 `http://服务器地址:5000/` 与网页端相同的账号密码。
 
 ### 3. 客户端安装与首次配置
@@ -197,12 +206,12 @@ cld.exe --setup       打开本地控制台页面（若已运行则唤起现有�
 
 ## 四、实现要点
 
-- **鉴权热更新**：`AuthHandle(ArcSwap<AccessControl>)` 包装原 dufs 的 `AccessControl`；账号/权限变更后由 `store.auth_rules()` 生成 dufs 语法规则重建并原子替换，无需重启服务。
+- **鉴权热更新**：`AuthHandle(ArcSwap<AccessControl>)` 包装原 dufs 的 `AccessControl`；账号/权限变更后由 `store.auth_accounts()` 取出结构化账号，经 `AccessControl::from_accounts` 直接重建并原子替换，无需重启服务（`--auth` 文本解析仅保留 CLI 兼容）。
 - **会话优先**：`Server::handle` 中先看 Cookie / Bearer 会话（`access_for_user`），没有才走 dufs 原生 Basic/Digest guard；任务本地变量 `REQ_USER` 把登录用户带到请求日志里。
-- **Web 与 API 拦截**：`__web__/*`、`__api__/*` 在鉴权前处理；浏览器访问根 `/`（`Accept: text/html` 且无 query）302 到 `/__web__/`。
+- **Web 与 API 拦截**：`__web__/*`、`__api__/*` 在鉴权前处理；浏览器访问根 `/`（`Accept: text/html` 且无 query）302 到 `/__web__/`，访问其它目录（`Accept: text/html`）302 到 `/__web__/#/?path=/目录`。
 - **客户端免登录**：本地代理为每个转发到服务端的请求注入 Basic 认证头，因此服务端所有页面、接口与下载在浏览器中都已是登录状态；服务端会话 Cookie 也原样透传。
 - **盘符挂载**：客户端内嵌自有 WinFsp 文件系统（`clients/windows-winfsp/src/fs.rs`），用标准 WebDAV 完成 `PROPFIND / GET / PUT / MKCOL / DELETE / MOVE`；文件打开时载入内存、关闭时整文件写回（M1 取舍）；每个挂载运行在独立线程与独立 tokio runtime 中，回调经 `catch_unwind` 防护；挂载管理器负责启动、失败重试与守护。
-- **Windows 路径兼容**：服务端在 Windows 上按大小写不敏感匹配真实目录项名（同时保留对请求路径与 canonical 目标的权限双校验），避免 Explorer / Office 以不同大小写访问时被误判为 403。
+- **Windows 路径兼容**：服务端在 Windows 上按大小写不敏感匹配真实目录项名（同时保留对请求路径与 canonical 目标的权限双校验），避免 Explorer / Office 以不同大小写访问时被误判为 403。JSON 文件接口（`/__api__/files/*`）与 WebDAV 共用 `server/src/fs_path.rs`：同样拒绝 8.3 短名、NTFS 流/非法名并做符号链接越界防护。
 
 ## 五、已知限制（MVP）
 

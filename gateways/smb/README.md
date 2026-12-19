@@ -5,6 +5,7 @@
 - **独立于 `server/`**：只调用服务端公开 HTTP 接口，不引用服务端内部实现；业务语义（权限、回收站、版本、配额）仍只在服务端裁决。
 - **翻译不了的语义不假装支持**：降级或返回真实错误码，并写 `gaps.jsonl` 缺口证据（gap id 定义见 `docs/smb-gap-matrix.md`）。
 - **当前是功能验证级实现**：可作为内网/受信环境的轻量零安装接入验证；产品化门槛（多用户身份映射、SMB3 传输安全、445 部署约束、打开表/锁与整文件回写限制等）见 `docs/smb-oracle-shim.md` §7，**不要直接暴露到不可信网络**。
+- **定位与代码结构**：独立验证/兼容工具，不随主产品构建；`smb_oracle/server.py` 目前把协议回调、打开表/锁/spool、属性映射混在一起，暂不拆分（`transport` / `state` / `translate`），若确定内嵌 `server/` 再按该边界重构。
 
 相关文档：`docs/smb-oracle-shim.md`（设计/运行/限制）、`docs/smb-gap-matrix.md`（缺口矩阵）、`tests/corpus/`（回放语料与执行器）。
 
@@ -17,11 +18,11 @@ python -m venv .venv
 # 可选：scripts/h2_check.py 需要
 .venv\Scripts\python.exe -m pip install h2
 
-# 1) 启动测试用 share-server（另一个终端，在仓库根目录）
+# 1) 启动测试用 cld-server（另一个终端，在仓库根目录）
 #    共享目录与数据库/日志不要放在同一目录树内（服务端启动保护）
-dist\share-server.exe C:\dev\dufs\tmpshare\oracle\root -b 127.0.0.1 -p 5011 `
-  --db C:\dev\dufs\tmpshare\oracle\db\share-server.db `
-  --admin-password admin123 -A --allow-upload --allow-delete --allow-search
+dist\cld-server.exe C:\dev\dufs\tmpshare\oracle\root -b 127.0.0.1 -p 5011 `
+  --db C:\dev\dufs\tmpshare\oracle\db\cld-server.db `
+  --admin-password admin123
 
 # 2) 自动回放 12 条回放语料（在仓库根目录；推荐先跑）
 gateways\smb\.venv\Scripts\python.exe tests\corpus\run_corpus.py --upstream http://127.0.0.1:5011 `
@@ -58,7 +59,7 @@ curl -u admin:admin123 http://127.0.0.1:5011/demo.txt
 | `--port` | `1445` | SMB 监听端口（445 被占用时用高位端口） |
 | `--share` | `share` | 导出共享名 |
 | `--user` / `--password` | `admin` / `admin123` | SMB 登录凭据（NTLMv2）；同时作为上游 Basic 默认凭据 |
-| `--upstream` | `http://127.0.0.1:5011` | share-server 基址 |
+| `--upstream` | `http://127.0.0.1:5011` | cld-server 基址 |
 | `--upstream-user` / `--upstream-password` | 同 SMB 凭据 | 上游 Basic 凭据（可单独指定） |
 | `--gap-log` | `gaps.jsonl` | gap 证据 JSONL 输出 |
 | `--strict` | 关 | 属性/时间戳等缺口处返回 `NOT_SUPPORTED` 而非接受后忽略 |

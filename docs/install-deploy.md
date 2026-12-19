@@ -98,9 +98,9 @@ log-file = "cld-server.log"
 说明：
 
 - 配置优先级：`-c/--config <file>` 或环境变量 `DUFS_CONFIG` > 程序同目录的 `config.toml` > 默认值 / 命令行参数；命令行参数与 `DUFS_*` 环境变量会覆盖配置文件同名项。
-- `config.toml` 中的相对路径（`serve-path`、`db`、`log-file`、`tls-cert`、`tls-key`、`assets`）一律相对 **`config.toml` 所在目录**解析，不受启动时工作目录影响（适合计划任务 / 服务）。
+- `config.toml` 中的相对路径（`serve-path`、`db`、`log-file`、`tls-cert`、`tls-key`）一律相对 **`config.toml` 所在目录**解析，不受启动时工作目录影响（适合计划任务 / 服务）。
 - 首次启动时数据库为空，才会创建 `admin` 账号并打印初始密码；之后修改 `admin-password` 不会改已有账号密码，请登录 Web 管理端修改。
-- 本版本服务端已默认放开上传/删除/搜索/归档/哈希等操作开关，**访问控制完全由 SQLite 中「用户 + 目录权限」决定**（`/dir:ro`、`/dir:rw`；管理员为 `/:rw`）。
+- 本版本服务端已默认放开上传/删除/归档/哈希等操作开关，**访问控制完全由 SQLite 中「用户 + 目录权限」决定**（`/dir:ro`、`/dir:rw`；管理员为 `/:rw`）。
 - 服务端内置 TLS 能力（`tls-cert` / `tls-key`），但当前 Windows 客户端只接受 `http://` 服务端地址；在客户端支持 HTTPS 之前，请保持内网 HTTP 或通过 VPN 加密通道访问。
 
 ### 3.3 首次启动与初始化
@@ -440,9 +440,9 @@ bash scripts/build.sh
 1. 构建服务端 → `dist/cld-server.exe`，并复制 `dist/config.toml.example`；
 2. 构建客户端 `clients/windows-winfsp` → `dist/cld.exe`（`build.rs` 同时把 `assets/brand/app.ico` 编进 exe）；
 3. `python scripts/prepare_payload.py`：把 `dist/cld.exe` 与 `clients/windows-winfsp/vendor/winfsp-*.msi` 压缩为 `dist/payload/*.gz`（旧 rclone payload 会被清理）；
-4. 构建安装程序 `clients/windows-winfsp/installer` → `dist/CloudLadder-Setup.exe`（将 payload 嵌入可执行文件，并嵌入同一枚 Logo 图标）。
+4. 构建安装程序 `clients/windows-winfsp/installer` → `dist/CloudLadder-Setup.exe`（将 payload 嵌入可执行文件，并嵌入同一枚 Logo 图标）。安装器 `build.rs` 默认读取仓库 `dist/payload/`，也可用环境变量 `CLD_PAYLOAD_DIR` 指向其它负载目录；第 3 步仍须先产出负载。
 
-> 说明：`clients/windows-winfsp/vendor/` 下遗留的 `rclone.zip`、`rclone_tmp/` 为旧方案（rclone 挂载时期）产物，不参与构建与打包，可安全删除。
+> 说明：`clients/windows-winfsp/vendor/` 只保留官方 WinFsp MSI；rclone 时期的产物已清理。
 
 验证脚本：
 

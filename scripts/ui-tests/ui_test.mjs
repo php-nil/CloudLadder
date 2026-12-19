@@ -2,11 +2,11 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { CHROME, TMP } from './env.mjs';
 
-const CHROME = process.env.CHROME_BIN || 'C:/Users/note3510/AppData/Local/ms-playwright/chromium-1248/chrome-win64/chrome.exe';
 const PORT = 9333;
 const BASE = process.env.BASE_URL || 'http://127.0.0.1:5055';
-const OUT = process.argv[2] || '../../tmpshare/shots';
+const OUT = process.argv[2] || path.join(TMP, 'shots');
 fs.mkdirSync(OUT, { recursive: true });
 const profile = path.join(OUT, '..', 'chrome-profile');
 

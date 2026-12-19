@@ -2,13 +2,15 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { CHROME, TMP } from './env.mjs';
 
-const CHROME = process.env.CHROME_BIN || 'C:/Users/note3510/AppData/Local/ms-playwright/chromium-1248/chrome-win64/chrome.exe';
 const PORT = 9334;
 const BASE = process.env.BASE_URL || 'http://127.0.0.1:5055';
-const OUT = '../../tmpshare/shots';
-const profile = path.join(OUT, '..', 'chrome-profile2');
+const OUT = path.join(TMP, 'shots');
+const profile = path.join(TMP, 'chrome-profile2');
+const UPLOAD_SRC = path.join(TMP, 'upload_src.txt');
 fs.mkdirSync(OUT, { recursive: true });
+if (!fs.existsSync(UPLOAD_SRC)) fs.writeFileSync(UPLOAD_SRC, 'upload smoke\n');
 
 const chrome = spawn(CHROME, [
   `--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`,
@@ -134,7 +136,7 @@ async function main() {
   const node = await send('DOM.querySelector', { nodeId: doc.root.nodeId, selector: 'input[type=file]' });
   console.log('file input nodeId:', node.nodeId);
   if (node.nodeId) {
-    await send('DOM.setFileInputFiles', { nodeId: node.nodeId, files: ['C:\\dev\\dufs\\tmpshare\\upload_src.txt'] });
+    await send('DOM.setFileInputFiles', { nodeId: node.nodeId, files: [UPLOAD_SRC] });
   }
   await sleep(2500);
   body = await ev('document.body.innerText');

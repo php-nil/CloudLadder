@@ -2,7 +2,8 @@
 use crate::args::DEFAULT_DIGEST_AUTH_TIMEOUT;
 use crate::{
     args::Args,
-    server::Response,
+    server::{Response, Server},
+    store::{AuthAccount, Store},
     utils::{
         contains_ntfs_stream_syntax, is_valid_new_component, name_collision_key, names_conflict,
         unix_now, uses_windows_short_name,
@@ -142,6 +143,56 @@ impl AccessControl {
         })
     }
 
+    /// 从结构化账号条目构建鉴权（SQLite 账号直连，不经 `--auth` 文本规则解析）。
+    /// `--auth` 文本解析仍由 [`Self::new`] 承担（CLI 兼容）。
+    /// 与 `new(&[])` 一致：没有任何账号条目时视为未启用鉴权；其余情况不启用匿名访问。
+    pub fn from_accounts(accounts: &[AuthAccount]) -> Result<Self> {
+        if accounts.is_empty() {
+            return Ok(Self::default());
+        }
+        let mut use_hashed_password = false;
+        let mut users: IndexMap<String, (String, AccessPaths)> = IndexMap::new();
+        for acc in accounts {
+            if acc.username.is_empty() || acc.password_hash.is_empty() {
+                bail!("Invalid auth account `{}`", acc.username);
+            }
+            if users.contains_key(&acc.username) {
+                bail!("Duplicate auth account `{}`", acc.username);
+            }
+            let mut access_paths = AccessPaths::default();
+            for p in &acc.perms {
+                let perm = match p.perm.as_str() {
+                    "ro" => AccessPerm::ReadOnly,
+                    "rw" => AccessPerm::ReadWrite,
+                    other => bail!("Invalid auth perm `{other}` for `{}`", acc.username),
+                };
+                if access_paths.add_rule(&p.path, perm).is_none() {
+                    bail!("Invalid auth path `{}` for `{}`", p.path, acc.username);
+                }
+            }
+            if access_paths.has_conflicting_names() {
+                bail!(
+                    "Ambiguous auth paths for `{}`: names may alias on some filesystems",
+                    acc.username
+                );
+            }
+            if acc.password_hash.starts_with("$6$") {
+                use_hashed_password = true;
+            }
+            users.insert(
+                acc.username.clone(),
+                (acc.password_hash.clone(), access_paths),
+            );
+        }
+        Ok(Self {
+            empty: false,
+            use_hashed_password,
+            users,
+            anonymous: None,
+            tokengen_secret: TokengenSecret::random(),
+        })
+    }
+
     /// Configure the secret used to sign share tokens. When not configured,
     /// each `AccessControl` instance starts with a random secret.
     pub fn set_tokengen_secret(&mut self, secret: &str) -> Result<()> {
@@ -150,10 +201,6 @@ impl AccessControl {
         }
         self.tokengen_secret = TokengenSecret::from_str(secret);
         Ok(())
-    }
-
-    pub fn has_users(&self) -> bool {
-        !self.users.is_empty()
     }
 
     /// Whether any access rule is configured, including anonymous-only rules.
@@ -338,47 +385,6 @@ impl AccessControl {
         Some(target)
     }
 
-    /// Whether the canonical target of `path` contains a rule stricter than
-    /// read-write. This is the target-side counterpart of
-    /// [`AccessPaths::entry_access`]'s `restricted` flag, used to avoid
-    /// advertising recursive delete for a directory behind a link.
-    pub async fn target_has_restricted_descendant(
-        &self,
-        user: Option<&str>,
-        path: &str,
-        root: &Path,
-    ) -> bool {
-        if self.empty {
-            return false;
-        }
-        let access_paths = match user {
-            Some(user) => match self.users.get(user) {
-                Some((_, access_paths)) => access_paths,
-                None => return false,
-            },
-            None => match self.anonymous.as_ref() {
-                Some(access_paths) => access_paths,
-                None => return false,
-            },
-        };
-        let resolved = match resolve_target_rel(path, root).await {
-            ResolvedTarget::Inside(resolved) => resolved,
-            // Targets outside the root have no path rules.
-            ResolvedTarget::Outside | ResolvedTarget::Unresolved => return false,
-        };
-        if resolved == path.trim_matches('/') {
-            return false;
-        }
-        match access_paths
-            .guard(&resolved, &Method::GET, Some(root))
-            .await
-        {
-            Some(target) => target.has_stricter_descendant(AccessPerm::ReadWrite),
-            // The target itself has no effective permission; fail closed.
-            None => true,
-        }
-    }
-
     /// Whether `user` may perform `method` on `path`, including the canonical
     /// target of a symbolic link when that target is inside the served root.
     pub async fn can_access(
@@ -436,18 +442,6 @@ impl AccessControl {
         self.guard_with_target(access_paths, path, method, root)
             .await
             .is_some_and(|access_paths| !access_paths.perm().indexonly())
-    }
-
-    /// Whether `user` may read `path` according to the complete rule tree.
-    ///
-    /// Unlike [`Self::guard`], the check is not scoped to the request path. It
-    /// is used for files that are served implicitly, such as the index file
-    /// rendered for a directory request or used as the SPA fallback. A share
-    /// token's path scope is intentionally not re-applied here: the token
-    /// scopes the requested route, while the index file is part of that
-    /// route's response.
-    pub async fn can_read(&self, user: Option<&str>, path: &str, root: &Path) -> bool {
-        self.can_access_file(user, path, &Method::GET, root).await
     }
 
     pub fn generate_token(
@@ -530,16 +524,21 @@ impl AccessPaths {
                 Some((path, "rw")) => (path, AccessPerm::ReadWrite),
                 _ => return None,
             };
-            let trimmed = path.trim_matches('/');
-            if !trimmed.is_empty() && trimmed.split('/').count() > MAX_ACCESS_PATH_DEPTH {
-                return None;
-            }
-            if !is_valid_access_path(trimmed) {
-                return None;
-            }
-            self.try_add(path, perm).ok()?;
+            self.add_rule(path, perm)?;
         }
         Some(())
+    }
+
+    /// 直接添加一条规则（结构化鉴权构造使用），校验与文本 `merge` 相同。
+    fn add_rule(&mut self, path: &str, perm: AccessPerm) -> Option<()> {
+        let trimmed = path.trim_matches('/');
+        if !trimmed.is_empty() && trimmed.split('/').count() > MAX_ACCESS_PATH_DEPTH {
+            return None;
+        }
+        if !is_valid_access_path(trimmed) {
+            return None;
+        }
+        self.try_add(path, perm).ok()
     }
 
     /// Whether two sibling rule names could refer to the same entry on a
@@ -713,39 +712,6 @@ impl AccessPaths {
         }
     }
 
-    /// Resolve an entry below this (guarded) path and return its effective
-    /// permission as well as whether it protects a stricter descendant rule.
-    ///
-    /// `prefix` is this node's path relative to `root`, used to recognize
-    /// filesystem aliases of configured names. Pass `None` for `root` in pure
-    /// string matching tests.
-    pub async fn entry_access(
-        &self,
-        path: &str,
-        prefix: &[&str],
-        root: Option<&Path>,
-    ) -> EntryAccess {
-        // Without configured children every entry inherits this node's
-        // permission, so the common no-auth case needs no per-entry lookup.
-        if self.children.is_empty() {
-            return EntryAccess {
-                perm: self.perm,
-                restricted: false,
-            };
-        }
-        match self.resolve_from(path, root, prefix).await {
-            Ok((node, perm)) => EntryAccess {
-                perm,
-                restricted: perm.readwrite()
-                    && node.has_stricter_child(perm, AccessPerm::ReadWrite),
-            },
-            Err(perm) => EntryAccess {
-                perm,
-                restricted: false,
-            },
-        }
-    }
-
     /// Resolve `path` to its configured node and effective permission.
     ///
     /// `Ok((node, perm))` means every path component matched a configured rule
@@ -893,15 +859,6 @@ impl AccessPaths {
             }
         }
     }
-}
-
-/// Effective permission of an entry below a guarded path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EntryAccess {
-    pub perm: AccessPerm,
-    /// Whether the subtree rooted at the entry contains a rule stricter than
-    /// read-write. For directories this blocks recursive delete and move.
-    pub restricted: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
@@ -1620,6 +1577,50 @@ mod tests {
     }
 
     #[test]
+    fn test_from_accounts_matches_text_rules() {
+        use crate::store::PermInfo;
+        let accounts = vec![
+            AuthAccount {
+                username: "alice".into(),
+                password_hash: "$6$hash".into(),
+                perms: vec![
+                    PermInfo { path: "/".into(), perm: "rw".into() },
+                    PermInfo { path: "/team".into(), perm: "ro".into() },
+                    PermInfo { path: "/team/docs".into(), perm: "rw".into() },
+                ],
+            },
+            AuthAccount {
+                username: "admin".into(),
+                password_hash: "plain".into(),
+                perms: vec![PermInfo { path: "/".into(), perm: "rw".into() }],
+            },
+        ];
+        let structured = AccessControl::from_accounts(&accounts).unwrap();
+        let text = AccessControl::new(&[
+            "alice:$6$hash@/:rw,/team:ro,/team/docs:rw",
+            "admin:plain@/:rw",
+        ])
+        .unwrap();
+        assert_eq!(structured.empty, text.empty);
+        assert_eq!(structured.use_hashed_password, text.use_hashed_password);
+        assert_eq!(structured.users, text.users);
+        assert_eq!(structured.anonymous, text.anonymous);
+
+        // 空输入行为与 new(&[]) 一致（未启用鉴权）
+        let empty = AccessControl::from_accounts(&[]).unwrap();
+        assert!(empty.empty);
+        assert!(empty.anonymous.is_some());
+
+        // 非法路径被拒
+        let bad = AccessControl::from_accounts(&[AuthAccount {
+            username: "u".into(),
+            password_hash: "p".into(),
+            perms: vec![PermInfo { path: "/a/../b".into(), perm: "ro".into() }],
+        }]);
+        assert!(bad.is_err());
+    }
+
+    #[test]
     fn test_tokengen_secret() {
         let mut auth = AccessControl::new(&["user:pass@/:rw"]).unwrap();
         auth.set_tokengen_secret("instance-secret").unwrap();
@@ -1776,67 +1777,6 @@ mod tests {
         // Read-only requests are not affected by read-only descendants.
         let guarded = paths.guard("dir1", &Method::GET, None).await.unwrap();
         assert!(!guarded.has_stricter_descendant(AccessPerm::ReadOnly));
-    }
-
-    #[tokio::test]
-    async fn test_entry_access() {
-        let mut paths = AccessPaths::default();
-        paths.add("/", AccessPerm::ReadWrite);
-        paths.add("/dir1", AccessPerm::ReadOnly);
-        paths.add("/dir2/protected", AccessPerm::ReadOnly);
-        paths.add("/dir3/open", AccessPerm::ReadWrite);
-        paths.add("/dir4", AccessPerm::ReadOnly);
-        paths.add("/dir4/open", AccessPerm::ReadWrite);
-
-        assert_eq!(
-            paths.entry_access("dir1", &[], None).await,
-            EntryAccess {
-                perm: AccessPerm::ReadOnly,
-                restricted: false
-            }
-        );
-        // A writable directory with a read-only descendant cannot be removed.
-        assert_eq!(
-            paths.entry_access("dir2", &[], None).await,
-            EntryAccess {
-                perm: AccessPerm::ReadWrite,
-                restricted: true
-            }
-        );
-        // Intermediate index-only nodes inherit their parent's permission.
-        assert_eq!(
-            paths.entry_access("dir3", &[], None).await,
-            EntryAccess {
-                perm: AccessPerm::ReadWrite,
-                restricted: false
-            }
-        );
-        assert_eq!(
-            paths.entry_access("unknown", &[], None).await,
-            EntryAccess {
-                perm: AccessPerm::ReadWrite,
-                restricted: false
-            }
-        );
-
-        // Direct children resolve from the guarded node, including a writable
-        // child below a read-only parent.
-        let guarded = paths.guard("dir2", &Method::GET, None).await.unwrap();
-        assert_eq!(
-            guarded.entry_access("protected", &["dir2"], None).await,
-            EntryAccess {
-                perm: AccessPerm::ReadOnly,
-                restricted: false
-            }
-        );
-        let guarded = paths.guard("dir4", &Method::GET, None).await.unwrap();
-        assert_eq!(
-            guarded.entry_access("open", &["dir4"], None).await,
-            EntryAccess {
-                perm: AccessPerm::ReadWrite,
-                restricted: false
-            }
-        );
     }
 
     #[cfg(unix)]
@@ -2275,6 +2215,22 @@ mod tests {
     }
 }
 
+/// 由 SQLite 账号/权限生成 dufs `AccessControl`（结构化直连，不经文本规则）。
+pub fn build_access_control(store: &Store, secret: &str) -> Result<AccessControl> {
+    let accounts = store.auth_accounts()?;
+    let mut ac = AccessControl::from_accounts(&accounts)?;
+    ac.set_tokengen_secret(secret)?;
+    Ok(ac)
+}
+
+/// 账号/权限变更后重建规则并原子替换（热更新，无需重启）。
+pub fn refresh_auth(server: &Server) -> Result<()> {
+    let secret = server.store.get_meta("tokengen_secret").unwrap_or_default();
+    let ac = build_access_control(&server.store, &secret)?;
+    server.args.auth.store(ac);
+    Ok(())
+}
+
 /// 动态鉴权句柄：底层 AccessControl 可在运行时整体替换（账号/权限变更后重建）。
 #[derive(Debug, Clone, Default)]
 pub struct AuthHandle(Arc<arc_swap::ArcSwap<AccessControl>>);
@@ -2296,10 +2252,6 @@ impl AuthHandle {
 
     pub fn store(&self, ac: AccessControl) {
         self.0.store(Arc::new(ac));
-    }
-
-    pub fn has_users(&self) -> bool {
-        self.get().has_users()
     }
 
     pub fn has_rules(&self) -> bool {
@@ -2363,21 +2315,8 @@ impl AuthHandle {
         self.get().can_access_file(user, path, method, root).await
     }
 
-    pub async fn can_read(&self, user: Option<&str>, path: &str, root: &Path) -> bool {
-        self.get().can_read(user, path, root).await
-    }
-
     pub fn use_hashed_password(&self) -> bool {
         self.get().use_hashed_password
-    }
-
-    pub async fn target_has_restricted_descendant(
-        &self,
-        user: Option<&str>,
-        path: &str,
-        root: &Path,
-    ) -> bool {
-        self.get().target_has_restricted_descendant(user, path, root).await
     }
 
     pub fn generate_token(&self, path: &str, user: &str, token_expiration: Duration) -> Result<String> {

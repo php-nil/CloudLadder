@@ -45,6 +45,14 @@ pub struct LogRow {
     pub ip: String,
 }
 
+/// 鉴权构建使用的结构化账号条目（用户名、密码哈希、权限列表）。
+#[derive(Debug, Clone)]
+pub struct AuthAccount {
+    pub username: String,
+    pub password_hash: String,
+    pub perms: Vec<PermInfo>,
+}
+
 #[derive(Clone)]
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
@@ -290,11 +298,11 @@ impl Store {
         Ok(())
     }
 
-    /// 按 dufs `--auth` 规则格式生成所有账号的规则，供 AccessControl 使用。
-    /// 管理员固定拥有根目录读写权限；普通用户只包含有权限条目，无任何权限的用户不加入规则表。
-    pub fn auth_rules(&self) -> Result<Vec<String>> {
+    /// 所有需要鉴权的账号条目，供 `AccessControl::from_accounts` 结构化构建（不经 `--auth` 文本往返）。
+    /// 管理员固定拥有根目录读写权限；普通用户只包含有权限条目，无任何权限的用户不加入。
+    pub fn auth_accounts(&self) -> Result<Vec<AuthAccount>> {
         let users = self.list_users()?;
-        let mut rules = Vec::new();
+        let mut accounts = Vec::new();
         let conn = self.lock();
         for u in users {
             let hash: String = conn.query_row(
@@ -302,21 +310,17 @@ impl Store {
                 params![u.id],
                 |r| r.get(0),
             )?;
-            let paths = if u.is_admin {
-                "/:rw".to_string()
-            } else {
-                if u.perms.is_empty() {
-                    continue;
-                }
-                u.perms
-                    .iter()
-                    .map(|p| format!("{}:{}", p.path, p.perm))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            };
-            rules.push(format!("{}:{}@{}", u.username, hash, paths));
+            if u.is_admin {
+                accounts.push(AuthAccount {
+                    username: u.username,
+                    password_hash: hash,
+                    perms: vec![PermInfo { path: "/".to_string(), perm: "rw".to_string() }],
+                });
+            } else if !u.perms.is_empty() {
+                accounts.push(AuthAccount { username: u.username, password_hash: hash, perms: u.perms });
+            }
         }
-        Ok(rules)
+        Ok(accounts)
     }
 
     // ---------- sessions ----------
@@ -484,11 +488,22 @@ mod tests {
         assert_eq!(u.username, "alice");
         assert!(store.verify_password("alice", "pass1234").is_some());
         assert!(store.verify_password("alice", "bad").is_none());
-        let rules = store.auth_rules().unwrap();
-        assert_eq!(rules.len(), 1);
-        assert!(rules[0].starts_with("alice:$6$"));
-        assert!(rules[0].ends_with("@/team:rw"));
-        store.create_user("admin", "admin123", true, &[]).unwrap();
+        let accounts = store.auth_accounts().unwrap();
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].username, "alice");
+        assert!(accounts[0].password_hash.starts_with("$6$"));
+        assert_eq!(accounts[0].perms.len(), 1);
+        assert_eq!(accounts[0].perms[0].path, "/team");
+        assert_eq!(accounts[0].perms[0].perm, "rw");
+        let admin = store.create_user("admin", "admin123", true, &[]).unwrap();
+        let accounts = store.auth_accounts().unwrap();
+        assert_eq!(accounts.len(), 2);
+        let admin_entry = accounts.iter().find(|a| a.username == admin.username).unwrap();
+        assert_eq!(admin_entry.perms.len(), 1);
+        assert_eq!(admin_entry.perms[0].path, "/");
+        assert_eq!(admin_entry.perms[0].perm, "rw");
+        store.create_user("nobody", "pass1234", false, &[]).unwrap();
+        assert_eq!(store.auth_accounts().unwrap().len(), 2, "无权限普通用户不进入鉴权账号表");
         let sessions = store.create_session(u.id, 3600).unwrap();
         assert_eq!(store.get_session(&sessions).unwrap().username, "alice");
         store.add_log(Some("alice"), "PUT", "/team/a.txt", 201, "127.0.0.1");

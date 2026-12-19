@@ -29,8 +29,6 @@ admin-password = "admin123"
 # tls-cert = "cert.pem"
 # tls-key = "key.pem"
 
+# 可选：分享令牌有效期（默认 3d），更多高级项见 `cld-server.exe --set help`
 [set]
-sort = "name"
-order = "asc"
-upload-concurrency = 1
-# 更多高级项见 `cld-server.exe --set help`
+token-expiration = "3d"

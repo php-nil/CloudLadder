@@ -14,16 +14,16 @@ from .server import create_server
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="smb_oracle",
-        description="SMB2 -> share-server HTTP 网关（gateways/smb）",
+        description="SMB2 -> cld-server HTTP 网关（gateways/smb）",
     )
     p.add_argument("--listen-host", default="127.0.0.1", help="监听地址（默认 127.0.0.1）")
     p.add_argument("--port", type=int, default=1445, help="SMB 监听端口（默认 1445；445 常被系统占用）")
     p.add_argument("--share", default="share", help="导出共享名（默认 share）")
     p.add_argument("--user", default="admin", help="SMB 登录用户名（默认 admin）")
     p.add_argument("--password", default="admin123", help="SMB 登录密码（默认 admin123）")
-    p.add_argument("--upstream", default="http://127.0.0.1:5011", help="share-server 基址")
-    p.add_argument("--upstream-user", default=None, help="share-server Basic 用户名（默认同 --user）")
-    p.add_argument("--upstream-password", default=None, help="share-server Basic 密码（默认同 --password）")
+    p.add_argument("--upstream", default="http://127.0.0.1:5011", help="cld-server 基址")
+    p.add_argument("--upstream-user", default=None, help="cld-server Basic 用户名（默认同 --user）")
+    p.add_argument("--upstream-password", default=None, help="cld-server Basic 密码（默认同 --password）")
     p.add_argument("--gap-log", default="gaps.jsonl", help="缺口日志 JSONL 路径（默认 gaps.jsonl）")
     p.add_argument("--strict", action="store_true", help="缺口处直接返回 NOT_SUPPORTED 而不是降级继续")
     p.add_argument("--quiet", action="store_true", help="不在控制台逐条打印 gap")
