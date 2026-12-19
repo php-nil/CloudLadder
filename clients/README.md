@@ -5,9 +5,11 @@
 
 | 目录 | 说明 | 状态 |
 | --- | --- | --- |
-| `windows-winfsp/` | Windows 盘符客户端 `ShareClient.exe`（本地免登录代理 + 控制台 + WinFsp 文件系统），自带 `installer/` 与 `vendor/` | 进行中：当前挂载仍是 rclone 脚手架，M1 替换为自有 WinFsp 文件系统 |
+| `windows-winfsp/` | Windows 盘符客户端 `cld.exe`（本地免登录代理 + 控制台 + WinFsp 文件系统），自带 `installer/` 与 `vendor/` | 进行中：当前挂载仍是 rclone 脚手架，M1 替换为自有 WinFsp 文件系统 |
 
 后续客户端按需新增（不预先建空目录），例如：`web/`（独立 PWA/SPA）、`cli/`（同步/批量工具）、`desktop-gui/`（壳客户端）、`mobile/` 等——可以用任意语言与框架，不必是 Rust。
+
+> 与 `../gateways/` 的区别：`clients/` 是装在用户侧的消费方；`gateways/` 是部署在服务端侧的可选协议入口（如 `gateways/smb/` 让系统自带 SMB 客户端零安装接入），不装在用户机器上，业务语义同样只在服务端裁决。
 
 ## 约定
 

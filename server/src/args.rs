@@ -247,7 +247,7 @@ pub fn build_cli() -> Command {
                 .long("db")
                 .value_parser(value_parser!(PathBuf))
                 .value_name("file")
-                .help("SQLite database file for accounts, permissions, sessions and logs [default: share-server.db]"),
+                .help("SQLite database file for accounts, permissions, sessions and logs [default: cld-server.db]"),
         )
         .arg(
             Arg::new("admin-password")
@@ -713,7 +713,7 @@ impl Args {
         // Keep the database next to the executable/config by default instead of
         // depending on the process working directory.
         if args.db_path.is_none() {
-            args.db_path = Some(base_dir.join("share-server.db"));
+            args.db_path = Some(base_dir.join("cld-server.db"));
         }
         Ok(args)
     }
@@ -1728,7 +1728,7 @@ upload-concurrency = 4
         // serve-path omitted: keeps the default "." (current working directory)
         let cwd = Args::sanitize_path(std::env::current_dir().unwrap()).unwrap();
         assert_eq!(args.serve_path, cwd);
-        assert_eq!(args.db_path, Some(base.join("share-server.db")));
+        assert_eq!(args.db_path, Some(base.join("cld-server.db")));
         assert_eq!(args.admin_password, None);
     }
 

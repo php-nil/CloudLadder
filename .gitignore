@@ -10,6 +10,7 @@ tmpshare/
 *.db
 *.db-journal
 *.log
+*.jsonl
 
 # WorkBuddy 项目数据（本地）
 .workbuddy/
@@ -17,3 +18,7 @@ tmpshare/
 # 系统杂项
 Thumbs.db
 Desktop.ini
+
+# Python 测试工具缓存
+__pycache__/
+*.pyc

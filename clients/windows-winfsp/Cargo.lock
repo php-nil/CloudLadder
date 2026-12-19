@@ -95,6 +95,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "cld"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "bytes",
+ "futures-util",
+ "http-body-util",
+ "httpdate",
+ "hyper",
+ "hyper-util",
+ "percent-encoding",
+ "reqwest",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "tokio",
+ "urlencoding",
+ "windows-sys 0.59.0",
+ "winfsp_wrs",
+ "winfsp_wrs_build",
+ "winreg",
+]
+
+[[package]]
 name = "core-foundation-sys"
 version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -639,31 +664,6 @@ dependencies = [
  "itoa",
  "ryu",
  "serde",
-]
-
-[[package]]
-name = "share-client"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "bytes",
- "futures-util",
- "http-body-util",
- "httpdate",
- "hyper",
- "hyper-util",
- "percent-encoding",
- "reqwest",
- "roxmltree",
- "serde",
- "serde_json",
- "tokio",
- "urlencoding",
- "windows-sys 0.59.0",
- "winfsp_wrs",
- "winfsp_wrs_build",
- "winreg",
 ]
 
 [[package]]

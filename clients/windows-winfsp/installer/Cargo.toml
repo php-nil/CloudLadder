@@ -1,12 +1,12 @@
 [package]
-name = "share-client-setup"
+name = "cld-setup"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "ShareClient 安装程序（双击安装）"
+description = "通云梯 (CloudLadder) 安装程序（双击安装）"
 
 [[bin]]
-name = "ShareClient-Setup"
+name = "CloudLadder-Setup"
 path = "src/main.rs"
 
 [dependencies]

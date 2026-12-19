@@ -24,7 +24,7 @@ pub struct App {
     pub mount_error: RwLock<String>,
 }
 
-/// 写入本地日志（%LOCALAPPDATA%\ShareClient\client.log）
+/// 写入本地日志（%LOCALAPPDATA%\cld\client.log）
 pub fn log_line(msg: impl AsRef<str>) {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -69,7 +69,7 @@ fn fmt_ts(secs: u64) -> String {
 fn acquire_singleton() -> bool {
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows_sys::Win32::System::Threading::CreateMutexW;
-    let name: Vec<u16> = "Local\\ShareClientSingleton\0".encode_utf16().collect();
+    let name: Vec<u16> = "Local\\CldSingleton\0".encode_utf16().collect();
     unsafe {
         let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
         if h.is_null() {
@@ -122,7 +122,7 @@ fn main() {
 async fn async_main(setup: bool) {
     let loaded = load_config();
     let first_run = loaded.is_none();
-    log_line(format!("ShareClient 启动（first_run={first_run}, setup={setup}）"));
+    log_line(format!("通云梯(cld) 启动（first_run={first_run}, setup={setup}）"));
 
     // 清理旧版本遗留的 rclone 挂载进程/配置（升级兼容）
     mount::cleanup_stale();
@@ -186,7 +186,7 @@ async fn async_main(setup: bool) {
 
     let console_url = format!("http://127.0.0.1:{actual_port}/__client__/");
     log_line(format!("本地代理已监听 127.0.0.1:{actual_port}"));
-    if (setup || first_run) && std::env::var_os("SHARE_CLIENT_NO_BROWSER").is_none() {
+    if (setup || first_run) && std::env::var_os("CLD_NO_BROWSER").is_none() {
         open_browser(&console_url);
     }
 

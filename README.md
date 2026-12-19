@@ -1,12 +1,14 @@
-# 文件共享（ShareClient / share-server）最小可用版本 (MVP)
+# 通云梯 (CloudLadder) — 文件共享（cld / cld-server）最小可用版本 (MVP)
+
+> 产品命名（2026-12-19）：中文正式名 **通云梯**，英文/程序内部名 **CloudLadder**，程序内部统一短名 **`cld`**。
 
 基于 [dufs](https://github.com/sigoden/dufs) 的 Windows 文件共享方案：
 
-- **服务端 `share-server.exe`**：dufs 内核（HTTP / WebDAV） + SQLite（账号、目录权限、会话、操作日志） + Budding 实现的 Web 管理端与用户端。
-- **客户端 `ShareClient.exe`**：本机常驻，提供 **本地免登录网页代理**（浏览器访问本地端口直接进入服务端 Web，无需再登录），并通过 **自有 WinFsp 文件系统**（内嵌于客户端的 `winfsp_wrs` 绑定，不再使用 rclone）把服务端标准 WebDAV 挂载为 Windows 盘符（资源管理器直接用，体验类似 SMB 映射盘）。
-- **安装程序 `ShareClient-Setup.exe`**：双击安装（自动请求管理员权限、内嵌客户端与 WinFsp MSI、写入开机自启动、安装完打开首次设置页面）。
+- **服务端 `cld-server.exe`**：dufs 内核（HTTP / WebDAV） + SQLite（账号、目录权限、会话、操作日志） + Budding 实现的 Web 管理端与用户端。
+- **客户端 `cld.exe`**：本机常驻，提供 **本地免登录网页代理**（浏览器访问本地端口直接进入服务端 Web，无需再登录），并通过 **自有 WinFsp 文件系统**（内嵌于客户端的 `winfsp_wrs` 绑定，不再使用 rclone）把服务端标准 WebDAV 挂载为 Windows 盘符（资源管理器直接用，体验类似 SMB 映射盘）。
+- **安装程序 `CloudLadder-Setup.exe`**：双击安装（自动请求管理员权限、内嵌客户端与 WinFsp MSI、写入开机自启动、安装完打开首次设置页面）。
 
-> 当前目标为 MVP：**服务端只有一个**，所有功能与接口都在服务端实现；**客户端可以有多个**（`clients/` 下各自独立、按需选型），当前仅 `clients/windows-winfsp/`（Windows 盘符客户端）。先让功能跑起来可用，协议固化后置（见 `docs/multi-client-mvp-plan.md`）。
+> 当前目标为 MVP：**服务端只有一个**，所有功能与接口都在服务端实现；**客户端可以有多个**（`clients/` 下各自独立、按需选型），当前仅 `clients/windows-winfsp/`（Windows 盘符客户端）。**可选零安装接入**：`gateways/smb/`（SMB 网关，功能验证级）把系统 SMB 请求翻译为服务端公开 HTTP，客户端无需安装软件（后续考虑作为 server 可选开关，见 `gateways/README.md`）。先让功能跑起来可用，协议固化后置（见 `docs/multi-client-mvp-plan.md`）。
 >
 > **完整安装、部署、升级、卸载、验收与排查见 [`docs/install-deploy.md`](docs/install-deploy.md)。**
 
@@ -24,7 +26,7 @@ dufs/
 │  ├─ src/main.rs                      # 初始化 DB、默认管理员、build_access_control
 │  └─ assets/web/                      # Budding 运行时 + app.js + pages/*.json（登录/文件/概览/用户/日志）
 ├─ clients/                            # 多客户端：每个子目录自包含、独立依赖与构建（见 clients/README.md）
-│  └─ windows-winfsp/                  # Windows 盘符客户端（ShareClient.exe）
+│  └─ windows-winfsp/                  # Windows 盘符客户端（cld.exe）
 │     ├─ src/main.rs                   # 单实例、启动流程、--setup / --autostart
 │     ├─ src/config.rs                 # 配置（DPAPI 加密保存密码）、WinFsp 安装检测
 │     ├─ src/proxy.rs                  # 127.0.0.1 本地 HTTP：/__client__ 控制台 + 反向代理注入 Basic 认证
@@ -34,15 +36,21 @@ dufs/
 │     ├─ src/mount.rs                  # 挂载管理：独立文件系统线程 + 失败重试 + 清理旧 rclone 遗留
 │     ├─ installer/                    # 该客户端的安装程序（Rust，嵌入 gz 压缩的客户端 / WinFsp MSI）
 │     └─ vendor/                       # 该客户端专用第三方二进制：winfsp-2.2.26323.msi（rclone.zip/rclone_tmp 为旧方案遗留，可删）
+├─ gateways/                           # 可选协议网关（部署在服务端侧，客户端零安装；见 gateways/README.md）
+│  └─ smb/                             # SMB 网关（原 smb-oracle，Python + impacket）：SMB2 → 公开 HTTP
+├─ tests/corpus/                       # SMB 回放语料 cases.py + 执行器 run_corpus.py
 ├─ docs/                               # 方案与契约文档
 │  ├─ architecture-review.md           # 架构审查报告（问题清单与处理决策）
 │  ├─ install-deploy.md                # 安装与部署指南（服务端部署、客户端安装、验收、排查）
 │  ├─ multi-client-mvp-plan.md         # 当前主线：单服务端 + 多客户端 + 功能优先路线
+│  ├─ smb-oracle-shim.md               # SMB 网关（smb-oracle）设计、运行与产品化门槛
+│  ├─ smb-gap-matrix.md                # SMB2 ↔ 现有 HTTP 契约缺口矩阵与 gap ID
 │  ├─ winfsp-oss-research.md           # WinFsp 生态调研与客户端选型
 │  └─ webdav-extension-protocol-design.md  # 服务端契约草稿（暂缓，接口稳定后回填）
 ├─ scripts/build.sh                    # 一键构建
 ├─ scripts/prepare_payload.py          # 准备安装包负载（客户端 + WinFsp MSI）
 ├─ scripts/smoke-client.ps1            # 挂载盘冒烟测试脚本（在已挂载盘符的 Windows 上运行）
+├─ scripts/h2_check.py                 # 服务端 HTTP/2 冒烟（验证 Connection: close 修复）
 └─ dist/                               # 构建产物
 ```
 
@@ -58,19 +66,19 @@ dufs/
 bash scripts/build.sh
 ```
 
-产物在 `dist/`：`share-server.exe`、`ShareClient.exe`、`ShareClient-Setup.exe`。
+产物在 `dist/`：`cld-server.exe`、`cld.exe`、`CloudLadder-Setup.exe`。
 
 ### 2. 启动服务端
 
-推荐方式：把 `config.toml` 放在 `share-server.exe` **同一目录**，直接运行 `share-server.exe` 即可，启动时自动读取（无需任何命令行参数）。可从 `dist/config.toml.example` 复制修改：
+推荐方式：把 `config.toml` 放在 `cld-server.exe` **同一目录**，直接运行 `cld-server.exe` 即可，启动时自动读取（无需任何命令行参数）。可从 `dist/config.toml.example` 复制修改：
 
 ```toml
 serve-path = "D:/Share"      # 共享目录
 bind = "0.0.0.0"             # 监听地址（也可写 ["0.0.0.0", "::"]）
 port = 5000                  # 端口
-db = "share-server.db"       # SQLite 数据库
+db = "cld-server.db"       # SQLite 数据库
 admin-password = "admin123"  # 首次初始化管理员密码
-log-file = "share-server.log"
+log-file = "cld-server.log"
 ```
 
 - 配置文件优先级：`-c/--config <file>`（或 `DUFS_CONFIG`）> 程序目录下的 `config.toml`；`config.toml` 不存在时退回默认值 / 命令行参数。
@@ -83,14 +91,14 @@ log-file = "share-server.log"
 
 ```powershell
 # 最简单的用法：共享 D:\Share 目录，监听 0.0.0.0:5000
-.\dist\share-server.exe D:\Share -b 0.0.0.0 -p 5000 --allow-all
+.\dist\cld-server.exe D:\Share -b 0.0.0.0 -p 5000 --allow-all
 
 # 指定数据库位置与初始管理员密码（首次启动时生效）
-.\dist\share-server.exe D:\Share --db D:\share\data.db --admin-password "YourPass123"
+.\dist\cld-server.exe D:\Share --db D:\share\data.db --admin-password "YourPass123"
 ```
 
 - 首次启动且数据库中没有用户时，会创建管理员 `admin`，密码取 `--admin-password`（或 config.toml 的 `admin-password`）/ 环境变量 `SHARE_ADMIN_PASSWORD`，都没有则为 `admin123`（启动日志会打印提示，请登录后修改）。
-- 数据库默认在配置文件同目录（无配置文件时在当前目录）的 `share-server.db`。**账号、目录权限、会话、操作日志都在其中**，不再使用 `--auth` 规则。
+- 数据库默认在配置文件同目录（无配置文件时在当前目录）的 `cld-server.db`。**账号、目录权限、会话、操作日志都在其中**，不再使用 `--auth` 规则。
 - **数据库 / 日志 / 配置文件必须放在共享目录之外**：启动时自检发现它们位于 `serve-path` 内会直接报错退出（防止被 Web/WebDAV 下载）。
 - 服务端已默认放开 `--allow-all / --allow-upload / --allow-delete / --allow-search / --allow-archive / --allow-hash`。
 
@@ -99,11 +107,11 @@ log-file = "share-server.log"
 
 ### 3. 客户端安装与首次配置
 
-1. 双击 `ShareClient-Setup.exe`（会弹 UAC 请求管理员权限，用于安装 WinFsp）。
-   - 复制 `ShareClient.exe` 到 `C:\Program Files\ShareClient\`（并清理旧版本遗留的 `rclone.exe`）
+1. 双击 `CloudLadder-Setup.exe`（会弹 UAC 请求管理员权限，用于安装 WinFsp）。
+   - 复制 `cld.exe` 到 `C:\Program Files\CloudLadder\`（并清理旧版本遗留的 `rclone.exe`）
    - 静默安装内嵌的 WinFsp（已安装则跳过）
-   - 写入 `HKCU\...\Run` 开机自启动：`"C:\Program Files\ShareClient\ShareClient.exe" --autostart`
-   - 启动 `ShareClient.exe --setup`，打开浏览器进入本地控制台 `http://127.0.0.1:8678/__client__/`
+   - 写入 `HKCU\...\Run` 开机自启动：`"C:\Program Files\CloudLadder\cld.exe" --autostart`
+   - 启动 `cld.exe --setup`，打开浏览器进入本地控制台 `http://127.0.0.1:8678/__client__/`
 2. 在控制台填写：**服务端地址**（如 `http://192.168.1.10:5000`）、**用户名**、**密码**，选择 **挂载盘符**（如 `X:`），点击「保存并连接」。
    - 客户端先向服务端 `/__api__/login` 验证账号密码，成功后用 Windows DPAPI 加密保存密码并写入配置。
    - 随后自动启动盘符挂载（`X:`），并跳转到 `http://127.0.0.1:8678/` —— 直接进入服务端文件管理页面，**无需再次登录**。
@@ -116,27 +124,27 @@ log-file = "share-server.log"
 | 本地端口 | 默认 `8678`（被占用会自动顺延），**仅绑定 `127.0.0.1`** |
 | 免登录代理 | 浏览器访问 `http://127.0.0.1:端口/` → 转发到服务端 Web；每个转发请求自动注入 `Authorization: Basic 账号:密码` |
 | 本地控制台 | `http://127.0.0.1:端口/__client__/`：修改连接设置、查看状态、重新挂载 / 卸载盘符 |
-| 盘符挂载 | 自有 WinFsp 文件系统（`FileSystemName = ShareFS`，卷标 `Share`）通过标准 WebDAV 读写服务端；由客户端守护，挂载线程异常退出会自动重试（间隔 5 秒），服务端短暂不可达后恢复无需重挂 |
+| 盘符挂载 | 自有 WinFsp 文件系统（`FileSystemName = CldFS`，卷标 `通云梯`）通过标准 WebDAV 读写服务端；由客户端守护，挂载线程异常退出会自动重试（间隔 5 秒），服务端短暂不可达后恢复无需重挂 |
 | 挂载引擎 | 客户端内嵌 `winfsp_wrs`（MIT）绑定，运行期依赖系统已安装的 WinFsp（安装程序内嵌 MSI 静默安装）；**不再需要 rclone** |
-| 配置文件 | `%LOCALAPPDATA%\ShareClient\config.json`（密码为 DPAPI 密文）、`client.log` |
+| 配置文件 | `%LOCALAPPDATA%\cld\config.json`（密码为 DPAPI 密文）、`client.log` |
 
 客户端命令行参数（一般不需要手动使用）：
 
 ```
-ShareClient.exe               启动服务（未配置时自动打开控制台）
-ShareClient.exe --autostart   开机自启动（静默运行）
-ShareClient.exe --setup       打开本地控制台页面（若已运行则唤起现有实例的控制台）
+cld.exe               启动服务（未配置时自动打开控制台）
+cld.exe --autostart   开机自启动（静默运行）
+cld.exe --setup       打开本地控制台页面（若已运行则唤起现有实例的控制台）
 ```
 
-> 调试用环境变量：`SHARE_CLIENT_NO_BROWSER=1` 时不自动打开浏览器；`LOCALAPPDATA` 可用于隔离配置目录（便于多实例/测试）。
+> 调试用环境变量：`CLD_NO_BROWSER=1` 时不自动打开浏览器；`LOCALAPPDATA` 可用于隔离配置目录（便于多实例/测试）。
 
-卸载：结束 `ShareClient.exe`，删除 `C://Program Files\ShareClient`、`%LOCALAPPDATA%\ShareClient`，并删除注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下的 `ShareClient`（详见 `docs/install-deploy.md` 4.6）。
+卸载：结束 `cld.exe`，删除 `C:\Program Files\CloudLadder`、`%LOCALAPPDATA%\cld`（旧版 `%LOCALAPPDATA%\ShareClient` 一并清理），并删除注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下的 `CloudLadder`（详见 `docs/install-deploy.md` 4.6）。
 
 ---
 
 ## 三、服务端 Web（Budding）
 
-静态文件全部内嵌进 `share-server.exe`（`include_str!/include_bytes!`），由服务端在 `/__web__/` 下提供：
+静态文件全部内嵌进 `cld-server.exe`（`include_str!/include_bytes!`），由服务端在 `/__web__/` 下提供：
 
 | 路径 | 说明 |
 | --- | --- |

@@ -1,9 +1,9 @@
-//! 本地配置与状态（%LOCALAPPDATA%\ShareClient\config.json），密码使用 Windows DPAPI 加密保存。
+//! 本地配置与状态（%LOCALAPPDATA%\cld\config.json），密码使用 Windows DPAPI 加密保存。
 
 use anyhow::Result;
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const DEFAULT_PORT: u16 = 8678;
 
@@ -72,14 +72,27 @@ pub fn normalize_server(input: &str) -> String {
     s
 }
 
-/// 数据目录：%LOCALAPPDATA%\ShareClient
+/// 数据目录：%LOCALAPPDATA%\cld
 pub fn data_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir());
-    let dir = base.join("ShareClient");
+    let dir = base.join("cld");
     let _ = std::fs::create_dir_all(&dir);
+    migrate_legacy_dir(&base, &dir);
     dir
+}
+
+/// 旧版（ShareClient 时期）数据目录迁移：config.json / client.log 搬到新目录。
+fn migrate_legacy_dir(base: &Path, new_dir: &Path) {
+    let legacy = base.join("ShareClient");
+    for name in ["config.json", "client.log"] {
+        let src = legacy.join(name);
+        let dst = new_dir.join(name);
+        if src.is_file() && !dst.exists() {
+            let _ = std::fs::copy(&src, &dst);
+        }
+    }
 }
 
 pub fn config_path() -> PathBuf {

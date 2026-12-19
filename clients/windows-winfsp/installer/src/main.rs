@@ -1,9 +1,9 @@
-//! ShareClient 安装程序：
+//! 通云梯 (CloudLadder) 安装程序：
 //! 1. 自动请求管理员权限（UAC）
-//! 2. 复制 ShareClient.exe 到 %ProgramFiles%\ShareClient（并清理旧版本遗留的 rclone）
+//! 2. 复制 cld.exe 到 %ProgramFiles%\CloudLadder（并清理旧版本遗留的 rclone）
 //! 3. 如未安装 WinFsp，则静默安装内嵌的 WinFsp MSI
 //! 4. 写入当前用户开机自启动（HKCU Run）
-//! 5. 启动 ShareClient.exe --setup，打开浏览器进入本地控制台完成首次连接
+//! 5. 启动 cld.exe --setup，打开浏览器进入本地控制台完成首次连接
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
@@ -51,7 +51,7 @@ mod win {
     }
 }
 
-const CLIENT_EXE_GZ: &[u8] = include_bytes!("../../../../dist/payload/ShareClient.exe.gz");
+const CLIENT_EXE_GZ: &[u8] = include_bytes!("../../../../dist/payload/cld.exe.gz");
 const WINFSP_MSI_GZ: &[u8] = include_bytes!("../../../../dist/payload/winfsp.msi.gz");
 
 fn gunzip(data: &[u8]) -> anyhow::Result<Vec<u8>> {
@@ -64,7 +64,7 @@ fn gunzip(data: &[u8]) -> anyhow::Result<Vec<u8>> {
 
 fn msg(text: &str, error: bool) {
     #[cfg(windows)]
-    win::message_box(text, "ShareClient 安装程序", error);
+    win::message_box(text, "通云梯 安装程序", error);
     #[cfg(not(windows))]
     {
         let _ = error;
@@ -99,23 +99,24 @@ fn install_dir() -> PathBuf {
     let pf = std::env::var_os("ProgramFiles")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
-    pf.join("ShareClient")
+    pf.join("CloudLadder")
 }
 
 fn install() -> anyhow::Result<()> {
     let dir = install_dir();
     std::fs::create_dir_all(&dir).map_err(|e| anyhow::anyhow!("创建安装目录失败（{}）：{e}", dir.display()))?;
 
-    // 1. 结束正在运行的 ShareClient / 旧版 rclone
+    // 1. 结束正在运行的通云梯客户端 / 旧版 ShareClient / 旧版 rclone
+    let _ = Command::new("taskkill").args(["/IM", "cld.exe", "/F"]).output();
     let _ = Command::new("taskkill").args(["/IM", "ShareClient.exe", "/F"]).output();
     let _ = Command::new("taskkill").args(["/IM", "rclone.exe", "/F"]).output();
     std::thread::sleep(std::time::Duration::from_millis(600));
 
     // 2. 写入主程序；清理旧版本遗留的 rclone 与挂载缓存（M1 起挂载由内嵌 WinFsp FS 直接完成）
-    let client_path = dir.join("ShareClient.exe");
-    let client_bin = gunzip(CLIENT_EXE_GZ).map_err(|e| anyhow::anyhow!("解压 ShareClient.exe 失败：{e}"))?;
+    let client_path = dir.join("cld.exe");
+    let client_bin = gunzip(CLIENT_EXE_GZ).map_err(|e| anyhow::anyhow!("解压 cld.exe 失败：{e}"))?;
     std::fs::write(&client_path, &client_bin)
-        .map_err(|e| anyhow::anyhow!("写入 ShareClient.exe 失败：{e}"))?;
+        .map_err(|e| anyhow::anyhow!("写入 cld.exe 失败：{e}"))?;
     let legacy_rclone = dir.join("rclone.exe");
     if legacy_rclone.is_file() {
         let _ = std::fs::remove_file(&legacy_rclone);
@@ -149,7 +150,7 @@ fn install() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 清理旧版（rclone 挂载时期）留在 %LOCALAPPDATA%\ShareClient 的文件。
+/// 清理旧版（rclone 挂载时期 / ShareClient 时期）留在 %LOCALAPPDATA%\ShareClient 的文件。
 fn cleanup_legacy_client_data() {
     let Some(local) = std::env::var_os("LOCALAPPDATA") else {
         return;
@@ -181,7 +182,7 @@ fn reg_key_exists(subkey: &str) -> bool {
 }
 
 fn install_winfsp() -> anyhow::Result<bool> {
-    let msi = std::env::temp_dir().join("shareclient-winfsp.msi");
+    let msi = std::env::temp_dir().join("cld-winfsp.msi");
     let msi_bin = gunzip(WINFSP_MSI_GZ).map_err(|e| anyhow::anyhow!("解压 WinFsp 安装包失败：{e}"))?;
     std::fs::write(&msi, &msi_bin)?;
     let status = Command::new("msiexec")
@@ -205,8 +206,10 @@ fn set_autostart(value: &str) -> anyhow::Result<()> {
     let (key, _) = hkcu
         .create_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Run")
         .map_err(|e| anyhow::anyhow!("打开启动项注册表失败：{e}"))?;
-    key.set_value("ShareClient", &value)
+    key.set_value("CloudLadder", &value)
         .map_err(|e| anyhow::anyhow!("写入开机启动项失败：{e}"))?;
+    // 清理旧版遗留的启动项值名
+    let _ = key.delete_value("ShareClient");
     let _ = KEY_SET_VALUE;
     Ok(())
 }

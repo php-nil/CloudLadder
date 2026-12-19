@@ -285,8 +285,8 @@ impl Server {
 
         let is_microsoft_webdav = user_agent.starts_with("microsoft-webdav-miniredir/");
 
-        if is_microsoft_webdav {
-            // microsoft webdav requires this.
+        if is_microsoft_webdav && req.version() == hyper::Version::HTTP_11 {
+            // microsoft webdav requires this（仅 HTTP/1.1；HTTP/2 禁止 Connection 头）
             res.headers_mut()
                 .insert(CONNECTION, HeaderValue::from_static("close"));
         }

@@ -1,5 +1,7 @@
 # 架构审查报告（2026-12-19）
 
+> 命名注记（2026-12-19）：产品定名 **通云梯 / CloudLadder**，程序内部短名 **`cld`**；文中 ShareClient / share-server 对应现在的 cld（cld.exe）/ cld-server。
+>
 > 范围：整个仓库（`server/`、`clients/`、`scripts/`、`docs/`、`dist/`）。
 > 结论分两类：**已实施**（本次直接修复）与**暂缓**（记录问题与理由，留到合适时机再做）。
 

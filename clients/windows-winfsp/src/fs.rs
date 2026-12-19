@@ -253,7 +253,7 @@ impl FileSystemInterface for ShareFs {
 
     fn get_volume_info(&self) -> Result<VolumeInfo, NTSTATUS> {
         guard("get_volume_info", || {
-            Ok(VolumeInfo::new(VOLUME_TOTAL, VOLUME_FREE, u16str!("Share")).unwrap())
+            Ok(VolumeInfo::new(VOLUME_TOTAL, VOLUME_FREE, u16str!("通云梯")).unwrap())
         })
     }
 
@@ -838,14 +838,14 @@ pub fn start_filesystem(core: Arc<FsCore>, drive: &str) -> Result<FileSystem, St
         .set_sectors_per_allocation_unit(1)
         .set_max_component_length(255)
         .set_volume_creation_time(now_filetime())
-        .set_volume_serial_number(0x5348_4152)
+        .set_volume_serial_number(0x434C_444C)
         .set_file_info_timeout(1000)
         .set_case_sensitive_search(false)
         .set_case_preserved_names(true)
         .set_unicode_on_disk(true)
         .set_persistent_acls(true)
         .set_post_cleanup_when_modified_only(true)
-        .set_file_system_name(u16cstr!("ShareFS"))
+        .set_file_system_name(u16cstr!("CldFS"))
         .map_err(|_| "设置文件系统名称失败".to_string())?
         .set_prefix(u16cstr!(""))
         .map_err(|_| "设置卷前缀失败".to_string())?;

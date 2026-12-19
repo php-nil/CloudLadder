@@ -1,6 +1,6 @@
 # 安装与部署指南（MVP / M1）
 
-> 适用版本：2026-12-19 构建的 `share-server.exe`、`ShareClient.exe`、`ShareClient-Setup.exe`（客户端 0.1.0）。
+> 适用版本：2026-12-19 构建的 `cld-server.exe`、`cld.exe`、`CloudLadder-Setup.exe`（客户端 0.1.0）。
 > 本文覆盖：单服务端部署、Windows 客户端安装与首次配置、升级/卸载、备份、验收清单、排查与已知限制。
 > 架构主线见 `docs/multi-client-mvp-plan.md`；客户端技术选型见 `docs/winfsp-oss-research.md`。
 
@@ -10,7 +10,7 @@
 
 ```
 ┌─────────────────────────── 服务端（唯一）───────────────────────────┐
-│  share-server.exe                                                   │
+│  cld-server.exe                                                   │
 │  ├─ 标准 WebDAV（PROPFIND / GET / PUT / MKCOL / DELETE / MOVE …）    │
 │  ├─ /__api__/*  JSON 接口（登录、文件、用户权限、日志）               │
 │  ├─ /__web__/*  Web 管理端与用户端（内嵌 Budding 页面）               │
@@ -18,7 +18,7 @@
 └───────────────▲──────────────────────────────────▲──────────────────┘
                 │ HTTP（默认 TCP 5000）            │
    ┌────────────┴─────────────┐        ┌───────────┴──────────────┐
-   │ ShareClient.exe（Windows）│        │ 浏览器 / 第三方 WebDAV    │
+   │ cld.exe（Windows）│        │ 浏览器 / 第三方 WebDAV    │
    │  ├─ 自有 WinFsp 文件系统  │        │（Windows 映射盘、Office…）│
    │  │   → 挂载为盘符（如 X:） │        └──────────────────────────┘
    │  └─ 127.0.0.1:8678       │
@@ -28,9 +28,9 @@
 
 | 组件 | 运行位置 | 默认端口 | 说明 |
 | --- | --- | --- | --- |
-| `share-server.exe` | 服务器 / 一台常开 PC | TCP `5000`（可改） | 唯一服务端，所有业务规则都在这里 |
-| `ShareClient.exe` | 每台 Windows 客户端 | 仅本机 `127.0.0.1:8678`（被占用自动顺延） | 盘符挂载 + 本地免登录 Web 代理 + 本地控制台 |
-| `ShareClient-Setup.exe` | 客户端安装时 | — | 内嵌 `ShareClient.exe` 与 WinFsp MSI，不再需要 `rclone.exe` |
+| `cld-server.exe` | 服务器 / 一台常开 PC | TCP `5000`（可改） | 唯一服务端，所有业务规则都在这里 |
+| `cld.exe` | 每台 Windows 客户端 | 仅本机 `127.0.0.1:8678`（被占用自动顺延） | 盘符挂载 + 本地免登录 Web 代理 + 本地控制台 |
+| `CloudLadder-Setup.exe` | 客户端安装时 | — | 内嵌 `cld.exe` 与 WinFsp MSI，不再需要 `rclone.exe` |
 
 - 客户端与服务器之间只使用标准 HTTP/WebDAV；客户端**不保存**任何业务规则，权限全部由服务端判定。
 - 同一台机器可以既跑服务端又跑客户端（把服务端地址填成本机 `http://127.0.0.1:5000`），仅用于测试或单机使用。
@@ -42,7 +42,7 @@
 ### 2.1 服务端
 
 - 操作系统：Windows 10 / 11 x64、Windows Server 2019+（服务端源码同样可在 Linux/macOS 构建，但本文以 Windows 部署为例）。
-- 运行时不依赖 Rust；只需 `share-server.exe` 与 `config.toml`。
+- 运行时不依赖 Rust；只需 `cld-server.exe` 与 `config.toml`。
 - 磁盘：程序 + 数据库 + 共享目录。数据库与日志会随用户/文件操作增长，预留空间。
 - 权限：普通用户即可运行（监听 1024 以上端口无需管理员）；如需注册计划任务/防火墙规则，需要管理员。
 
@@ -64,11 +64,11 @@
 
 ```
 D:\ShareService\                 ← 程序与数据（不对外共享）
-├─ share-server.exe
+├─ cld-server.exe
 ├─ config.toml
-├─ share-server.db               ← 运行时自动生成
-├─ share-server.log              ← 如配置了 log-file
-└─ （可选）share-server.db-wal / share-server.db-shm
+├─ cld-server.db               ← 运行时自动生成
+├─ cld-server.log              ← 如配置了 log-file
+└─ （可选）cld-server.db-wal / cld-server.db-shm
 
 D:\Share\                        ← 共享根目录（只放用户文件/目录）
 ```
@@ -86,13 +86,13 @@ bind = "0.0.0.0"
 port = 5000
 
 # SQLite 数据库（账号 / 目录权限 / 会话 / 操作日志）
-db = "share-server.db"
+db = "cld-server.db"
 
 # 首次启动且数据库无用户时创建的管理员 admin 的初始密码（务必改掉默认值）
 admin-password = "请换成强密码"
 
 # 日志文件（相对 config.toml 解析）
-log-file = "share-server.log"
+log-file = "cld-server.log"
 ```
 
 说明：
@@ -107,7 +107,7 @@ log-file = "share-server.log"
 
 ```powershell
 cd D:\ShareService
-.\share-server.exe
+.\cld-server.exe
 ```
 
 看到类似输出即成功：
@@ -134,33 +134,33 @@ curl.exe -i -u admin:你的密码 -X PROPFIND -H "Depth: 1" http://127.0.0.1:500
 仅当客户端不在本机时需要在服务器上放行入站 TCP 端口（管理员 PowerShell）：
 
 ```powershell
-New-NetFirewallRule -DisplayName "share-server (TCP 5000)" -Direction Inbound -Protocol TCP -LocalPort 5000 -Action Allow
+New-NetFirewallRule -DisplayName "cld-server (TCP 5000)" -Direction Inbound -Protocol TCP -LocalPort 5000 -Action Allow
 ```
 
 如修改了 `port`，同步改 `-LocalPort`。不要放行其他无关端口；客户端本地 `8678` 只监听 `127.0.0.1`，无需也不应该放行。
 
 ### 3.5 设置开机自启（计划任务）
 
-`share-server.exe` 是普通控制台程序（不是 Windows 服务），推荐用「任务计划程序」以系统账户在开机时启动；也可以使用 NSSM / WinSW 包装为服务。
+`cld-server.exe` 是普通控制台程序（不是 Windows 服务），推荐用「任务计划程序」以系统账户在开机时启动；也可以使用 NSSM / WinSW 包装为服务。
 
 ```powershell
-$action  = New-ScheduledTaskAction -Execute "D:\ShareService\share-server.exe" -WorkingDirectory "D:\ShareService"
+$action  = New-ScheduledTaskAction -Execute "D:\ShareService\cld-server.exe" -WorkingDirectory "D:\ShareService"
 $trigger = New-ScheduledTaskTrigger -AtStartup
 $setting = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
-Register-ScheduledTask -TaskName "share-server" -Action $action -Trigger $trigger -Setting $setting -User "SYSTEM" -RunLevel Highest
-Start-ScheduledTask -TaskName "share-server"
+Register-ScheduledTask -TaskName "cld-server" -Action $action -Trigger $trigger -Setting $setting -User "SYSTEM" -RunLevel Highest
+Start-ScheduledTask -TaskName "cld-server"
 ```
 
-- 运行日志见 `D:\ShareService\share-server.log`（需在 `config.toml` 配 `log-file`，否则 stdout 不会落盘）。
-- 停止 / 重启：`Stop-ScheduledTask -TaskName "share-server"`、`Start-ScheduledTask -TaskName "share-server"`。
-- 升级前先停止任务，替换 `share-server.exe` 后再启动；SQLite 数据库与配置保持不变。
+- 运行日志见 `D:\ShareService\cld-server.log`（需在 `config.toml` 配 `log-file`，否则 stdout 不会落盘）。
+- 停止 / 重启：`Stop-ScheduledTask -TaskName "cld-server"`、`Start-ScheduledTask -TaskName "cld-server"`。
+- 升级前先停止任务，替换 `cld-server.exe` 后再启动；SQLite 数据库与配置保持不变。
 
 ### 3.6 备份与恢复
 
 需要备份的内容：
 
 1. `D:\ShareService\config.toml`
-2. `D:\ShareService\share-server.db`（账号、权限、会话、日志；若运行中直接复制，建议同时复制同目录的 `share-server.db-wal`、`share-server.db-shm`，或先停止服务再复制）
+2. `D:\ShareService\cld-server.db`（账号、权限、会话、日志；若运行中直接复制，建议同时复制同目录的 `cld-server.db-wal`、`cld-server.db-shm`，或先停止服务再复制）
 3. 共享根目录 `D:\Share\` 下的业务文件（按需纳入既有备份策略）
 
 恢复：停止服务 → 放回 `config.toml` / 数据库文件 → 启动服务。数据库文件丢失会重新初始化 `admin` 账号；共享目录里的文件本身不受影响。
@@ -173,20 +173,20 @@ Start-ScheduledTask -TaskName "share-server"
 
 | 文件 | 说明 |
 | --- | --- |
-| `dist/ShareClient-Setup.exe` | 安装程序（约 2.5 MB）。内嵌 `ShareClient.exe`（gzip）与 WinFsp MSI（gzip）；**不包含 rclone** |
-| `dist/ShareClient.exe` | 客户端主程序（如需手工部署/调试可直接使用） |
-| `dist/share-server.exe` | 服务端主程序 |
+| `dist/CloudLadder-Setup.exe` | 安装程序（约 2.5 MB）。内嵌 `cld.exe`（gzip）与 WinFsp MSI（gzip）；**不包含 rclone** |
+| `dist/cld.exe` | 客户端主程序（如需手工部署/调试可直接使用） |
+| `dist/cld-server.exe` | 服务端主程序 |
 
 ### 4.2 安装步骤
 
-1. 把 `ShareClient-Setup.exe` 拷到客户端机器，双击运行；弹出 UAC 时选择「是」（安装 WinFsp 与写入程序目录需要管理员权限）。
+1. 把 `CloudLadder-Setup.exe` 拷到客户端机器，双击运行；弹出 UAC 时选择「是」（安装 WinFsp 与写入程序目录需要管理员权限）。
 2. 安装程序依次执行：
-   - 结束正在运行的旧 `ShareClient.exe`（及更早版本的 `rclone.exe`）；
-   - 复制 `ShareClient.exe` 到 `C:\Program Files\ShareClient\`，并删除旧版本遗留的 `rclone.exe`；
-   - 清理 `%LOCALAPPDATA%\ShareClient\` 下旧 rclone 时期的 `rclone.exe / rclone.conf / rclone.pid / rclone-mount.log`（保留 `config.json` 与 `client.log`）；
+   - 结束正在运行的旧 `cld.exe`（及更早版本的 `rclone.exe`）；
+   - 复制 `cld.exe` 到 `C:\Program Files\CloudLadder\`，并删除旧版本遗留的 `rclone.exe`；
+   - 清理 `%LOCALAPPDATA%\cld\` 下旧 rclone 时期的 `rclone.exe / rclone.conf / rclone.pid / rclone-mount.log`（保留 `config.json` 与 `client.log`）；
    - 若未安装 WinFsp，静默安装内嵌的 WinFsp MSI（已安装则跳过）；
-   - 写入当前用户开机自启动：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `ShareClient` = `"C:\Program Files\ShareClient\ShareClient.exe" --autostart`；
-   - 启动 `ShareClient.exe --setup`，弹出提示框后自动打开浏览器进入本地控制台 `http://127.0.0.1:8678/__client__/`。
+   - 写入当前用户开机自启动：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `CloudLadder` = `"C:\Program Files\CloudLadder\cld.exe" --autostart`（并删除旧版 `ShareClient` 值）；
+   - 启动 `cld.exe --setup`，弹出提示框后自动打开浏览器进入本地控制台 `http://127.0.0.1:8678/__client__/`。
 3. 点击提示框「确定」，在浏览器中完成首次配置（见 4.3）。
 
 ### 4.3 首次配置
@@ -203,7 +203,7 @@ Start-ScheduledTask -TaskName "share-server"
 
 点击「保存并连接」后：
 
-- 密码使用 Windows DPAPI（当前用户范围）加密保存到 `%LOCALAPPDATA%\ShareClient\config.json`（`password_enc` 字段）；
+- 密码使用 Windows DPAPI（当前用户范围）加密保存到 `%LOCALAPPDATA%\cld\config.json`（`password_enc` 字段）；
 - 控制台提示已保存；约 1~2 秒内盘符挂载完成（`/__client__/api/status` 中 `mounted: true`）；
 - 浏览器跳转到 `http://127.0.0.1:8678/`，直接进入服务端 Web（无需再次登录；本地代理自动为每个请求注入 Basic 认证）。
 
@@ -213,28 +213,28 @@ Start-ScheduledTask -TaskName "share-server"
 | --- | --- |
 | 本地控制台与代理 | 仅监听 `127.0.0.1:8678`；被占用时端口自动顺延（以 `config.json` 中 `port` 为准；控制台 `/__client__/api/status` 会返回实际端口） |
 | 免登录 Web 代理 | 访问 `http://127.0.0.1:端口/` 会转发到服务端，并注入当前账号的 Basic 认证头；服务端下发的 Cookie 原样透传 |
-| 盘符挂载 | 客户端自有 WinFsp 文件系统（`FileSystemName = ShareFS`，卷标 `Share`），通过标准 WebDAV 读写服务端；**不再依赖 rclone** |
+| 盘符挂载 | 客户端自有 WinFsp 文件系统（`FileSystemName = CldFS`，卷标 `通云梯`），通过标准 WebDAV 读写服务端；**不再依赖 rclone** |
 | 挂载管理 | 守护线程每 2 秒检查挂载线程状态；挂载线程异常退出会自动重试（间隔 5 秒）；失败原因显示在控制台并写入 `client.log` |
 | 网络中断 | 服务端暂时不可达时盘符仍在，文件操作返回 I/O 错误；服务端恢复后无需重新挂载即可继续使用 |
-| 开机自启 | `HKCU\...\Run\ShareClient` → `"C:\Program Files\ShareClient\ShareClient.exe" --autostart`，登录后自动恢复代理与盘符 |
-| 配置文件 | `%LOCALAPPDATA%\ShareClient\config.json`（`server` / `username` / `password_enc` / `port` / `mount_enabled` / `drive`） |
-| 日志 | `%LOCALAPPDATA%\ShareClient\client.log` |
+| 开机自启 | `HKCU\...\Run\CloudLadder` → `"C:\Program Files\CloudLadder\cld.exe" --autostart`，登录后自动恢复代理与盘符 |
+| 配置文件 | `%LOCALAPPDATA%\cld\config.json`（`server` / `username` / `password_enc` / `port` / `mount_enabled` / `drive`） |
+| 日志 | `%LOCALAPPDATA%\cld\client.log` |
 | 控制台接口 | `GET /__client__/api/status`；`POST /__client__/api/config`；`POST /__client__/api/remount`；`POST /__client__/api/unmount` |
 
 命令行参数（一般不需要手动使用）：
 
 ```
-ShareClient.exe               启动客户端（未配置或首次运行时打开控制台）
-ShareClient.exe --autostart   开机自启动（静默运行）
-ShareClient.exe --setup       打开本地控制台；已有实例在运行时唤起其控制台页面
+cld.exe               启动客户端（未配置或首次运行时打开控制台）
+cld.exe --autostart   开机自启动（静默运行）
+cld.exe --setup       打开本地控制台；已有实例在运行时唤起其控制台页面
 ```
 
 调试/测试环境变量：`SHARE_CLIENT_NO_BROWSER=1` 禁止自动打开浏览器；`LOCALAPPDATA` 指向自定义目录可隔离配置目录（用于多实例/自动化测试）。
 
 ### 4.5 升级
 
-1. 运行新版 `ShareClient-Setup.exe`（需要管理员）。
-2. 安装程序会结束旧进程、覆盖 `C:\Program Files\ShareClient\ShareClient.exe`、清理旧 rclone 遗留、保留 `%LOCALAPPDATA%\ShareClient\config.json`（账号、密码密文、盘符配置不丢）。
+1. 运行新版 `CloudLadder-Setup.exe`（需要管理员）。
+2. 安装程序会结束旧进程、覆盖 `C:\Program Files\CloudLadder\cld.exe`、清理旧 rclone 遗留、保留 `%LOCALAPPDATA%\cld\config.json`（账号、密码密文、盘符配置不丢）。
 3. WinFsp 已安装时自动跳过；如需升级 WinFsp，请先在「应用和功能」中卸载旧版再运行安装程序。
 
 ### 4.6 卸载
@@ -243,13 +243,15 @@ ShareClient.exe --setup       打开本地控制台；已有实例在运行时�
 
 ```powershell
 # 1. 结束客户端进程
-Get-Process ShareClient -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process cld -ErrorAction SilentlyContinue | Stop-Process -Force
 
-# 2. 删除程序目录与本地配置/日志（会丢失保存的连接配置与密码）
-Remove-Item 'C:\Program Files\ShareClient' -Recurse -Force -ErrorAction SilentlyContinue
+# 2. 删除程序目录与本地配置/日志（会丢失保存的连接配置与密码；旧版目录一并清理）
+Remove-Item 'C:\Program Files\CloudLadder' -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item "$env:LOCALAPPDATA\cld" -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item "$env:LOCALAPPDATA\ShareClient" -Recurse -Force -ErrorAction SilentlyContinue
 
 # 3. 删除开机自启动项
+Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'CloudLadder' -ErrorAction SilentlyContinue
 Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'ShareClient' -ErrorAction SilentlyContinue
 
 # 4. （可选）卸载 WinFsp —— 若机器上还有 rclone、SSHFS-Win 等依赖它的软件则保留
@@ -282,7 +284,7 @@ Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 
 
 ### 6.1 本次（2026-12-19）实测结果
 
-测试环境：Windows x64，WinFsp 2.2.26323，`share-server.exe` + `ShareClient.exe` 0.1.0（最终产物），全新隔离配置目录；服务端 `127.0.0.1:5000`，客户端挂载 `S:`。
+测试环境：Windows x64，WinFsp 2.2.26323，`cld-server.exe` + `cld.exe` 0.1.0（最终产物），全新隔离配置目录；服务端 `127.0.0.1:5000`，客户端挂载 `S:`。
 
 | 检查项 | 结果 |
 | --- | --- |
@@ -293,7 +295,7 @@ Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 
 | 盘符挂载冒烟（`scripts/smoke-client.ps1`，共 21 项，见下表） | 21/21 通过 |
 | 客户端重启后自动恢复盘符并读取服务端文件 | 通过 |
 | 服务端重启（客户端保持挂载）后盘符自动恢复可用 | 通过 |
-| 安装程序（`ShareClient-Setup.exe`）：复制客户端（无 rclone）、写入自启动、跳过已装的 WinFsp、拉起 `--setup` | 通过（测试后已清理安装目录、启动项与进程） |
+| 安装程序（`CloudLadder-Setup.exe`）：复制客户端（无 rclone）、写入自启动、跳过已装的 WinFsp、拉起 `--setup` | 通过（测试后已清理安装目录、启动项与进程） |
 | 数据文件位于共享目录内时服务端拒绝启动 | 通过 |
 | 服务端单元测试 `cargo test --release` | 55 项全部通过 |
 | 资源管理器 / Office GUI 人工冒烟、干净 Win10/11 虚拟机安装 | 未在本机自动化覆盖，交付前请按 6.2 人工确认 |
@@ -322,7 +324,7 @@ Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 
 | 18 | 递归删除非空目录 | PASS |
 | 19 | 清理测试目录 | PASS |
 | 20 | 卷信息（`Get-PSDrive`） | PASS（占位容量） |
-| 21 | 卷标 / 文件系统名 | PASS（`Share` / `ShareFS`） |
+| 21 | 卷标 / 文件系统名 | PASS（`Share` / `CldFS`） |
 
 ### 6.2 人工验收（交付前执行）
 
@@ -330,7 +332,7 @@ Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 
 2. 用 Word / Excel 打开盘符上的文档 → 修改 → 保存（含「另存为」与关闭时保存），确认文件不丢失、其他客户端能看到新内容。
 3. 登录 `http://服务器:5000/` 查看 Web 端文件列表/日志，确认盘符上的操作有记录。
 4. 重启客户端机器（或注销重新登录），确认盘符自动恢复、可直接打开文件。
-5. 在干净 Win10/11 虚拟机运行 `ShareClient-Setup.exe`，确认 UAC → WinFsp 静默安装 → 首次控制台 → 挂载全流程通过。
+5. 在干净 Win10/11 虚拟机运行 `CloudLadder-Setup.exe`，确认 UAC → WinFsp 静默安装 → 首次控制台 → 挂载全流程通过。
 6. 用普通用户（仅 `/docs:ro` 权限）配置客户端，确认能读不能写、越权操作被拒绝。
 
 ---
@@ -340,10 +342,10 @@ Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 
 | 现象 | 排查与处理 |
 | --- | --- |
 | 服务端启动报错「数据库/日志/配置文件位于共享目录内」 | 按提示把 `db` / `log-file` / `config.toml` 移出 `serve-path`，推荐按 3.1 布局 |
-| 客户端挂载失败、`mounted: false` | 看 `%LOCALAPPDATA%\ShareClient\client.log` 与 `/__client__/api/status` 的 `mount_error`；常见原因：未装 WinFsp（`winfsp: false`）、盘符已被占用、目标盘符非法 |
+| 客户端挂载失败、`mounted: false` | 看 `%LOCALAPPDATA%\cld\client.log` 与 `/__client__/api/status` 的 `mount_error`；常见原因：未装 WinFsp（`winfsp: false`）、盘符已被占用、目标盘符非法 |
 | 控制台保存配置提示「请填写密码」/「账号密码校验失败」 | 确认服务端地址可访问且以 `http://` 开头；确认账号密码正确、账号未被删除；确认服务器防火墙已放行端口 |
 | 资源管理器打开盘符很慢或提示拒绝访问 | 检查服务端是否可达；查看服务端日志中的 401/403/404；确认该账号对目标目录有对应权限（`:ro` 不能写入） |
-| 资源管理器沿用旧凭据/旧连接 | 在控制台点「重新挂载」，或运行 `ShareClient.exe --setup` 打开控制台后重新保存配置 |
+| 资源管理器沿用旧凭据/旧连接 | 在控制台点「重新挂载」，或运行 `cld.exe --setup` 打开控制台后重新保存配置 |
 | 客户端端口 8678 被其他程序占用 | 客户端会自动顺延到下一个可用端口；在控制台页面地址栏确认实际端口，或查看 `/__client__/api/status` |
 | 某个用户看不到别人能看到的目录 | 检查「用户与权限」中该用户的权限文本是否覆盖该路径（路径相对共享根、区分大小写配置规则） |
 | 大文件复制慢 / 内存占用高 | M1 客户端整文件读入内存并在关闭时整文件上传，属已知限制（见第 8 节）；建议 MVP 阶段以中小文件为主 |
@@ -353,7 +355,7 @@ Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 
 日志位置：
 
 - 服务端：`config.toml` 中 `log-file` 指定的文件（或前台 stdout）；
-- 客户端：`%LOCALAPPDATA%\ShareClient\client.log`；
+- 客户端：`%LOCALAPPDATA%\cld\client.log`；
 - 操作审计：Web 管理端「操作日志」页（记录时间、用户、方法、路径、状态码、来源 IP）。
 
 ---
@@ -365,7 +367,7 @@ Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 
 - 文件打开时整体下载到内存，写操作先写内存，句柄全部关闭（cleanup）时才整文件 `PUT` 回服务端；适合中小文件，超大文件受内存与超时（HTTP 120 秒）限制。
 - 不缓存目录与元数据，每次列目录/查询属性都会访问服务端，局域网可用但高延迟网络下体验一般。
 - 同一文件多句柄/多客户端并发写时没有合并或锁冲突提示，最后写入者覆盖先写入者；Office 常见的「临时文件 + 改名替换」流程可正常工作（已测）。
-- 卷容量为占位值（总 1 TiB / 可用 512 GiB），不是服务端真实配额；卷标 `Share`，文件系统名 `ShareFS`。
+- 卷容量为占位值（总 1 TiB / 可用 512 GiB），不是服务端真实配额；卷标 `Share`，文件系统名 `CldFS`。
 - 网络中断或服务端重启期间操作会失败（盘符不消失），恢复后自动可用；正在编辑且未关闭的文件在客户端进程异常退出时可能丢失未写回内容。
 - 本地免登录代理与配置校验只支持 `http://` 服务端地址。
 
@@ -393,10 +395,10 @@ bash scripts/build.sh
 
 脚本步骤：
 
-1. 构建服务端 → `dist/share-server.exe`，并复制 `dist/config.toml.example`；
-2. 构建客户端 `clients/windows-winfsp` → `dist/ShareClient.exe`；
-3. `python scripts/prepare_payload.py`：把 `dist/ShareClient.exe` 与 `clients/windows-winfsp/vendor/winfsp-*.msi` 压缩为 `dist/payload/*.gz`（旧 rclone payload 会被清理）；
-4. 构建安装程序 `clients/windows-winfsp/installer` → `dist/ShareClient-Setup.exe`（将 payload 嵌入可执行文件）。
+1. 构建服务端 → `dist/cld-server.exe`，并复制 `dist/config.toml.example`；
+2. 构建客户端 `clients/windows-winfsp` → `dist/cld.exe`；
+3. `python scripts/prepare_payload.py`：把 `dist/cld.exe` 与 `clients/windows-winfsp/vendor/winfsp-*.msi` 压缩为 `dist/payload/*.gz`（旧 rclone payload 会被清理）；
+4. 构建安装程序 `clients/windows-winfsp/installer` → `dist/CloudLadder-Setup.exe`（将 payload 嵌入可执行文件）。
 
 > 说明：`clients/windows-winfsp/vendor/` 下遗留的 `rclone.zip`、`rclone_tmp/` 为旧方案（rclone 挂载时期）产物，不参与构建与打包，可安全删除。
 
@@ -413,10 +415,10 @@ pwsh -NoProfile -File scripts\smoke-client.ps1 -DriveLetter S
 | 项目 | 路径 |
 | --- | --- |
 | 服务端程序 / 配置 / 数据库 / 日志 | `D:\ShareService\`（建议），共享根目录另放如 `D:\Share\` |
-| 客户端程序 | `C:\Program Files\ShareClient\ShareClient.exe` |
-| 客户端配置 | `%LOCALAPPDATA%\ShareClient\config.json` |
-| 客户端日志 | `%LOCALAPPDATA%\ShareClient\client.log` |
-| 客户端自启动注册表 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` → `ShareClient` |
+| 客户端程序 | `C:\Program Files\CloudLadder\cld.exe` |
+| 客户端配置 | `%LOCALAPPDATA%\cld\config.json` |
+| 客户端日志 | `%LOCALAPPDATA%\cld\client.log` |
+| 客户端自启动注册表 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` → `CloudLadder` |
 | 本地控制台 | `http://127.0.0.1:8678/__client__/` |
 | 本地状态接口 | `http://127.0.0.1:8678/__client__/api/status` |
 | 服务端 Web | `http://服务器地址:5000/`（→ `/__web__/`） |

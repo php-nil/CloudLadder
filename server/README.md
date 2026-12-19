@@ -1,8 +1,8 @@
-# share-server（dufs fork）
+# cld-server（dufs fork）
 
 `server/` 是 [sigoden/dufs](https://github.com/sigoden/dufs) v0.47 的 fork，在其基础上扩展为一个面向团队文件共享的服务端：
 
-- **SQLite 账号体系**：用户、目录权限（读写/只读）、会话管理、操作日志全部存于 `share-server.db`，不再使用 dufs 原有的 `--auth` 规则。
+- **SQLite 账号体系**：用户、目录权限（读写/只读）、会话管理、操作日志全部存于 `cld-server.db`，不再使用 dufs 原有的 `--auth` 规则。
 - **`/__api__` JSON 管理接口**：供 Web 前端与脚本调用（用户/权限/日志管理等）。
 - **`/__web__` Budding Web 前端**：内置的文件管理与后台界面。
 - **Windows 路径兼容**：按大小写不敏感匹配真实目录项名，避免 Explorer / WebDAV 客户端以不同大小写访问时被误判 403。

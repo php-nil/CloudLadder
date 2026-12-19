@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""准备安装包负载：把 ShareClient.exe / winfsp.msi 压缩为 .gz 放入 dist/payload。
+"""准备安装包负载：把 cld.exe / winfsp.msi 压缩为 .gz 放入 dist/payload。
 
 用法：python scripts/prepare_payload.py
 依赖（均位于 clients/windows-winfsp/vendor/）：
   - winfsp-*.msi（WinFsp 安装包，未修改的官方 MSI）
-  - dist/ShareClient.exe（先构建客户端得到）
+  - dist/cld.exe（先构建客户端得到）
 """
 import glob
 import gzip
@@ -32,11 +32,11 @@ def main() -> None:
     if os.path.isfile(legacy_rclone):
         os.remove(legacy_rclone)
 
-    client = os.path.join(DIST, "ShareClient.exe")
+    client = os.path.join(DIST, "cld.exe")
     if not os.path.isfile(client):
-        sys.exit("未找到 dist/ShareClient.exe，请先构建客户端")
-    gzip_file(client, os.path.join(PAYLOAD, "ShareClient.exe.gz"), 9)
-    print("payload: ShareClient.exe.gz")
+        sys.exit("未找到 dist/cld.exe，请先构建客户端")
+    gzip_file(client, os.path.join(PAYLOAD, "cld.exe.gz"), 9)
+    print("payload: cld.exe.gz")
 
     msis = sorted(glob.glob(os.path.join(VENDOR, "winfsp-*.msi")))
     if not msis:

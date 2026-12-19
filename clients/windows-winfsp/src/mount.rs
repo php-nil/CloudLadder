@@ -133,7 +133,7 @@ async fn start_mount(app: &Arc<App>, cfg: &Config) -> Result<ActiveMount, String
     let app_thread = app.clone();
 
     std::thread::Builder::new()
-        .name("ShareWinFsp".to_string())
+        .name("CldWinFsp".to_string())
         .spawn(move || run_fs_thread(cfg_thread, stop_rx, ready_tx, app_thread, done_thread))
         .map_err(|e| format!("创建文件系统线程失败：{e}"))?;
 
@@ -163,7 +163,7 @@ fn run_fs_thread(
 
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
-        .thread_name("share-fs-io")
+        .thread_name("cld-fs-io")
         .enable_all()
         .build()
     {

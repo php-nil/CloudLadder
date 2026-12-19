@@ -1,9 +1,9 @@
 [package]
-name = "share-server"
+name = "cld-server"
 version = "0.1.0"
 edition = "2021"
-authors = ["sigoden <sigoden@gmail.com>", "share-server contributors"]
-description = "Windows-friendly file sharing server: WebDAV (dufs) + SQLite accounts + budding web UI"
+authors = ["sigoden <sigoden@gmail.com>", "cld-server contributors"]
+description = "通云梯 (CloudLadder) 服务端：WebDAV (dufs) + SQLite accounts + budding web UI"
 license = "MIT OR Apache-2.0"
 # fork 后不发布到 crates.io；上游仓库见 https://github.com/sigoden/dufs
 publish = false

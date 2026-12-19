@@ -73,7 +73,7 @@ async fn main() -> Result<()> {
     let db_path = args
         .db_path
         .clone()
-        .unwrap_or_else(|| std::path::PathBuf::from("share-server.db"));
+        .unwrap_or_else(|| std::path::PathBuf::from("cld-server.db"));
     let store = Store::open(&db_path)
         .with_context(|| format!("Failed to open database {}", db_path.display()))?;
     if store.user_count() == 0 {
@@ -423,7 +423,7 @@ fn reject_data_files_inside_share(args: &Args) -> Result<()> {
     let db = args
         .db_path
         .clone()
-        .unwrap_or_else(|| PathBuf::from("share-server.db"));
+        .unwrap_or_else(|| PathBuf::from("cld-server.db"));
     targets.push(("数据库（--db / config.toml 的 db）", canonical_lenient(&db)));
     if let Some(p) = &args.log_file {
         targets.push(("日志文件（--log-file / config.toml 的 log-file）", canonical_lenient(p)));
@@ -434,7 +434,7 @@ fn reject_data_files_inside_share(args: &Args) -> Result<()> {
     for (label, p) in targets {
         if p.starts_with(&root) {
             bail!(
-                "{label} {} 位于共享目录 {} 内，会被 Web / WebDAV 公开下载（含账号密码哈希、会话与日志）。\n请把它移到共享目录之外（推荐：与 share-server.exe 同目录，serve-path 指向单独的共享目录）。",
+                "{label} {} 位于共享目录 {} 内，会被 Web / WebDAV 公开下载（含账号密码哈希、会话与日志）。\n请把它移到共享目录之外（推荐：与 cld-server.exe 同目录，serve-path 指向单独的共享目录）。",
                 p.display(),
                 root.display()
             );
