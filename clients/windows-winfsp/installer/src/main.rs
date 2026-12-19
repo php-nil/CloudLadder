@@ -34,6 +34,23 @@ const UNINSTALL_EXE: &str = "Uninstall.exe";
 const UNINSTALL_EXE_OLD: &str = "ShareClient-Uninstall.exe";
 
 #[cfg(windows)]
+mod shortcut;
+#[cfg(not(windows))]
+mod shortcut {
+    use std::path::Path;
+    pub fn create_shortcut(
+        _lnk: &Path,
+        _target: &Path,
+        _args: &str,
+        _icon: &str,
+        _description: &str,
+        _workdir: &Path,
+    ) -> anyhow::Result<()> {
+        anyhow::bail!("仅支持 Windows")
+    }
+}
+
+#[cfg(windows)]
 mod win {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
@@ -321,7 +338,7 @@ fn install(silent: bool) -> anyhow::Result<()> {
     register_uninstall_entry(&dir, &uninstaller_path, &client_path)?;
 
     // 6. 桌面与开始菜单快捷方式（点击打开本地控制台：修改账号密码、重新绑定盘符）
-    let icon = format!("{},0", client_path.display());
+    let icon = client_path.display().to_string();
     let desc = "通云梯控制台：修改账号密码、更换服务端地址、重新绑定盘符";
     let desktop_lnk = desktop_dir()?.join(SHORTCUT_NAME);
     create_shortcut(&desktop_lnk, &client_path, "--setup", &icon, desc, &dir)
@@ -333,7 +350,7 @@ fn install(silent: bool) -> anyhow::Result<()> {
     let start_lnk = menu_folder.join(SHORTCUT_NAME);
     create_shortcut(&start_lnk, &client_path, "--setup", &icon, desc, &dir)
         .map_err(|e| anyhow::anyhow!("创建开始菜单快捷方式失败：{e}"))?;
-    let uninstall_icon = format!("{},0", uninstaller_path.display());
+    let uninstall_icon = uninstaller_path.display().to_string();
     let uninstall_lnk = menu_folder.join(UNINSTALL_SHORTCUT_NAME);
     create_shortcut(
         &uninstall_lnk,
@@ -473,7 +490,8 @@ fn register_uninstall_entry(dir: &Path, uninstaller: &Path, client: &Path) -> an
     Ok(())
 }
 
-/// 用 PowerShell 的 WScript.Shell 创建 .lnk 快捷方式（含目标、参数、图标、说明）。
+/// 创建 .lnk 快捷方式：原生 ShellLink COM（详见 shortcut.rs，WScript.Shell 在
+/// 非 Unicode 区域设置下无法保存中文文件名，不能使用）。
 fn create_shortcut(
     lnk: &Path,
     target: &Path,
@@ -482,44 +500,7 @@ fn create_shortcut(
     description: &str,
     workdir: &Path,
 ) -> anyhow::Result<()> {
-    if let Some(parent) = lnk.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let script = format!(
-        "$ErrorActionPreference='Stop'; \
-         $ws = New-Object -ComObject WScript.Shell; \
-         $s = $ws.CreateShortcut({lnk}); \
-         $s.TargetPath = {target}; \
-         $s.Arguments = {args}; \
-         $s.WorkingDirectory = {workdir}; \
-         $s.IconLocation = {icon}; \
-         $s.Description = {desc}; \
-         $s.Save()",
-        lnk = ps_quote(&lnk.to_string_lossy()),
-        target = ps_quote(&target.to_string_lossy()),
-        args = ps_quote(args),
-        workdir = ps_quote(&workdir.to_string_lossy()),
-        icon = ps_quote(icon),
-        desc = ps_quote(description),
-    );
-    let mut cmd = Command::new("powershell.exe");
-    cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script]);
-    hide_window(&mut cmd);
-    let out = cmd.output().map_err(|e| anyhow::anyhow!("启动 PowerShell 失败：{e}"))?;
-    if !out.status.success() {
-        return Err(anyhow::anyhow!(
-            "PowerShell 返回失败：{}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    if !lnk.is_file() {
-        return Err(anyhow::anyhow!("快捷方式文件未生成：{}", lnk.display()));
-    }
-    Ok(())
-}
-
-fn ps_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
+    shortcut::create_shortcut(lnk, target, args, icon, description, workdir)
 }
 
 /// 卸载程序自身位于待删除目录内：交给独立的 cmd 进程延迟 2 秒后递归删除目录。
