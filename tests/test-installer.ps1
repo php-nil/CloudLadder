@@ -132,6 +132,9 @@ try {
 
   $client = Join-Path $installDir 'cld.exe'
   $uninstaller = Join-Path $installDir 'Uninstall.exe'
+  # 规范化为长路径：CI 的 TEMP 可能是 8.3 短名（RUNNER~1），而 ShellLink COM 写入 .lnk 的目标是长路径
+  if (Test-Path $client) { $client = (Get-Item -LiteralPath $client).FullName }
+  if (Test-Path $uninstaller) { $uninstaller = (Get-Item -LiteralPath $uninstaller).FullName }
   Check '已写入 cld.exe' (Test-Path $client)
   Check '已写入 Uninstall.exe（卸载程序）' (Test-Path $uninstaller)
   $clientSize = (Get-Item $client).Length
