@@ -6,7 +6,7 @@
 
 - **服务端 `cld-server.exe`**：dufs 内核（HTTP / WebDAV） + SQLite（账号、目录权限、会话、操作日志） + Budding 实现的 Web 管理端与用户端。
 - **客户端 `cld.exe`**：本机常驻，提供 **本地免登录网页代理**（浏览器访问本地端口直接进入服务端 Web，无需再登录），并通过 **自有 WinFsp 文件系统**（内嵌于客户端的 `winfsp_wrs` 绑定，不再使用 rclone）把服务端标准 WebDAV 挂载为 Windows 盘符（资源管理器直接用，体验类似 SMB 映射盘）。
-- **安装程序 `CloudLadder-Setup.exe`**：双击安装（自动请求管理员权限、内嵌客户端与 WinFsp MSI、写入开机自启动、安装完打开首次设置页面）。
+- **安装程序 `CloudLadder-Setup.exe`**：双击安装（自动请求管理员权限、内嵌客户端与 WinFsp MSI、写入开机自启动、创建桌面/开始菜单快捷方式、注册卸载程序与「应用和功能」卸载项、安装完打开首次设置页面）；内嵌通云梯 Logo 图标。
 
 > 当前目标为 MVP：**服务端只有一个**，所有功能与接口都在服务端实现；**客户端可以有多个**（`clients/` 下各自独立、按需选型），当前仅 `clients/windows-winfsp/`（Windows 盘符客户端）。**可选零安装接入**：`gateways/smb/`（SMB 网关，功能验证级）把系统 SMB 请求翻译为服务端公开 HTTP，客户端无需安装软件（后续考虑作为 server 可选开关，见 `gateways/README.md`）。先让功能跑起来可用，协议固化后置（见 `docs/multi-client-mvp-plan.md`）。
 >
@@ -30,14 +30,16 @@ dufs/
 │     ├─ src/main.rs                   # 单实例、启动流程、--setup / --autostart
 │     ├─ src/config.rs                 # 配置（DPAPI 加密保存密码）、WinFsp 安装检测
 │     ├─ src/proxy.rs                  # 127.0.0.1 本地 HTTP：/__client__ 控制台 + 反向代理注入 Basic 认证
-│     ├─ src/console.html              # 本地控制台页面（首次设置 / 状态 / 重新挂载 / 卸载）
+│     ├─ src/console.html              # 本地控制台页面（通云梯品牌：首次设置 / 状态 / 重新挂载 / 卸载）
+│     ├─ build.rs                      # WinFsp delay-load + 嵌入 Logo 图标（rc.exe）
 │     ├─ src/webdav.rs                 # 标准 WebDAV 客户端（PROPFIND / GET / PUT / MKCOL / DELETE / MOVE）
 │     ├─ src/fs.rs                     # 自有 WinFsp 文件系统回调实现（列目录 / 读写 / 改名 / 删除 / 卷信息）
 │     ├─ src/mount.rs                  # 挂载管理：独立文件系统线程 + 失败重试 + 清理旧 rclone 遗留
-│     ├─ installer/                    # 该客户端的安装程序（Rust，嵌入 gz 压缩的客户端 / WinFsp MSI）
+│     ├─ installer/                    # 安装程序（Rust）：安装 + 快捷方式 + Uninstall.exe + 卸载项（同一 exe 支持 --uninstall）
 │     └─ vendor/                       # 该客户端专用第三方二进制：winfsp-2.2.26323.msi（rclone.zip/rclone_tmp 为旧方案遗留，可删）
 ├─ gateways/                           # 可选协议网关（部署在服务端侧，客户端零安装；见 gateways/README.md）
 │  └─ smb/                             # SMB 网关（原 smb-oracle，Python + impacket）：SMB2 → 公开 HTTP
+├─ assets/brand/                       # 通云梯品牌 Logo：logo.svg / logo-lockup.svg / app.ico / PNG 预览
 ├─ tests/corpus/                       # SMB 回放语料 cases.py + 执行器 run_corpus.py
 ├─ docs/                               # 方案与契约文档
 │  ├─ architecture-review.md           # 架构审查报告（问题清单与处理决策）
@@ -49,7 +51,9 @@ dufs/
 │  └─ webdav-extension-protocol-design.md  # 服务端契约草稿（暂缓，接口稳定后回填）
 ├─ scripts/build.sh                    # 一键构建
 ├─ scripts/prepare_payload.py          # 准备安装包负载（客户端 + WinFsp MSI）
+├─ scripts/make_icon.py                # 由 SVG 生成 app.ico 与 Logo PNG（Chromium 无头渲染）
 ├─ scripts/smoke-client.ps1            # 挂载盘冒烟测试脚本（在已挂载盘符的 Windows 上运行）
+├─ scripts/test-installer.ps1          # 安装/卸载隔离验证（快捷方式、卸载程序、注册项，31 项）
 ├─ scripts/h2_check.py                 # 服务端 HTTP/2 冒烟（验证 Connection: close 修复）
 └─ dist/                               # 构建产物
 ```
@@ -111,6 +115,8 @@ log-file = "cld-server.log"
    - 复制 `cld.exe` 到 `C:\Program Files\CloudLadder\`（并清理旧版本遗留的 `rclone.exe`）
    - 静默安装内嵌的 WinFsp（已安装则跳过）
    - 写入 `HKCU\...\Run` 开机自启动：`"C:\Program Files\CloudLadder\cld.exe" --autostart`
+   - 复制自身为 `C:\Program Files\CloudLadder\Uninstall.exe`，并注册「设置 → 应用」卸载项
+   - 创建**桌面快捷方式「通云梯」**与开始菜单项（`通云梯`、`卸载 通云梯`）；以后双击桌面图标即可打开本地控制台修改账号密码、更换服务端地址或重新绑定盘符
    - 启动 `cld.exe --setup`，打开浏览器进入本地控制台 `http://127.0.0.1:8678/__client__/`
 2. 在控制台填写：**服务端地址**（如 `http://192.168.1.10:5000`）、**用户名**、**密码**，选择 **挂载盘符**（如 `X:`），点击「保存并连接」。
    - 客户端先向服务端 `/__api__/login` 验证账号密码，成功后用 Windows DPAPI 加密保存密码并写入配置。
@@ -127,6 +133,8 @@ log-file = "cld-server.log"
 | 盘符挂载 | 自有 WinFsp 文件系统（`FileSystemName = CldFS`，卷标 `通云梯`）通过标准 WebDAV 读写服务端；由客户端守护，挂载线程异常退出会自动重试（间隔 5 秒），服务端短暂不可达后恢复无需重挂 |
 | 挂载引擎 | 客户端内嵌 `winfsp_wrs`（MIT）绑定，运行期依赖系统已安装的 WinFsp（安装程序内嵌 MSI 静默安装）；**不再需要 rclone** |
 | 配置文件 | `%LOCALAPPDATA%\cld\config.json`（密码为 DPAPI 密文）、`client.log` |
+| 桌面快捷方式 | 桌面 `通云梯.lnk` → `cld.exe --setup`（图标为 cld.exe 内嵌 Logo）；点击打开控制台改账号密码 / 重新绑定盘符 |
+| 卸载 | 「设置 → 应用」中的「通云梯 (CloudLadder)」、开始菜单「卸载 通云梯」、`C:\Program Files\CloudLadder\Uninstall.exe`，或 `CloudLadder-Setup.exe --uninstall` |
 
 客户端命令行参数（一般不需要手动使用）：
 
@@ -138,7 +146,7 @@ cld.exe --setup       打开本地控制台页面（若已运行则唤起现有�
 
 > 调试用环境变量：`CLD_NO_BROWSER=1` 时不自动打开浏览器；`LOCALAPPDATA` 可用于隔离配置目录（便于多实例/测试）。
 
-卸载：结束 `cld.exe`，删除 `C:\Program Files\CloudLadder`、`%LOCALAPPDATA%\cld`（旧版 `%LOCALAPPDATA%\ShareClient` 一并清理），并删除注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下的 `CloudLadder`（详见 `docs/install-deploy.md` 4.6）。
+卸载：使用内置卸载程序（「设置 → 应用」→「通云梯 (CloudLadder)」→ 卸载，或开始菜单「卸载 通云梯」，或 `C:\Program Files\CloudLadder\Uninstall.exe`）。卸载时可选择是否一并清除 `%LOCALAPPDATA%\cld` 中的账号配置与日志；自启动、快捷方式、卸载注册项与安装目录会自动清理；WinFsp 保留（可能被其他软件共用）。静默卸载：`Uninstall.exe --uninstall --yes`（可加 `--purge-config`）。详见 `docs/install-deploy.md` 4.6。
 
 ---
 
@@ -201,5 +209,5 @@ cld.exe --setup       打开本地控制台页面（若已运行则唤起现有�
 - 客户端本地代理与登录校验目前仅支持 `http://` 服务端（客户端未编译 TLS 依赖，填写 `https://` 会在保存配置时被拒绝；后续可加 rustls）。
 - 挂载采用自有 WinFsp 文件系统（M1）：文件打开时整体读入内存、关闭时整文件上传，不缓存目录/元数据，不支持多句柄并发写合并（最后写入生效）；卷容量为占位值（1 TiB / 512 GiB）。详见 `docs/install-deploy.md` 第 8 节。
 - 未提供回收站 / 历史版本 / 分享链接 / 配额 / 断点续传（规划在 M2，见 `docs/multi-client-mvp-plan.md`）。
-- 未提供独立卸载程序与自动更新（见 `docs/install-deploy.md` 4.5 / 4.6）。
+- 未做代码签名（SmartScreen 可能提示未知发布者）；无自动更新，升级需重新运行新版安装程序。
 - Budding 页面未使用第三方 Pack（无图表 / PDF 预览等扩展，文件预览依赖浏览器直接打开下载链接）。

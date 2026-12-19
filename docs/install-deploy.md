@@ -173,21 +173,27 @@ Start-ScheduledTask -TaskName "cld-server"
 
 | 文件 | 说明 |
 | --- | --- |
-| `dist/CloudLadder-Setup.exe` | 安装程序（约 2.5 MB）。内嵌 `cld.exe`（gzip）与 WinFsp MSI（gzip）；**不包含 rclone** |
+| `dist/CloudLadder-Setup.exe` | 安装程序（约 2.7 MB）。内嵌 `cld.exe`（gzip）与 WinFsp MSI（gzip）；**不包含 rclone**；同时充当卸载程序 |
 | `dist/cld.exe` | 客户端主程序（如需手工部署/调试可直接使用） |
 | `dist/cld-server.exe` | 服务端主程序 |
+
+品牌图标：客户端与安装程序已内嵌通云梯 Logo（`assets/brand/app.ico`，10 个尺寸）；矢量源为 `assets/brand/logo.svg`（应用图标）与 `assets/brand/logo-lockup.svg`（横版标志），预览 `assets/brand/logo-256.png` / `logo-lockup.png`。
 
 ### 4.2 安装步骤
 
 1. 把 `CloudLadder-Setup.exe` 拷到客户端机器，双击运行；弹出 UAC 时选择「是」（安装 WinFsp 与写入程序目录需要管理员权限）。
 2. 安装程序依次执行：
-   - 结束正在运行的旧 `cld.exe`（及更早版本的 `rclone.exe`）；
+   - 结束正在运行的旧 `cld.exe`（及更早版本的 `rclone.exe` / `ShareClient.exe`）；
    - 复制 `cld.exe` 到 `C:\Program Files\CloudLadder\`，并删除旧版本遗留的 `rclone.exe`；
    - 清理 `%LOCALAPPDATA%\cld\` 下旧 rclone 时期的 `rclone.exe / rclone.conf / rclone.pid / rclone-mount.log`（保留 `config.json` 与 `client.log`）；
    - 若未安装 WinFsp，静默安装内嵌的 WinFsp MSI（已安装则跳过）；
    - 写入当前用户开机自启动：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `CloudLadder` = `"C:\Program Files\CloudLadder\cld.exe" --autostart`（并删除旧版 `ShareClient` 值）；
-   - 启动 `cld.exe --setup`，弹出提示框后自动打开浏览器进入本地控制台 `http://127.0.0.1:8678/__client__/`。
-3. 点击提示框「确定」，在浏览器中完成首次配置（见 4.3）。
+   - 复制自身为 `C:\Program Files\CloudLadder\Uninstall.exe`，并注册「应用和功能」卸载项（`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\CloudLadder`）；
+   - 创建**桌面快捷方式「通云梯」**与开始菜单「通云梯」文件夹（`通云梯` / `卸载 通云梯`）：桌面图标点击即运行 `cld.exe --setup` 打开本地控制台，可修改账号密码、更换服务端地址、重新绑定盘符；快捷方式图标取自 `cld.exe` 内嵌 Logo；
+   - 启动 `cld.exe --setup`，弹出提示框后自动打开浏览器进入本地控制台。
+3. 点击提示框「确定」，在浏览器中完成首次配置（见 4.3）。安装完成后桌面会出现「通云梯」图标，以后随时双击它都能回到本地控制台修改账号密码或重新绑定盘符。
+
+> 静默安装（批量部署/脚本）：`CloudLadder-Setup.exe --silent`，不弹任何提示框，退出码 0 表示成功；未安装 WinFsp 时仍需管理员权限。
 
 ### 4.3 首次配置
 
@@ -217,6 +223,10 @@ Start-ScheduledTask -TaskName "cld-server"
 | 挂载管理 | 守护线程每 2 秒检查挂载线程状态；挂载线程异常退出会自动重试（间隔 5 秒）；失败原因显示在控制台并写入 `client.log` |
 | 网络中断 | 服务端暂时不可达时盘符仍在，文件操作返回 I/O 错误；服务端恢复后无需重新挂载即可继续使用 |
 | 开机自启 | `HKCU\...\Run\CloudLadder` → `"C:\Program Files\CloudLadder\cld.exe" --autostart`，登录后自动恢复代理与盘符 |
+| 桌面快捷方式 | `%USERPROFILE%\Desktop\通云梯.lnk` → `cld.exe --setup`，图标 `cld.exe,0`；点击打开本地控制台（修改账号密码、更换服务端地址、重新绑定盘符） |
+| 开始菜单 | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\通云梯\`：`通云梯.lnk`（同桌面）、`卸载 通云梯.lnk`（→ `Uninstall.exe`） |
+| 卸载程序 | `C:\Program Files\CloudLadder\Uninstall.exe`（安装程序自身副本；文件名或 `--uninstall` 参数触发卸载流程） |
+| 应用和功能卸载项 | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\CloudLadder`：`DisplayName` 通云梯 (CloudLadder)、`DisplayIcon` `cld.exe,0`、`UninstallString` `"...\Uninstall.exe"`、`QuietUninstallString` `"...\Uninstall.exe" --uninstall --yes` |
 | 配置文件 | `%LOCALAPPDATA%\cld\config.json`（`server` / `username` / `password_enc` / `port` / `mount_enabled` / `drive`） |
 | 日志 | `%LOCALAPPDATA%\cld\client.log` |
 | 控制台接口 | `GET /__client__/api/status`；`POST /__client__/api/config`；`POST /__client__/api/remount`；`POST /__client__/api/unmount` |
@@ -234,12 +244,31 @@ cld.exe --setup       打开本地控制台；已有实例在运行时唤起其�
 ### 4.5 升级
 
 1. 运行新版 `CloudLadder-Setup.exe`（需要管理员）。
-2. 安装程序会结束旧进程、覆盖 `C:\Program Files\CloudLadder\cld.exe`、清理旧 rclone 遗留、保留 `%LOCALAPPDATA%\cld\config.json`（账号、密码密文、盘符配置不丢）。
+2. 安装程序会结束旧进程、覆盖 `C:\Program Files\CloudLadder\cld.exe` 与 `Uninstall.exe`、刷新卸载项版本号、重建桌面与开始菜单快捷方式、清理旧 rclone 遗留，保留 `%LOCALAPPDATA%\cld\config.json`（账号、密码密文、盘符配置不丢）。
 3. WinFsp 已安装时自动跳过；如需升级 WinFsp，请先在「应用和功能」中卸载旧版再运行安装程序。
+4. 从更早的版本（无桌面快捷方式 / 无卸载程序）升级：直接运行新版 `CloudLadder-Setup.exe` 即可补齐快捷方式、`Uninstall.exe` 与卸载注册项。
 
 ### 4.6 卸载
 
-当前版本未提供独立卸载程序，按以下步骤手动卸载（管理员 PowerShell）：
+三种入口（等价）：
+
+1. 「设置 → 应用 → 已安装的应用」搜索「通云梯」→「卸载」；
+2. 开始菜单「通云梯」→「卸载 通云梯」，或直接运行 `C:\Program Files\CloudLadder\Uninstall.exe`；
+3. 运行 `CloudLadder-Setup.exe --uninstall`（安装包还在手边时）。
+
+弹出确认框后选择：
+
+- **是**：卸载并同时清除本机保存的账号配置与日志（`%LOCALAPPDATA%\cld`）；
+- **否**：仅卸载程序，保留账号配置与日志；
+- **取消**：放弃卸载。
+
+卸载会自动完成：结束 `cld.exe` → 删除开机自启动（`HKCU\...\Run` 的 `CloudLadder`）→ 删除桌面/开始菜单快捷方式 → 删除「应用和功能」卸载项 → 删除安装目录（卸载程序自身在目录内时约 2 秒后由独立进程清理）。
+
+- WinFsp **不会**自动卸载（可能被 rclone、SSHFS-Win 等共用）；如不再需要，可在「应用和功能」中单独卸载 WinFsp。
+- 服务端共享目录中的文件不受影响；服务端程序 `cld-server.exe` 与 `config.toml` 需单独停止并删除。
+- 静默卸载（运维/脚本）：`"C:\Program Files\CloudLadder\Uninstall.exe" --uninstall --yes`（保留配置）；追加 `--purge-config` 同时清除账号配置与日志。
+
+如卸载程序被误删，可按以下手动步骤清理（管理员 PowerShell）：
 
 ```powershell
 # 1. 结束客户端进程
@@ -250,9 +279,12 @@ Remove-Item 'C:\Program Files\CloudLadder' -Recurse -Force -ErrorAction Silently
 Remove-Item "$env:LOCALAPPDATA\cld" -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item "$env:LOCALAPPDATA\ShareClient" -Recurse -Force -ErrorAction SilentlyContinue
 
-# 3. 删除开机自启动项
-Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'CloudLadder' -ErrorAction SilentlyContinue
-Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'ShareClient' -ErrorAction SilentlyContinue
+# 3. 删除快捷方式、开机自启动与卸载项
+Remove-Item "$env:USERPROFILE\Desktop\通云梯.lnk" -Force -ErrorAction SilentlyContinue
+Remove-Item "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\通云梯" -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'CloudLadder' -ErrorAction SilentlyContinue
+Remove-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'ShareClient' -ErrorAction SilentlyContinue
+Remove-Item 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\CloudLadder' -Recurse -Force -ErrorAction SilentlyContinue
 
 # 4. （可选）卸载 WinFsp —— 若机器上还有 rclone、SSHFS-Win 等依赖它的软件则保留
 # Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' |
@@ -296,6 +328,8 @@ Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 
 | 客户端重启后自动恢复盘符并读取服务端文件 | 通过 |
 | 服务端重启（客户端保持挂载）后盘符自动恢复可用 | 通过 |
 | 安装程序（`CloudLadder-Setup.exe`）：复制客户端（无 rclone）、写入自启动、跳过已装的 WinFsp、拉起 `--setup` | 通过（测试后已清理安装目录、启动项与进程） |
+| **安装/卸载隔离验证（`scripts/test-installer.ps1`，31 项）**：cld.exe / Uninstall.exe 写入、Logo 图标嵌入（10/10 尺寸）、桌面与开始菜单快捷方式（目标 `cld.exe --setup`、图标 `cld.exe,0`、说明）、卸载注册项（DisplayName / UninstallString / QuietUninstallString / DisplayIcon / NoModify…）、保留配置卸载、清除配置卸载、延迟清理安装目录 | 31/31 通过（2026-12-19，隔离目录 + 测试注册表子键，不触碰真实安装） |
+| **重命名后回归**：新 `dist/cld.exe` 控制台品牌（通云梯 本地控制台 + Logo）、配置保存、挂载 `S:`、`smoke-client.ps1` | 21/21 通过；`console_brand_ok=True` |
 | 数据文件位于共享目录内时服务端拒绝启动 | 通过 |
 | 服务端单元测试 `cargo test --release` | 55 项全部通过 |
 | 资源管理器 / Office GUI 人工冒烟、干净 Win10/11 虚拟机安装 | 未在本机自动化覆盖，交付前请按 6.2 人工确认 |
@@ -347,6 +381,10 @@ Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 
 | 资源管理器打开盘符很慢或提示拒绝访问 | 检查服务端是否可达；查看服务端日志中的 401/403/404；确认该账号对目标目录有对应权限（`:ro` 不能写入） |
 | 资源管理器沿用旧凭据/旧连接 | 在控制台点「重新挂载」，或运行 `cld.exe --setup` 打开控制台后重新保存配置 |
 | 客户端端口 8678 被其他程序占用 | 客户端会自动顺延到下一个可用端口；在控制台页面地址栏确认实际端口，或查看 `/__client__/api/status` |
+| 找不到卸载入口 / 想重装 | 「设置 → 应用 → 已安装的应用」搜「通云梯」→ 卸载；或开始菜单「通云梯 → 卸载 通云梯」；或运行 `C:\Program Files\CloudLadder\Uninstall.exe`；静默卸载见 4.6 |
+| 桌面没有「通云梯」图标 | 运行新版 `CloudLadder-Setup.exe` 升级即可补建快捷方式；也可直接运行 `cld.exe --setup` 打开控制台 |
+| 桌面快捷方式图标空白 / 仍是旧图标 | 快捷方式图标指向 `cld.exe,0`；确认 `C:\Program Files\CloudLadder\cld.exe` 已是新版，重新运行安装程序会重建快捷方式 |
+| 安装或卸载时 SmartScreen / 「未知发布者」提示 | 未做代码签名，属预期；内网分发可选「更多信息 → 仍要运行」 |
 | 某个用户看不到别人能看到的目录 | 检查「用户与权限」中该用户的权限文本是否覆盖该路径（路径相对共享根、区分大小写配置规则） |
 | 大文件复制慢 / 内存占用高 | M1 客户端整文件读入内存并在关闭时整文件上传，属已知限制（见第 8 节）；建议 MVP 阶段以中小文件为主 |
 | WinFsp 卸载/升级失败 | 先在「应用和功能」或 `msiexec /x` 卸载 WinFsp，再运行新版安装程序；注意其他软件（rclone、SSHFS-Win）可能共用 WinFsp |
@@ -379,16 +417,20 @@ Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 
 
 **安装/运维**
 
-- 安装程序无静默安装参数与独立卸载程序；按 4.6 手动卸载。
+- 安装程序已提供 `--silent` 静默安装、静默卸载（`--uninstall --yes [--purge-config]`）与内置卸载程序（见 4.2 / 4.6）；未做代码签名，SmartScreen 可能提示未知发布者。
+- 快捷方式与 HKCU 自启动写入的是**执行安装时的账户**；由标准用户输入管理员凭据安装（UAC 换账户）时，会落到管理员账户而非当前标准用户。
 - 无自动更新；升级需重新运行新版安装程序（客户端）或替换服务端 exe 后重启。
 
 ---
 
 ## 9. 从源码构建（开发者）
 
-环境：Rust（MSVC 工具链，stable）、Python 3、已安装 WinFsp（编译期需要 WinFsp 的 import lib，安装 WinFsp 2.2 会带到 `C:\Program Files (x86)\WinFsp\lib\winfsp-x64.lib`）。
+环境：Rust（MSVC 工具链，stable）、Python 3、已安装 WinFsp（编译期需要 WinFsp 的 import lib，安装 WinFsp 2.2 会带到 `C:\Program Files (x86)\WinFsp\lib\winfsp-x64.lib`）。图标嵌入需要 Windows SDK 的 `rc.exe`（默认由 build.rs 自动在 `Windows Kits\10\bin\<ver>\x64` 下查找，也可用环境变量 `RC` 指定；找不到时跳过且仅缺 exe 图标）。
 
 ```bash
+# 可选：修改了 assets/brand/logo*.svg 后重新生成 app.ico 与 PNG（需要本机 Chromium/Chrome）
+python scripts/make_icon.py
+
 # 在仓库根目录执行，产物输出到 dist/
 bash scripts/build.sh
 ```
@@ -396,17 +438,23 @@ bash scripts/build.sh
 脚本步骤：
 
 1. 构建服务端 → `dist/cld-server.exe`，并复制 `dist/config.toml.example`；
-2. 构建客户端 `clients/windows-winfsp` → `dist/cld.exe`；
+2. 构建客户端 `clients/windows-winfsp` → `dist/cld.exe`（`build.rs` 同时把 `assets/brand/app.ico` 编进 exe）；
 3. `python scripts/prepare_payload.py`：把 `dist/cld.exe` 与 `clients/windows-winfsp/vendor/winfsp-*.msi` 压缩为 `dist/payload/*.gz`（旧 rclone payload 会被清理）；
-4. 构建安装程序 `clients/windows-winfsp/installer` → `dist/CloudLadder-Setup.exe`（将 payload 嵌入可执行文件）。
+4. 构建安装程序 `clients/windows-winfsp/installer` → `dist/CloudLadder-Setup.exe`（将 payload 嵌入可执行文件，并嵌入同一枚 Logo 图标）。
 
 > 说明：`clients/windows-winfsp/vendor/` 下遗留的 `rclone.zip`、`rclone_tmp/` 为旧方案（rclone 挂载时期）产物，不参与构建与打包，可安全删除。
 
-客户端构建后可在真实挂载环境运行冒烟脚本：
+验证脚本：
 
 ```powershell
+# 安装/卸载隔离验证（不触碰真实安装目录、桌面、注册表真实卸载项；31 项）
+pwsh -NoProfile -File scripts\test-installer.ps1
+
+# 客户端挂载冒烟（需先按 4.3 在真实挂载环境完成配置并挂载盘符）
 pwsh -NoProfile -File scripts\smoke-client.ps1 -DriveLetter S
 ```
+
+`test-installer.ps1` 使用安装程序内置的测试用环境变量做隔离（仅自动化时使用，不影响正常安装）：`CLD_INSTALL_DIR`、`CLD_DESKTOP_DIR`、`CLD_START_MENU_DIR`、`CLD_UNINSTALL_KEY`、`CLD_NO_LAUNCH`。
 
 ---
 
@@ -416,6 +464,11 @@ pwsh -NoProfile -File scripts\smoke-client.ps1 -DriveLetter S
 | --- | --- |
 | 服务端程序 / 配置 / 数据库 / 日志 | `D:\ShareService\`（建议），共享根目录另放如 `D:\Share\` |
 | 客户端程序 | `C:\Program Files\CloudLadder\cld.exe` |
+| 卸载程序 | `C:\Program Files\CloudLadder\Uninstall.exe` |
+| 桌面快捷方式 | `%USERPROFILE%\Desktop\通云梯.lnk`（→ `cld.exe --setup`） |
+| 开始菜单 | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\通云梯\`（`通云梯.lnk` / `卸载 通云梯.lnk`） |
+| 应用和功能卸载项 | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\CloudLadder` |
+| 品牌 Logo 资源 | `assets/brand/`（`logo.svg` / `logo-lockup.svg` / `app.ico` / `logo-256.png` / `logo-lockup.png`） |
 | 客户端配置 | `%LOCALAPPDATA%\cld\config.json` |
 | 客户端日志 | `%LOCALAPPDATA%\cld\client.log` |
 | 客户端自启动注册表 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` → `CloudLadder` |

@@ -3,13 +3,15 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>ShareClient 本地控制台</title>
+<title>通云梯 本地控制台</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Crect x='8' y='8' width='240' height='240' rx='56' fill='%231E7BE0'/%3E%3Ccircle cx='154' cy='106' r='37' fill='%23fff'/%3E%3Ccircle cx='110' cy='112' r='25' fill='%23fff'/%3E%3Ccircle cx='196' cy='106' r='27' fill='%23fff'/%3E%3Crect x='87' y='100' width='132' height='42' rx='21' fill='%23fff'/%3E%3C/svg%3E" />
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; background: #f2f4f7; color: #1f2937; }
   .wrap { max-width: 640px; margin: 0 auto; padding: 28px 16px 48px; }
   .head { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
-  .logo { width: 44px; height: 44px; border-radius: 12px; background: linear-gradient(135deg, #1565c0, #42a5f5); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 22px; }
+  .logo { width: 44px; height: 44px; flex: none; }
+  .logo svg { display: block; width: 44px; height: 44px; border-radius: 11px; box-shadow: 0 2px 6px rgba(11,79,179,.28); }
   .head h1 { font-size: 20px; margin: 0; }
   .head p { margin: 2px 0 0; font-size: 12px; color: #6b7280; }
   .card { background: #fff; border-radius: 14px; padding: 20px; box-shadow: 0 1px 3px rgba(16,24,40,.08), 0 1px 2px rgba(16,24,40,.04); margin-bottom: 16px; }
@@ -45,15 +47,35 @@
 <body>
 <div class="wrap">
   <div class="head">
-    <div class="logo">&#128193;</div>
+    <div class="logo" aria-hidden="true">
+      <svg viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="cldLogoBg" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#0B4FB3"/><stop offset="0.55" stop-color="#1E7BE0"/><stop offset="1" stop-color="#56B8FF"/>
+          </linearGradient>
+          <linearGradient id="cldLogoGlass" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.22"/><stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0"/>
+          </linearGradient>
+        </defs>
+        <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#cldLogoBg)"/>
+        <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#cldLogoGlass)"/>
+        <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+          <g stroke="#FFFFFF" stroke-width="14"><path d="M65 165 L99 199"/><path d="M84 146 L118 180"/><path d="M103 127 L137 161"/></g>
+          <g stroke="#D6EBFF" stroke-width="14"><path d="M50 180 L118 112"/><path d="M84 214 L152 146"/></g>
+        </g>
+        <g fill="#FFFFFF" transform="translate(4,-6)">
+          <circle cx="106" cy="112" r="25"/><circle cx="150" cy="88" r="37"/><circle cx="192" cy="112" r="27"/><rect x="83" y="106" width="132" height="42" rx="21"/>
+        </g>
+      </svg>
+    </div>
     <div>
-      <h1>ShareClient 本地控制台</h1>
-      <p>本地免登录代理 &middot; WebDAV 盘符挂载</p>
+      <h1>通云梯 本地控制台</h1>
+      <p>CloudLadder &middot; 本地免登录代理 &middot; WebDAV 盘符挂载</p>
     </div>
   </div>
 
   <div class="first-tip" id="firstTip">
-    首次使用：请填写文件共享服务的地址与账号密码。保存后，本机浏览器访问
+    首次使用：请填写通云梯服务端的地址与账号密码。保存后，本机浏览器访问
     <b>http://127.0.0.1:<span id="tipPort">-</span>/</b> 将自动登录到服务端的文件管理页面。
   </div>
 
@@ -80,7 +102,7 @@
       <div>
         <label for="server">服务端地址</label>
         <input id="server" type="text" placeholder="例如 http://192.168.1.10:5000" autocomplete="off" spellcheck="false" />
-        <div class="hint">文件共享服务端的访问地址（dufs 服务监听的地址与端口）</div>
+        <div class="hint">通云梯服务端的访问地址（如 http://192.168.1.10:5000）</div>
       </div>
     </div>
     <div class="row">
@@ -105,9 +127,10 @@
       <button class="btn btn-primary" id="btnSave" type="button">保存并连接</button>
     </div>
     <div class="msg" id="msg"></div>
+    <div class="hint" style="margin-top:12px">以后可随时点击桌面「通云梯」图标回到本页：修改账号密码、更换服务端地址或重新绑定盘符。</div>
   </div>
 
-  <div class="foot">ShareClient v0.1.0 &middot; 本地端口仅监听 127.0.0.1，仅本机可访问</div>
+  <div class="foot">通云梯 v0.1.0 &middot; 本地端口仅监听 127.0.0.1，仅本机可访问</div>
 </div>
 
 <script>
