@@ -19,7 +19,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
-use tokio::io::AsyncWriteExt;
 
 // ---------------- 响应工具 ----------------
 
@@ -82,7 +81,13 @@ fn norm_rel(input: &str) -> Result<String, String> {
     }
     let mut parts = Vec::new();
     for seg in trimmed.split('/') {
-        if seg.is_empty() || seg == "." || seg == ".." || seg.contains('\\') || seg.contains('\0') {
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || seg.contains('\\')
+            || seg.contains('\0')
+            || crate::file_service::is_temp_file_name(seg)
+        {
             return Err("路径不合法".to_string());
         }
         parts.push(seg);
@@ -568,15 +573,11 @@ async fn dispatch(
             let meta = tokio::fs::symlink_metadata(&fs_path)
                 .await
                 .map_err(|_| (StatusCode::NOT_FOUND, "文件或目录不存在".to_string()))?;
-            if meta.is_dir() {
-                tokio::fs::remove_dir_all(&fs_path)
-                    .await
-                    .map_err(|e| internal(e.into()))?;
-            } else {
-                tokio::fs::remove_file(&fs_path)
-                    .await
-                    .map_err(|e| internal(e.into()))?;
-            }
+            server
+                .files
+                .remove_entry(&fs_path, meta.is_dir())
+                .await
+                .map_err(internal)?;
             Ok(Value::Null)
         }
         (Method::POST, "files/rename") => {
@@ -612,9 +613,11 @@ async fn dispatch(
                     .await
                     .map_err(|e| internal(e.into()))?;
             }
-            tokio::fs::rename(&from_fs, &to_fs)
+            server
+                .files
+                .rename_entry(&from_fs, &to_fs)
                 .await
-                .map_err(|e| internal(e.into()))?;
+                .map_err(internal)?;
             Ok(json!({"path": format!("/{to}")}))
         }
         (Method::POST, "files/upload") => {
@@ -677,7 +680,7 @@ async fn api_list_files(server: &Server, username: &str, rel: &str) -> Result<Va
     let mut items: Vec<FileItem> = Vec::new();
     while let Some(ent) = rd.next_entry().await.map_err(|e| internal(e.into()))? {
         let name = ent.file_name().to_string_lossy().to_string();
-        if name.is_empty() {
+        if name.is_empty() || crate::file_service::is_temp_file_name(&name) {
             continue;
         }
         let item_rel = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
@@ -772,22 +775,28 @@ async fn api_upload(
             .and_then(|s| s.to_str())
             .unwrap_or(name.as_str())
             .to_string();
-        let mut file = tokio::fs::File::create(&dest)
+        let mut staged = server
+            .files
+            .begin_write(&dest)
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("创建文件失败: {e}")))?;
         let mut field = field;
         loop {
             match field.chunk().await {
                 Ok(Some(chunk)) => {
-                    if let Err(e) = file.write_all(&chunk).await {
+                    if let Err(e) = staged.write_all(&chunk).await {
+                        staged.abort().await;
                         return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("写入失败: {e}")));
                     }
                 }
                 Ok(None) => break,
-                Err(e) => return Err(bad(format!("读取上传分片失败: {e}"))),
+                Err(e) => {
+                    staged.abort().await;
+                    return Err(bad(format!("读取上传分片失败: {e}")));
+                }
             }
         }
-        file.flush().await.map_err(|e| internal(e.into()))?;
+        staged.finish().await.map_err(internal)?;
         uploaded.push(if dir_rel.is_empty() { format!("/{actual_name}") } else { format!("/{dir_rel}/{actual_name}") });
     }
     if uploaded.is_empty() {

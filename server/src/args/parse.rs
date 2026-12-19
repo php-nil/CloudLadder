@@ -82,6 +82,9 @@ impl Args {
         if let Some(db) = matches.get_one::<PathBuf>("db") {
             args.db_path = Some(db.clone());
         }
+        if let Some(dir) = matches.get_one::<PathBuf>("data-dir") {
+            args.data_dir = Some(dir.clone());
+        }
         if let Some(pw) = matches.get_one::<String>("admin-password") {
             args.admin_password = Some(pw.clone());
         }
@@ -229,6 +232,9 @@ impl Args {
             resolve(path);
         }
         if let Some(path) = args.db_path.as_mut() {
+            resolve(path);
+        }
+        if let Some(path) = args.data_dir.as_mut() {
             resolve(path);
         }
     }

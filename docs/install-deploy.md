@@ -88,6 +88,17 @@ port = 5000
 # SQLite 数据库（账号 / 目录权限 / 会话 / 操作日志）
 db = "cld-server.db"
 
+# 可选：M2 数据目录（回收站 / 历史版本 / 上传会话），默认数据库同级的 cld-data
+# 必须位于共享目录之外，且不能包含共享目录
+# data-dir = "cld-data"
+
+# 可选：回收站与历史版本保留策略（不写则用默认值）
+# [retention]
+# version-max-per-file = 20     # 每个文件保留的历史版本数（0 = 不保留版本）
+# version-retain-days = 30      # 历史版本保留天数（0 = 永久）
+# trash-retain-days = 30        # 回收站保留天数（0 = 永久）
+# trash-max-bytes = "5g"        # 回收站容量上限（0 = 不限）
+
 # 首次启动且数据库无用户时创建的管理员 admin 的初始密码（务必改掉默认值）
 admin-password = "请换成强密码"
 
@@ -98,7 +109,8 @@ log-file = "cld-server.log"
 说明：
 
 - 配置优先级：`-c/--config <file>` 或环境变量 `DUFS_CONFIG` > 程序同目录的 `config.toml` > 默认值 / 命令行参数；命令行参数与 `DUFS_*` 环境变量会覆盖配置文件同名项。
-- `config.toml` 中的相对路径（`serve-path`、`db`、`log-file`、`tls-cert`、`tls-key`）一律相对 **`config.toml` 所在目录**解析，不受启动时工作目录影响（适合计划任务 / 服务）。
+- `config.toml` 中的相对路径（`serve-path`、`db`、`data-dir`、`log-file`、`tls-cert`、`tls-key`）一律相对 **`config.toml` 所在目录**解析，不受启动时工作目录影响（适合计划任务 / 服务）。
+- **数据目录**：`data-dir` 默认是数据库同级的 `cld-data`（启动时自动创建 `versions/`、`recycle/`、`uploads/` 子目录，供 M2 的版本/回收站/分块上传使用）。与 `db`/日志/配置一样，它必须位于共享目录之外；共享目录也不能位于 `data-dir` 内，否则启动直接报错退出。
 - 首次启动时数据库为空，才会创建 `admin` 账号并打印初始密码；之后修改 `admin-password` 不会改已有账号密码，请登录 Web 管理端修改。
 - 本版本服务端已默认放开上传/删除/归档/哈希等操作开关，**访问控制完全由 SQLite 中「用户 + 目录权限」决定**（`/dir:ro`、`/dir:rw`；管理员为 `/:rw`）。
 - 服务端内置 TLS 能力（`tls-cert` / `tls-key`），但当前 Windows 客户端只接受 `http://` 服务端地址；在客户端支持 HTTPS 之前，请保持内网 HTTP 或通过 VPN 加密通道访问。
@@ -161,7 +173,8 @@ Start-ScheduledTask -TaskName "cld-server"
 
 1. `D:\ShareService\config.toml`
 2. `D:\ShareService\cld-server.db`（账号、权限、会话、日志；若运行中直接复制，建议同时复制同目录的 `cld-server.db-wal`、`cld-server.db-shm`，或先停止服务再复制）
-3. 共享根目录 `D:\Share\` 下的业务文件（按需纳入既有备份策略）
+3. `D:\ShareService\cld-data\`（若已启用数据目录：回收站与历史版本内容；默认位置，随 `data-dir` 配置变化）
+4. 共享根目录 `D:\Share\` 下的业务文件（按需纳入既有备份策略）
 
 恢复：停止服务 → 放回 `config.toml` / 数据库文件 → 启动服务。数据库文件丢失会重新初始化 `admin` 账号；共享目录里的文件本身不受影响。
 

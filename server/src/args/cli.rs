@@ -200,6 +200,15 @@ pub fn build_cli() -> Command {
                 .help("SQLite database file for accounts, permissions, sessions and logs [default: cld-server.db]"),
         )
         .arg(
+            Arg::new("data-dir")
+                .env("DUFS_DATA_DIR")
+                .hide_env(true)
+                .long("data-dir")
+                .value_parser(value_parser!(PathBuf))
+                .value_name("dir")
+                .help("Directory for M2 server data (recycle bin, versions, upload sessions) [default: cld-data next to the database]"),
+        )
+        .arg(
             Arg::new("admin-password")
                 .long("admin-password")
                 .value_name("password")

@@ -16,6 +16,17 @@ port = 5000
 # SQLite 数据库（账号 / 目录权限 / 会话 / 操作日志），默认与配置同目录的 cld-server.db
 db = "cld-server.db"
 
+# 可选：M2 服务端数据目录（回收站 / 历史版本 / 上传会话等），默认与数据库同级的 cld-data
+# 必须位于共享目录之外（共享目录也不能放在它里面），启动时自检，违反会直接报错退出
+# data-dir = "cld-data"
+
+# 可选：回收站与历史版本保留策略（默认值如下；0 表示不限制/永久保留）
+# [retention]
+# version-max-per-file = 20     # 每个文件保留的历史版本数（0 = 不保留版本）
+# version-retain-days = 30      # 历史版本保留天数（0 = 永久保留）
+# trash-retain-days = 30        # 回收站保留天数（0 = 永久保留）
+# trash-max-bytes = "5g"        # 回收站容量上限（0 = 不限制）
+
 # 首次启动且数据库中没有用户时创建的管理员 admin 的密码（登录后请尽快修改）
 admin-password = "admin123"
 

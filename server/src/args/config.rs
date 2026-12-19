@@ -28,6 +28,8 @@ const CONFIG_KEYS: &[&str] = &[
     "tls-cert",
     "tls-key",
     "db",
+    "data-dir",
+    "retention",
     "admin-password",
 ];
 

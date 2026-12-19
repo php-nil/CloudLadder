@@ -5,6 +5,7 @@ use crate::dav::{
     check_preconditions_for_meta, parse_upload_offset, set_webdav_headers, status_not_found,
 };
 use crate::error::DufsErrorCode;
+use crate::file_service::{is_temp_file_name, FileService};
 use crate::fs_path::FsPathResolution;
 use crate::http_utils::{body_full, drain_or_close_body};
 use crate::store::Store;
@@ -45,6 +46,8 @@ const HEALTH_CHECK_PATH: &str = "__dufs__/health";
 pub struct Server {
     pub(crate) args: Args,
     pub(crate) store: Store,
+    /// M2 共享文件服务层：WebDAV 与 `/__api__/files/*` 的统一落盘入口。
+    pub(crate) files: FileService,
     single_file_req_paths: Vec<String>,
     pub(crate) running: Arc<AtomicBool>,
 }
@@ -67,9 +70,15 @@ impl Server {
         } else {
             vec![]
         };
+        let data_dir = args
+            .data_dir
+            .clone()
+            .unwrap_or_else(|| crate::data_layout::effective_data_dir(&args));
+        let files = FileService::new(store.clone(), data_dir, args.retention.clone());
         Ok(Self {
             args,
             store,
+            files,
             running,
             single_file_req_paths,
         })
@@ -735,6 +744,10 @@ impl Server {
                     || segment == ".."
                     || segment.contains(['/', '\0'])
                 {
+                    return None;
+                }
+                // 原子写入的暂存文件为保留名，不允许通过请求路径访问或创建。
+                if is_temp_file_name(&segment) {
                     return None;
                 }
                 if cfg!(windows) && (segment.contains('\\') || !is_valid_new_component(&segment)) {

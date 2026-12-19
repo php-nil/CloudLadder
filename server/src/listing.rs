@@ -60,6 +60,10 @@ impl Server {
         user: Option<&str>,
     ) {
         let base_name = get_file_name(entry_path);
+        // 原子写入的暂存文件不参与任何目录列举（无论是否被 open 句柄引用）。
+        if crate::file_service::is_temp_file_name(base_name) {
+            return;
+        }
         if let Ok(Some(item)) = self.to_pathitem(entry_path, base_path).await {
             if is_hidden(&self.args.hidden, base_name, item.is_dir()) {
                 return;

@@ -58,6 +58,130 @@ pub struct Store {
     conn: Arc<Mutex<Connection>>,
 }
 
+/// 当前数据库结构版本（写入 `PRAGMA user_version`）。
+/// 1 = 基线（users/perms/sessions/logs/meta）；2 = M2 功能表（版本/回收站/共享/上传会话/配额/设备/变更日志）。
+pub const SCHEMA_VERSION: i64 = 2;
+
+/// M2 功能表。所有表在 v2 一次性建好，各功能按需接入；表结构稳定后再单独演进。
+const M2_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    path TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    blob_id TEXT NOT NULL,
+    size INTEGER NOT NULL DEFAULT 0,
+    mtime INTEGER NOT NULL DEFAULT 0,
+    sha256 TEXT,
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    UNIQUE(path, version)
+);
+CREATE INDEX IF NOT EXISTS idx_versions_path ON versions(path, version DESC);
+CREATE INDEX IF NOT EXISTS idx_versions_created ON versions(created_at);
+
+CREATE TABLE IF NOT EXISTS recycle (
+    id TEXT PRIMARY KEY,
+    orig_path TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('file','dir')),
+    size INTEGER NOT NULL DEFAULT 0,
+    blob_id TEXT,
+    deleted_by TEXT NOT NULL DEFAULT '',
+    deleted_at INTEGER NOT NULL,
+    expires_at INTEGER,
+    restored_at INTEGER,
+    meta TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_recycle_deleted ON recycle(deleted_at DESC);
+CREATE INDEX IF NOT EXISTS idx_recycle_orig ON recycle(orig_path);
+
+CREATE TABLE IF NOT EXISTS shares (
+    token TEXT PRIMARY KEY,
+    path TEXT NOT NULL,
+    perm TEXT NOT NULL DEFAULT 'ro' CHECK(perm IN ('ro','rw')),
+    password_hash TEXT,
+    expires_at INTEGER,
+    max_downloads INTEGER,
+    downloads INTEGER NOT NULL DEFAULT 0,
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    revoked_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_shares_path ON shares(path);
+
+CREATE TABLE IF NOT EXISTS upload_sessions (
+    id TEXT PRIMARY KEY,
+    path TEXT NOT NULL,
+    username TEXT NOT NULL DEFAULT '',
+    total_size INTEGER NOT NULL,
+    chunk_size INTEGER NOT NULL,
+    received_bytes INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL DEFAULT 'open' CHECK(state IN ('open','completed','aborted')),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    expires_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_upload_sessions_user ON upload_sessions(username, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS upload_chunks (
+    session_id TEXT NOT NULL REFERENCES upload_sessions(id) ON DELETE CASCADE,
+    idx INTEGER NOT NULL,
+    offset INTEGER NOT NULL,
+    size INTEGER NOT NULL,
+    sha256 TEXT,
+    received_at INTEGER NOT NULL,
+    PRIMARY KEY(session_id, idx)
+);
+
+CREATE TABLE IF NOT EXISTS quotas (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope TEXT NOT NULL CHECK(scope IN ('user','path')),
+    target TEXT NOT NULL,
+    limit_bytes INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE(scope, target)
+);
+
+CREATE TABLE IF NOT EXISTS devices (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL DEFAULT '',
+    token_hash TEXT NOT NULL UNIQUE,
+    created_at INTEGER NOT NULL,
+    last_seen_at INTEGER,
+    revoked_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_devices_user ON devices(user_id);
+
+CREATE TABLE IF NOT EXISTS changes (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    username TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_changes_path ON changes(path, seq);
+"#;
+
+/// 按 `PRAGMA user_version` 增量迁移到 `SCHEMA_VERSION`。
+/// 旧库（没有 user_version 或为 1）只补建 M2 表，不改动既有数据。
+fn migrate(conn: &Connection) -> Result<()> {
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version > SCHEMA_VERSION {
+        bail!(
+            "数据库结构版本 {version} 高于当前程序支持的版本 {SCHEMA_VERSION}，请升级 cld-server"
+        );
+    }
+    if version < 2 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(M2_SCHEMA)?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
@@ -106,7 +230,29 @@ impl Store {
             );
             "#,
         )?;
+        migrate(&conn)?;
         Ok(Self { conn: Arc::new(Mutex::new(conn)) })
+    }
+
+    /// 数据库结构版本（`PRAGMA user_version`）。
+    #[allow(dead_code)]
+    pub fn schema_version(&self) -> i64 {
+        self.lock()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap_or(0)
+    }
+
+    /// 指定表是否存在（供迁移测试与运维诊断使用）。
+    #[cfg(test)]
+    fn has_table(&self, name: &str) -> bool {
+        self.lock()
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                params![name],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n > 0)
+            .unwrap_or(false)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -511,6 +657,88 @@ mod tests {
         assert_eq!(total, 1);
         assert_eq!(logs[0].status, 201);
         drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn schema_v2_tables_created() {
+        let dir = std::env::temp_dir().join(format!("cld-store-v2-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("t.db")).unwrap();
+        assert_eq!(store.schema_version(), SCHEMA_VERSION);
+        for table in [
+            "users",
+            "perms",
+            "sessions",
+            "logs",
+            "meta",
+            "versions",
+            "recycle",
+            "shares",
+            "upload_sessions",
+            "upload_chunks",
+            "quotas",
+            "devices",
+            "changes",
+        ] {
+            assert!(store.has_table(table), "missing table {table}");
+        }
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_db_without_user_version_migrates() {
+        let dir = std::env::temp_dir().join(format!("cld-store-legacy-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("legacy.db");
+        {
+            // 模拟 M2 之前的老库：只有 users 表与一条管理员记录，user_version = 0。
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    password_hash TEXT NOT NULL,
+                    is_admin INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL
+                );
+                INSERT INTO users(username, password_hash, is_admin, created_at)
+                VALUES('legacy', '$6$legacyhash', 1, 100);
+                "#,
+            )
+            .unwrap();
+        }
+        let store = Store::open(&db).unwrap();
+        assert_eq!(store.schema_version(), 2);
+        let user = store.get_user("legacy").expect("existing user must survive migration");
+        assert!(user.is_admin);
+        assert!(store.has_table("versions"));
+        assert!(store.has_table("recycle"));
+        drop(store);
+        // 再次打开幂等，不重复建表报错、不丢数据。
+        let store = Store::open(&db).unwrap();
+        assert_eq!(store.schema_version(), 2);
+        assert!(store.get_user("legacy").is_some());
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn newer_schema_version_is_rejected() {
+        let dir = std::env::temp_dir().join(format!("cld-store-future-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("future.db");
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch("PRAGMA user_version = 99;").unwrap();
+        }
+        let err = match Store::open(&db) {
+            Ok(_) => panic!("expected schema version error"),
+            Err(e) => e.to_string(),
+        };
+        assert!(err.contains("高于当前程序支持"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

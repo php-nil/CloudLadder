@@ -74,6 +74,8 @@ dufs/
 
 ### M2 服务端新功能（每项独立交付，Web 端先用起来）
 
+> 地基已完成（2026-12-19，详见 `docs/m2-foundation.md`）：`data-dir` 数据目录（默认数据库同级 `cld-data`，与共享目录互不包含的启动自检）；SQLite schema v2 一次性建好 `versions` / `recycle` / `shares` / `upload_sessions` / `upload_chunks` / `quotas` / `devices` / `changes` 表；`[retention]` 保留策略默认值；共享文件服务层（`file_service.rs`）统一两个入口的原子写入、删除、移动与建目录。以下功能在地基之上按顺序实现。
+
 默认优先级（按“用户可感知价值 ÷ 实现成本”排，可随时调整）：
 
 | 顺序 | 功能 | 服务端交付 | 立刻可用处 |

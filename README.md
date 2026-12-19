@@ -23,6 +23,8 @@ dufs/
 │  ├─ src/web.rs                       # /__web__/* 内置 Budding 前端资源
 │  ├─ src/session.rs                   # Cookie / Bearer / Basic 会话解析
 │  ├─ src/fs_path.rs                   # WebDAV 与 API 共用的文件路径解析与越界防护
+│  ├─ src/data_layout.rs               # M2 数据目录（data-dir）：默认位置、子目录初始化与隔离自检
+│  ├─ src/file_service.rs              # M2 共享文件服务层：原子写入与删除/移动/建目录统一出口
 │  ├─ src/store.rs                     # SQLite：users / perms / sessions / logs / meta
 │  ├─ src/auth.rs                      # 原 dufs 鉴权 + AuthHandle（可热更新）+ access_for_user
 │  ├─ src/server.rs                    # 请求入口/日志/CORS、路由与方法分发、鉴权衔接
@@ -51,6 +53,7 @@ dufs/
 │  ├─ architecture-review.md           # 架构审查报告（问题清单与处理决策）
 │  ├─ install-deploy.md                # 安装与部署指南（服务端部署、客户端安装、验收、排查）
 │  ├─ multi-client-mvp-plan.md         # 当前主线：单服务端 + 多客户端 + 功能优先路线
+│  ├─ m2-foundation.md                 # M2 地基：数据目录、schema v2 表结构、共享文件服务层、保留策略
 │  ├─ smb-oracle-shim.md               # SMB 网关（smb-oracle）设计、运行与产品化门槛
 │  ├─ smb-gap-matrix.md                # SMB2 ↔ 现有 HTTP 契约缺口矩阵与 gap ID
 │  ├─ winfsp-oss-research.md           # WinFsp 生态调研与客户端选型
@@ -96,6 +99,7 @@ log-file = "cld-server.log"
 - 命令行参数 / `DUFS_*` 环境变量仍然生效，并覆盖配置文件中的同名项。
 - `config.toml` 中的相对路径（`serve-path`、`db`、`log-file`、`tls-cert`、`tls-key`）一律相对于 `config.toml` 所在目录解析，不受启动时工作目录影响（适合注册为服务 / 计划任务）；`db` 缺省时数据库也默认放在配置文件同目录。
 - 完整配置项见 `server/config.toml.example`；未知配置项或写错位置（如把 `sort` 写在顶层而非 `[set]` 下）会直接报错提示。
+- M2 地基已就绪（2026-12-19，详见 `docs/m2-foundation.md`）：`data-dir`（默认数据库同级 `cld-data`，启动自动建 `versions/`、`recycle/`、`uploads/`）存放回收站/历史版本/上传会话，与共享目录互不包含（启动自检）；`[retention]` 配置版本与回收站保留策略；SQLite 自动迁移到 schema v2（新建 versions/recycle/shares/upload_sessions/upload_chunks/quotas/devices/changes 表）；WebDAV 与 `/__api__/files/*` 的写入/删除/移动/建目录统一经共享文件服务层（整文件写入改为临时文件 + 原子改名）。
 - 仍然兼容原有 YAML 配置（`-c config.yaml`，解析规则不变）。
 
 也可以用命令行参数启动：

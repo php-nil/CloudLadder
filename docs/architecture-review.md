@@ -83,7 +83,7 @@
 
 ### 5.3 后续处理（2026-12-19，按建议落地）
 
-1. **D2（采用保守方案）**：新增 `server/src/fs_path.rs`，把 `resolve_fs_path` / `guard_root_contained` / `is_root_contained` 抽为共享模块；`/__api__/files/*`（列表、mkdir、上传、重命名、删除）统一改用 `resolve_api_fs_path`，与 WebDAV 一致地拒绝 8.3 短名、NTFS 流与非法分量，Windows 下按真实目录项匹配并做符号链接越界防护；`api.rs` 删除 `safe_fs_path`。回归：API 文件操作冒烟（建目录/重复 409/上传/大小写变体列表/重命名/删除/ADS 文件名 400/路径穿越 400/删根 400）通过。仍待 M2：把权限、回收站、版本、配额收敛为双入口共用的文件服务层。
+1. **D2（采用保守方案）**：新增 `server/src/fs_path.rs`，把 `resolve_fs_path` / `guard_root_contained` / `is_root_contained` 抽为共享模块；`/__api__/files/*`（列表、mkdir、上传、重命名、删除）统一改用 `resolve_api_fs_path`，与 WebDAV 一致地拒绝 8.3 短名、NTFS 流与非法分量，Windows 下按真实目录项匹配并做符号链接越界防护；`api.rs` 删除 `safe_fs_path`。回归：API 文件操作冒烟（建目录/重复 409/上传/大小写变体列表/重命名/删除/ADS 文件名 400/路径穿越 400/删根 400）通过。仍待 M2：把权限、回收站、版本、配额收敛为双入口共用的文件服务层。（2026-12-19 M2 地基：`file_service.rs` 已统一原子写入 / 删除 / 移动 / 建目录，schema v2 与 `data-dir` 就绪，见 `docs/m2-foundation.md`；权限仍由入口校验，版本/回收站/配额在 M2 各功能中接入。）
 2. **D3**：`Store::auth_accounts()` 输出结构化账号条目，`AccessControl::from_accounts()` 直接构建权限树（`AccessPaths::add_rule` 与文本 `merge` 共用同一校验）；`AccessControl::new`（`--auth` 文本）仅保留 CLI 兼容；`build_access_control` 与热更新全部走结构化路径，并补 `from_accounts` 与文本规则等价性单测。
 3. **D4**：安装器 `build.rs` 统一解析负载目录（默认仓库 `dist/payload`，`CLD_PAYLOAD_DIR` 可覆盖），经 `cargo:rustc-env` 把绝对路径传给 `main.rs` 并声明 `rerun-if-changed`；`include_bytes!` 不再硬编码相对路径，缺负载时给出可操作报错。
 4. **D6（明确工具定位，不拆分）**：`gateways/README.md` 与 `gateways/smb/README.md` 明确 SMB 网关当前是独立的验证/兼容工具、不随主产品构建；`server.py` 暂不做 transport/state/translate 拆分，若将来内嵌 `server/` 再重构。

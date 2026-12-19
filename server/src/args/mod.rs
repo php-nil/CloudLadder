@@ -37,6 +37,32 @@ pub const DEFAULT_TOKEN_EXPIRATION: Duration = Duration::from_secs(60 * 60 * 24 
 pub const DEFAULT_DIGEST_AUTH_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 pub const DEFAULT_RESUMABLE_UPLOAD_MIN_SIZE: u64 = 20 * 1024 * 1024;
 
+/// M2 数据保留策略（`[retention]` 配置段）。回收站与历史版本共用这一组默认值。
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct RetentionSettings {
+    /// 每个文件保留的历史版本数（0 = 不保留版本）
+    pub version_max_per_file: u32,
+    /// 历史版本保留天数（0 = 永久保留）
+    pub version_retain_days: u32,
+    /// 回收站保留天数（0 = 永久保留）
+    pub trash_retain_days: u32,
+    /// 回收站容量上限；超过后从最旧的条目开始清理（0 = 不限制）
+    #[serde(deserialize_with = "deserialize_size")]
+    pub trash_max_bytes: u64,
+}
+
+impl Default for RetentionSettings {
+    fn default() -> Self {
+        Self {
+            version_max_per_file: 20,
+            version_retain_days: 30,
+            trash_retain_days: 30,
+            trash_max_bytes: 5 * 1024 * 1024 * 1024,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, SmartDefault, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 #[serde(rename_all = "kebab-case")]
@@ -117,6 +143,12 @@ pub struct Args {
     pub tls_key: Option<PathBuf>,
     #[serde(rename = "db", alias = "db-path")]
     pub db_path: Option<PathBuf>,
+    /// M2 数据目录（回收站 / 历史版本 / 上传会话等）；默认取数据库同级的 `cld-data`。
+    #[serde(rename = "data-dir")]
+    pub data_dir: Option<PathBuf>,
+    /// M2 回收站与历史版本保留策略。
+    #[serde(default)]
+    pub retention: RetentionSettings,
     #[serde(rename = "admin-password")]
     pub admin_password: Option<String>,
     /// Path of the configuration file that was actually loaded (for diagnostics).

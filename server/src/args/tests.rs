@@ -535,3 +535,86 @@ fn test_config_toml_rejects_invalid_keys() {
     let err = format!("{:#}", Args::parse(matches).unwrap_err());
     assert!(err.contains("not-a-setting"), "{err}");
 }
+
+#[test]
+fn test_data_dir_and_retention_defaults() {
+    let tmpdir = assert_fs::TempDir::new().unwrap();
+    let config_file = tmpdir.child("config.toml");
+    config_file.write_str("port = 8080\n").unwrap();
+    let cli = build_cli();
+    let matches = cli
+        .try_get_matches_from(vec!["", "-c", &config_file.to_string_lossy()])
+        .unwrap();
+    let args = Args::parse(matches).unwrap();
+    assert_eq!(args.data_dir, None);
+    let r = &args.retention;
+    assert_eq!(r.version_max_per_file, 20);
+    assert_eq!(r.version_retain_days, 30);
+    assert_eq!(r.trash_retain_days, 30);
+    assert_eq!(r.trash_max_bytes, 5 * 1024 * 1024 * 1024);
+}
+
+#[test]
+fn test_data_dir_and_retention_from_config_file() {
+    let tmpdir = assert_fs::TempDir::new().unwrap();
+    tmpdir.child("share").create_dir_all().unwrap();
+    let config_file = tmpdir.child("config.toml");
+    config_file
+        .write_str(
+            r#"
+serve-path = "share"
+data-dir = "state"
+[retention]
+version-max-per-file = 5
+version-retain-days = 7
+trash-retain-days = 14
+trash-max-bytes = "1g"
+"#,
+        )
+        .unwrap();
+    let cli = build_cli();
+    let matches = cli
+        .try_get_matches_from(vec!["", "-c", &config_file.to_string_lossy()])
+        .unwrap();
+    let base = std::fs::canonicalize(tmpdir.path()).unwrap();
+    let args = Args::parse(matches).unwrap();
+    assert_eq!(args.data_dir, Some(base.join("state")));
+    assert_eq!(args.retention.version_max_per_file, 5);
+    assert_eq!(args.retention.version_retain_days, 7);
+    assert_eq!(args.retention.trash_retain_days, 14);
+    assert_eq!(args.retention.trash_max_bytes, 1024 * 1024 * 1024);
+}
+
+#[test]
+fn test_data_dir_cli_overrides_config() {
+    let tmpdir = assert_fs::TempDir::new().unwrap();
+    let config_file = tmpdir.child("config.toml");
+    config_file.write_str("data-dir = \"from-config\"\n").unwrap();
+    let cli = build_cli();
+    let matches = cli
+        .try_get_matches_from(vec![
+            "",
+            "-c",
+            &config_file.to_string_lossy(),
+            "--data-dir",
+            "from-cli",
+        ])
+        .unwrap();
+    let args = Args::parse(matches).unwrap();
+    assert_eq!(args.data_dir, Some(PathBuf::from("from-cli")));
+}
+
+#[test]
+fn test_retention_unknown_key_rejected() {
+    let tmpdir = assert_fs::TempDir::new().unwrap();
+    let config_file = tmpdir.child("config.toml");
+    config_file
+        .write_str("[retention]\nversion-max-per-file = 3\nbogus = 1\n")
+        .unwrap();
+    let cli = build_cli();
+    let matches = cli
+        .try_get_matches_from(vec!["", "-c", &config_file.to_string_lossy()])
+        .unwrap();
+    let err = format!("{:#}", Args::parse(matches).unwrap_err());
+    assert!(err.contains("bogus"), "{err}");
+}

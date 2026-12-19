@@ -2,8 +2,10 @@ mod api;
 mod archive;
 mod args;
 mod auth;
+mod data_layout;
 mod dav;
 mod error;
+mod file_service;
 mod fs_path;
 mod http_logger;
 mod http_utils;
@@ -36,7 +38,7 @@ use hyper_util::{
     server::conn::auto::Builder,
 };
 use std::net::{IpAddr, SocketAddr, TcpListener as StdTcpListener};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -69,6 +71,10 @@ async fn main() -> Result<()> {
     }
     let mut args = Args::parse(matches)?;
     reject_data_files_inside_share(&args)?;
+    // M2 数据目录：默认在数据库同级 cld-data，启动时创建 versions/recycle/uploads 子目录。
+    let data_dir = data_layout::effective_data_dir(&args);
+    data_layout::init_data_dirs(&data_dir)?;
+    args.data_dir = Some(data_dir);
     logger::init(args.log_file.clone()).map_err(|e| anyhow!("Failed to init logger, {e}"))?;
     if let Some(config_path) = &args.config_path {
         println!("已加载配置文件：{}", config_path.display());
@@ -379,35 +385,7 @@ async fn shutdown_signal() {
 }
 
 
-/// 把路径转为绝对路径并尽量规范化（目标不存在时规范化最近的已存在祖先）。
-fn canonical_lenient(path: &Path) -> PathBuf {
-    let abs = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map(|d| d.join(path))
-            .unwrap_or_else(|_| path.to_path_buf())
-    };
-    let mut tail: Vec<std::ffi::OsString> = Vec::new();
-    let mut cur: &Path = abs.as_path();
-    loop {
-        if let Ok(mut out) = std::fs::canonicalize(cur) {
-            for seg in tail.iter().rev() {
-                out.push(seg);
-            }
-            return out;
-        }
-        match (cur.file_name(), cur.parent()) {
-            (Some(name), Some(parent)) => {
-                tail.push(name.to_os_string());
-                cur = parent;
-            }
-            _ => return abs,
-        }
-    }
-}
-
-/// 数据库 / 日志 / 配置文件必须位于共享目录之外，否则可能通过 Web/WebDAV 被下载。
+/// 数据库 / 数据目录 / 日志 / 配置文件必须位于共享目录之外，否则可能通过 Web/WebDAV 被下载。
 fn reject_data_files_inside_share(args: &Args) -> Result<()> {
     if args.path_is_file {
         return Ok(());
@@ -415,6 +393,7 @@ fn reject_data_files_inside_share(args: &Args) -> Result<()> {
     let Ok(root) = std::fs::canonicalize(&args.serve_path) else {
         return Ok(());
     };
+    let canonical_lenient = data_layout::canonical_lenient;
     let mut targets: Vec<(&str, PathBuf)> = Vec::new();
     let db = args
         .db_path
@@ -436,5 +415,6 @@ fn reject_data_files_inside_share(args: &Args) -> Result<()> {
             );
         }
     }
+    data_layout::check_data_dir_isolated(&args.serve_path, &data_layout::effective_data_dir(args))?;
     Ok(())
 }

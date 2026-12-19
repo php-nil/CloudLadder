@@ -42,70 +42,47 @@ impl Server {
         body: Incoming,
         res: &mut Response,
     ) -> Result<()> {
-        ensure_path_parent(path).await?;
-        let (mut file, status) = match upload_offset {
-            None => {
-                let file = if self.args.allow_delete {
-                    fs::File::create(path).await
-                } else {
-                    fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(path)
-                        .await
-                };
-                match file {
-                    Ok(file) => (file, StatusCode::CREATED),
-                    Err(err)
-                        if !self.args.allow_delete
-                            && err.kind() == io::ErrorKind::AlreadyExists =>
-                    {
-                        DufsErrorCode::DeleteDisabled.respond(res);
-                        return Ok(());
-                    }
-                    Err(err) => return Err(err.into()),
-                }
+        // 整文件 PUT 走共享文件服务层的原子写入（同目录临时文件完成后改名覆盖）；
+        // PATCH 断点续传需要原位 seek/append，保留直接写目标文件的语义。
+        let Some(offset) = upload_offset else {
+            if !self.args.allow_delete && fs::symlink_metadata(path).await.is_ok() {
+                DufsErrorCode::DeleteDisabled.respond(res);
+                return Ok(());
             }
-            Some(offset) if offset == size => (
+            let mut staged = self.files.begin_write(path).await?;
+            let stream = IncomingStream::new(body);
+            let body_reader = StreamReader::new(stream.map_err(io::Error::other));
+            pin_mut!(body_reader);
+            if let Err(err) = staged.copy_from(&mut body_reader).await {
+                staged.abort().await;
+                return Err(err.into());
+            }
+            staged.finish().await?;
+            *res.status_mut() = StatusCode::CREATED;
+            return Ok(());
+        };
+
+        ensure_path_parent(path).await?;
+        let (mut file, status) = if offset == size {
+            (
                 fs::OpenOptions::new().append(true).open(path).await?,
                 StatusCode::NO_CONTENT,
-            ),
-            Some(offset) => {
-                let mut file = fs::OpenOptions::new().write(true).open(path).await?;
-                file.seek(SeekFrom::Start(offset)).await?;
-                (file, StatusCode::NO_CONTENT)
-            }
+            )
+        } else {
+            let mut file = fs::OpenOptions::new().write(true).open(path).await?;
+            file.seek(SeekFrom::Start(offset)).await?;
+            (file, StatusCode::NO_CONTENT)
         };
         let stream = IncomingStream::new(body);
-
-        let body_with_io_error = stream.map_err(io::Error::other);
-        let body_reader = StreamReader::new(body_with_io_error);
-
+        let body_reader = StreamReader::new(stream.map_err(io::Error::other));
         pin_mut!(body_reader);
-
-        let ret = io::copy(&mut body_reader, &mut file).await;
-        let size = fs::metadata(path)
-            .await
-            .map(|v| v.len())
-            .unwrap_or_default();
-        if ret.is_err() {
-            if upload_offset.is_none() && size < self.args.set.resumable_upload_min_size {
-                let _ = tokio::fs::remove_file(&path).await;
-            }
-            ret?;
-        }
-
+        io::copy(&mut body_reader, &mut file).await?;
         *res.status_mut() = status;
-
         Ok(())
     }
 
     pub(crate) async fn handle_delete(&self, path: &Path, is_dir: bool, res: &mut Response) -> Result<()> {
-        match is_dir {
-            true => fs::remove_dir_all(path).await?,
-            false => fs::remove_file(path).await?,
-        }
-
+        self.files.remove_entry(path, is_dir).await?;
         status_no_content(res);
         Ok(())
     }
@@ -387,7 +364,7 @@ impl Server {
     }
 
     pub(crate) async fn handle_mkcol(&self, path: &Path, res: &mut Response) -> Result<()> {
-        fs::create_dir_all(path).await?;
+        self.files.create_dir(path).await?;
         *res.status_mut() = StatusCode::CREATED;
         Ok(())
     }
@@ -493,7 +470,7 @@ impl Server {
 
         ensure_path_parent(&dest).await?;
 
-        fs::rename(path, &dest).await?;
+        self.files.rename_entry(path, &dest).await?;
 
         status_no_content(res);
         Ok(())
