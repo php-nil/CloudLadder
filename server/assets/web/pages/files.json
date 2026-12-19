@@ -3,7 +3,7 @@
   "id": "filesPage",
   "source": {
     "method": "GET",
-    "url": "/__api__/files",
+    "url": "{{CLD_BASE}}/api/files",
     "params": { "path": "${$route.query.path ?? '/'}" },
     "reloadOn": [ "${$route.query.path ?? '/'}", "${lastUpload}" ],
     "write": { "keys": [ "path", "parent", "can_write", "items" ] }
@@ -44,6 +44,10 @@
           }
         },
         {
+          "type": "link",
+          "props": { "text": "大文件上传", "href": "{{CLD_BASE}}/web/upload.html", "color": "primary" }
+        },
+        {
           "type": "button",
           "props": { "text": "新建文件夹", "color": "primary", "variant": "tonal", "size": "small", "prependIcon": "mdi-plus", "density": "compact" },
           "visibleOn": "${can_write && path !== undefined}",
@@ -57,7 +61,7 @@
                   "props": {
                     "api": {
                       "method": "POST",
-                      "url": "/__api__/files/mkdir",
+                      "url": "{{CLD_BASE}}/api/files/mkdir",
                       "data": { "parent": "${dirPath}", "name": "${name}" }
                     },
                     "successMessage": "文件夹已创建",
@@ -106,7 +110,7 @@
             "density": "compact",
             "uploadApi": {
               "method": "POST",
-              "url": "/__api__/files/upload?path=${enc(path)}",
+              "url": "{{CLD_BASE}}/api/files/upload?path=${enc(path)}",
               "write": false
             },
             "uploadTarget": "lastUpload",
@@ -181,7 +185,7 @@
                       "initialValues": "${record}",
                       "api": {
                         "method": "POST",
-                        "url": "/__api__/files/rename",
+                        "url": "{{CLD_BASE}}/api/files/move",
                         "data": { "from": "${record.path}", "to": "${joinPath(parentOf(record.path), name)}" }
                       },
                       "successMessage": "已重命名",
@@ -214,6 +218,18 @@
           },
           {
             "type": "button",
+            "props": { "text": "历史版本", "variant": "text", "size": "small", "density": "compact" },
+            "visibleOn": "${!record.is_dir}",
+            "onEvent": {
+              "click": {
+                "actions": [
+                  { "type": "custom", "props": { "name": "openPage", "args": { "url": "{{CLD_BASE}}/web/versions.html?path=${enc(record.path)}" } } }
+                ]
+              }
+            }
+          },
+          {
+            "type": "button",
             "props": { "text": "删除", "variant": "text", "size": "small", "color": "error", "density": "compact" },
             "visibleOn": "${record.can_delete}",
             "onEvent": {
@@ -232,7 +248,7 @@
                   {
                     "type": "request",
                     "props": {
-                      "api": { "method": "POST", "url": "/__api__/files/delete", "data": { "path": "${record.path}" } },
+                      "api": { "method": "DELETE", "url": "{{CLD_BASE}}/api/files?path=${enc(record.path)}" },
                       "messages": { "success": "已删除" }
                     }
                   },

@@ -1,7 +1,7 @@
 # M2 地基设计（数据目录 · 表结构 · 共享文件服务层 · 保留策略）
 
 > 日期：2026-12-19。范围：只做地基，不实现具体 M2 功能；用户可感知行为保持不变（除整文件写入改为原子落盘外）。
-> 后续功能（M2-#1 回收站+版本 → #2 共享链接 → #3 分块上传 → #4 配额 → #5 设备凭据 → #6 变更日志）按 `docs/multi-client-mvp-plan.md` 顺序在此之上实现。
+> **进展更新（2026-12-19）**：M2-#1 回收站+版本 → #2 共享链接 → #3 分块上传 → #4 配额 → #5 设备凭据 → #6 变更日志已全部实现，schema 升级到 **v3**（新增 `file_owners` 归属/用量索引；`SCHEMA_VERSION = 3`）。接口与行为汇总见 `docs/m2-features.md`。
 
 ## 1. 数据目录（`data-dir`）
 
@@ -29,9 +29,9 @@
 - 未知子键会被 `deny_unknown_fields` 拒绝；顶层键 `data-dir` / `retention` 已加入 TOML 键白名单（`args/config.rs`）。
 - 目前仅解析并在 `FileService` 持有，M2-#1 起由版本/回收站清理逻辑实际消费。
 
-## 3. 数据库 schema v2（`server/src/store.rs`）
+## 3. 数据库 schema v2 → v3（`server/src/store.rs`）
 
-- 版本管理：`PRAGMA user_version`，`SCHEMA_VERSION = 2`。`Store::open()` 先 `CREATE IF NOT EXISTS` 基线表，再 `migrate()`：`< 2` 时在事务内建 M2 表并写 `user_version = 2`；`> 2`（旧程序打开新库）直接报错拒绝启动。迁移幂等，老库数据不动。
+- 版本管理：`PRAGMA user_version`，当前 `SCHEMA_VERSION = 3`。`Store::open()` 先 `CREATE IF NOT EXISTS` 基线表，再 `migrate()`：`< 2` 建 M2 表、`< 3` 建 `file_owners`（`path` PK、`owner`、`size`、`updated_at` 及 owner 索引），均在事务内并更新 `user_version`；`> SCHEMA_VERSION` 直接报错拒绝启动。迁移幂等，老库数据不动。
 - M2 功能表（一次建好，各功能逐步接入）：
 
 | 表 | 用途 | 关键字段 |
@@ -42,7 +42,8 @@
 | `upload_sessions` / `upload_chunks` | 大文件分块续传 | 会话：`id`、`path`、`username`、`total_size`、`chunk_size`、`received_bytes`、`state`(open/completed/aborted)、时间戳；分片：`(session_id, idx)`、`offset`、`size`、`sha256`、`received_at` |
 | `quotas` | 容量配额 | `scope`（user/path）、`target`、`limit_bytes`、`updated_at`，`(scope,target)` 唯一 |
 | `devices` | 设备凭据 | `id`、`user_id`（FK users，级联删）、`name`、`token_hash`（唯一）、`created_at`、`last_seen_at`、`revoked_at` |
-| `changes` | 变更日志/游标 | `seq`（自增游标）、`ts`、`path`、`kind`（put/delete/mkdir/move/restore…）、`username`、`detail` |
+| `changes` | 变更日志/游标 | `seq`（自增游标）、`ts`、`path`、`kind`（put/delete/mkdir/move/restore/share/unshare…）、`username`、`detail` |
+| `file_owners`（v3） | 文件归属/用量索引 | `path`(PK)、`owner`、`size`、`updated_at`；启动扫描补齐存量文件、清理已不存在记录 |
 
 - 约定：`path` 一律存以 `/` 开头的虚拟路径；时间戳为 Unix 秒；删除用户级联清理 `perms` / `sessions` / `devices`（`PRAGMA foreign_keys = ON`）。
 - 测试：全新库建表与版本号、老库（仅 users 表、`user_version=0`）升级保留数据且幂等、未来版本号拒绝打开。
@@ -74,5 +75,5 @@
 
 1. `Store` 增加 `versions` / `recycle` 的读写方法（表已建好）。
 2. `FileService`：`handle_upload` 覆盖写前把旧文件快照存入 `data-dir/versions/` 并写 `versions` 行（按 `version-max-per-file` / `version-retain-days` 清理）；`remove_entry` 改为移入 `data-dir/recycle/` 并写 `recycle` 行（按 `trash-retain-days` / `trash-max-bytes` 清理）。
-3. 新增 `/__api__` 接口与 Web 页面：回收站列表/恢复/彻底删除、文件历史版本列表/回滚。
+3. 新增 `/.cld/api` 接口与 Web 页面：回收站列表/恢复/彻底删除、文件历史版本列表/回滚。
 4. 版本/回收站相关操作写入 `changes` 表（供 #6 变更日志使用）。

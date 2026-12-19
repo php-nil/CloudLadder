@@ -2,6 +2,8 @@
 
 > 命名注记（2026-12-19）：产品定名 **通云梯 / CloudLadder**，程序内部短名 **`cld`**；文中 ShareClient / share-server 对应现在的 cld（cld.exe）/ cld-server。
 >
+> URL 注记（2026-12-19）：本文记录的是 URL 统一（`docs/http-url-plan.md`）之前的实现与验证；文中 `__api__` / `__web__` / `__share__` / `__dufs__` / `__client__` / `__ext__` 与 `dufs_sid` 均为旧前缀/旧 Cookie 名，现行规则为 `/.cld/{web,api,share,ext,health}`、客户端本机 `/local/*`、Cookie `cld_sid`，以此为准。
+>
 > 范围：整个仓库（`server/`、`clients/`、`scripts/`、`docs/`、`dist/`）。
 > 结论分两类：**已实施**（本次直接修复）与**暂缓**（记录问题与理由，留到合适时机再做）。
 
@@ -28,7 +30,7 @@
 4. **Cargo.toml 元数据**：`server` 的 `repository` 指向上游 sigoden/dufs；三个 crate 均可被误发布。
    → 三个 crate 全部加 `publish = false`，server 的 repository 改为注释说明。
 5. **调试脚本硬编码个人路径**：`scripts/ui_*.mjs` 内嵌 `C:/Users/note3510/...` 的 Chrome 路径与绝对输出目录，且与正式脚本混在一起。
-   → 移入 `scripts/ui-tests/` 并附 README；Chrome 路径支持 `CHROME_BIN` 覆盖、服务端地址支持 `BASE_URL` 覆盖。
+   → 移入 `tests/ui/` 并附 README；Chrome 路径支持 `CHROME_BIN` 覆盖、服务端地址支持 `BASE_URL` 覆盖。
 6. **vendor 遗留**：`clients/windows-winfsp/vendor/rclone.zip`、`rclone_tmp/` 为 rclone 方案遗留（已不参与构建打包）。
    → 经确认后删除，vendor 仅保留官方 WinFsp MSI。
 
@@ -62,8 +64,8 @@
 4. **用户管理入口去重**：POST / PUT 按用户名 / PUT 按 id 三个入口统一 `UserBody` + `resolve_role` + `resolve_update_perms` + `apply_user_update`；删除 `PermsPayload` 与 `_unused*` 占位代码。
 5. **小接口清理**：`read_json_body`、`api_login`、`handle_web` 去掉未使用参数。
 6. **客户端清理**：移除未读字段 `FileHandle.core`、`DavEntry.href_path`；`config::data_dir()` 用 `OnceLock` 初始化，目录创建与旧数据迁移每进程只跑一次（不再随每条日志重复执行）。
-7. **UI 调试脚本去个人化**：`scripts/ui-tests/env.mjs` 统一解析仓库路径与浏览器（`CHROME_BIN` 优先，自动探测常见 Chrome/Edge，找不到时明确报错）；移除硬编码个人路径与 cwd 相对输出；上传测试文件自动生成。
-8. **文档/命名同步**：`clients/README.md` M1 状态、`README.md` vendor 描述与 `scripts/ui-tests/` 目录项、`docs/install-deploy.md` vendor 说明、`gateways/smb/README.md` 启动命令（`share-server`→`cld-server`）与网关 CLI 帮助文案。
+7. **UI 调试脚本去个人化**：`tests/ui/env.mjs` 统一解析仓库路径与浏览器（`CHROME_BIN` 优先，自动探测常见 Chrome/Edge，找不到时明确报错）；移除硬编码个人路径与 cwd 相对输出；上传测试文件自动生成。
+8. **文档/命名同步**：`clients/README.md` M1 状态、`README.md` vendor 描述与 `tests/ui/` 目录项、`docs/install-deploy.md` vendor 说明、`gateways/smb/README.md` 启动命令（`share-server`→`cld-server`）与网关 CLI 帮助文案。
 
 验证：`cargo check --all-targets` 零告警；`cargo test` 55/55 通过；debug 服务端冒烟（`/__web__` 资源、登录、建用户、按 id / 按用户名更新、缺用户名 400、改密重登）通过；`node --check` 全部 mjs 通过。
 

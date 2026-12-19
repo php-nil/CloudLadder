@@ -1,0 +1,192 @@
+{
+  "type": "page",
+  "id": "sharesPage",
+  "source": {
+    "method": "GET",
+    "url": "{{CLD_BASE}}/api/shares"
+  },
+  "props": {
+    "title": "共享链接",
+    "subtitle": "生成无需登录即可访问的只读 / 读写链接，可设置提取码、有效期与下载次数",
+    "maxWidth": 1200
+  },
+  "body": [
+    {
+      "type": "flex",
+      "props": { "align": "center", "gap": 8, "wrap": true },
+      "body": [
+        {
+          "type": "button",
+          "props": { "text": "新建共享", "color": "primary", "variant": "tonal", "size": "small", "prependIcon": "mdi-link-variant", "density": "compact" },
+          "action": {
+            "type": "dialog",
+            "props": { "title": "新建共享链接" },
+            "content": {
+              "body": [
+                {
+                  "type": "form",
+                  "props": {
+                    "initialValues": { "perm": "ro" },
+                    "api": { "method": "POST", "url": "{{CLD_BASE}}/api/shares" },
+                    "successMessage": "共享链接已创建",
+                    "onSuccess": [
+                      { "type": "invoke", "props": { "component": "sharesPage", "command": "reload" } },
+                      { "type": "close" }
+                    ]
+                  },
+                  "body": [
+                    {
+                      "type": "input-text",
+                      "props": {
+                        "name": "path",
+                        "label": "目标路径",
+                        "placeholder": "/docs/readme.txt 或 /shared",
+                        "required": true,
+                        "autofocus": true
+                      }
+                    },
+                    {
+                      "type": "select",
+                      "props": {
+                        "name": "perm",
+                        "label": "访问权限",
+                        "required": true,
+                        "items": [
+                          { "label": "只读（仅下载 / 浏览）", "value": "ro" },
+                          { "label": "读写（支持上传 / 删除，受目录权限限制）", "value": "rw" }
+                        ]
+                      }
+                    },
+                    {
+                      "type": "input-text",
+                      "props": { "name": "password", "label": "提取码（可选）", "type": "password", "revealable": true, "hint": "留空表示不需要提取码" }
+                    },
+                    {
+                      "type": "input-text",
+                      "props": { "name": "expires_in_days", "label": "有效天数（可选）", "placeholder": "例如 7；留空或 0 表示永久有效" }
+                    },
+                    {
+                      "type": "input-text",
+                      "props": { "name": "max_downloads", "label": "下载次数上限（可选）", "placeholder": "留空表示不限制" }
+                    }
+                  ]
+                }
+              ],
+              "footer": [
+                { "type": "button", "props": { "text": "取消", "variant": "outlined" }, "action": { "type": "close" } },
+                { "type": "button", "props": { "text": "创建", "color": "primary" }, "action": { "type": "submit" } }
+              ]
+            }
+          }
+        },
+        {
+          "type": "button",
+          "props": { "text": "刷新", "variant": "text", "size": "small", "prependIcon": "mdi-cached", "density": "compact" },
+          "onEvent": {
+            "click": {
+              "actions": [
+                { "type": "invoke", "props": { "component": "sharesPage", "command": "reload" } }
+              ]
+            }
+          }
+        },
+        {
+          "type": "text",
+          "props": { "text": "链接格式：{{CLD_BASE}}/share/<token>；只读链接直接打开即可浏览或下载。", "size": "small", "color": "medium-emphasis" }
+        }
+      ]
+    },
+    {
+      "type": "table",
+      "props": {
+        "items": "${items ?? []}",
+        "rowKey": "token",
+        "pagination": false,
+        "density": "compact",
+        "emptyText": "还没有创建共享链接",
+        "actionsLabel": "操作",
+        "columns": [
+          { "key": "path", "label": "目标路径" },
+          {
+            "key": "perm_text",
+            "label": "权限",
+            "width": 80,
+            "body": {
+              "type": "chip",
+              "props": { "text": "${record.perm_text}", "size": "small", "variant": "tonal", "color": "${record.perm === 'rw' ? 'warning' : 'info'}" }
+            }
+          },
+          {
+            "key": "status_text",
+            "label": "状态",
+            "width": 130,
+            "body": {
+              "type": "chip",
+              "props": { "text": "${record.status_text}", "size": "small", "variant": "tonal", "color": "${record.active ? 'success' : 'default'}" }
+            }
+          },
+          {
+            "key": "url",
+            "label": "链接",
+            "body": {
+              "type": "link",
+              "props": { "text": "${record.url}", "href": "${absUrl(record)}", "color": "primary", "truncate": true }
+            }
+          },
+          { "key": "expires_text", "label": "有效期", "width": 180 },
+          { "key": "downloads_text", "label": "下载次数", "width": 100 },
+          { "key": "created_text", "label": "创建时间", "width": 160 },
+          { "key": "created_by", "label": "创建者", "width": 110 }
+        ]
+      },
+      "content": {
+        "rowActions": [
+          {
+            "type": "button",
+            "props": { "text": "复制链接", "variant": "text", "size": "small", "density": "compact" },
+            "onEvent": {
+              "click": {
+                "actions": [
+                  { "type": "copy", "props": { "text": "${absUrl(record)}", "message": "链接已复制" } }
+                ]
+              }
+            }
+          },
+          {
+            "type": "button",
+            "props": { "text": "撤销", "variant": "text", "size": "small", "color": "error", "density": "compact" },
+            "visibleOn": "${record.active}",
+            "onEvent": {
+              "click": {
+                "actions": [
+                  {
+                    "type": "confirm",
+                    "props": {
+                      "title": "撤销共享链接",
+                      "content": "确定撤销该共享链接吗？撤销后旧链接立即失效。",
+                      "confirmText": "撤销",
+                      "cancelText": "取消",
+                      "color": "error"
+                    }
+                  },
+                  {
+                    "type": "request",
+                    "props": {
+                      "api": { "method": "DELETE", "url": "{{CLD_BASE}}/api/shares/${record.token}" },
+                      "messages": { "success": "已撤销", "error": "撤销失败" }
+                    }
+                  },
+                  { "type": "invoke", "props": { "component": "sharesPage", "command": "reload" } }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "text",
+      "props": { "text": "共 ${items ? items.length : 0} 条共享链接", "size": "small", "color": "medium-emphasis" }
+    }
+  ]
+}

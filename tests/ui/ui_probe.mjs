@@ -20,7 +20,7 @@ async function main() {
   const SETVAL = `(el, v) => { const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); }`;
   await ev(`(() => { const setv=${SETVAL}; const ins=[...document.querySelectorAll('input')]; setv(ins.find(i=>i.type==='text'),'admin'); setv(ins.find(i=>i.type==='password'),'admin123'); [...document.querySelectorAll('button')].find(b=>b.innerText.includes('登录')).click(); })()`);
   await sleep(2200);
-  await send('Page.navigate', { url: BASE + '/__web__/#/users' }); await sleep(1800);
+  await send('Page.navigate', { url: BASE + '/.cld/web/#/users' }); await sleep(1800);
   const dump = () => ev(`JSON.stringify([...document.querySelectorAll('.v-overlay--active')].map(o=>({cls:o.className.slice(0,80), txt:o.innerText.slice(0,80), inputs:[...o.querySelectorAll('input,textarea')].filter(i=>i.offsetParent!==null).map(i=>i.value)})))`);
   console.log('initial active:', await dump());
   // open create dialog

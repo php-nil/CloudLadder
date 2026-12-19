@@ -1,5 +1,5 @@
 # 客户端 WinFsp 挂载盘冒烟测试（在已挂载 S: 的 Windows 机器上运行）
-# 用法：pwsh -NoProfile -File scripts\smoke-client.ps1 -DriveLetter S
+# 用法：pwsh -NoProfile -File tests\smoke-client.ps1 -DriveLetter S
 param([string]$DriveLetter = 'S')
 
 $ErrorActionPreference = 'Continue'

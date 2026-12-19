@@ -64,6 +64,12 @@ impl Server {
         if crate::file_service::is_temp_file_name(base_name) {
             return;
         }
+        // 顶层保留名不参与列举（正常磁盘上不存在，防御：运行期被外部写入也不可见）。
+        if entry_path.parent() == Some(self.args.serve_path.as_path())
+            && crate::routes::is_hidden_root_entry(base_name)
+        {
+            return;
+        }
         if let Ok(Some(item)) = self.to_pathitem(entry_path, base_path).await {
             if is_hidden(&self.args.hidden, base_name, item.is_dir()) {
                 return;

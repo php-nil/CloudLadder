@@ -28,7 +28,7 @@
           "type": "form",
           "props": {
             "layout": "vertical",
-            "api": { "method": "POST", "url": "/__api__/login" },
+            "api": { "method": "POST", "url": "{{CLD_BASE}}/api/login" },
             "successMessage": false,
             "onSuccess": [ { "type": "custom", "props": { "name": "afterLogin" } } ]
           },

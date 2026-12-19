@@ -172,6 +172,13 @@ where
                 let entry_path = entry.path();
                 let base_name = get_file_name(entry_path);
                 let is_dir = entry.file_type().is_dir();
+                // 顶层保留名不参与根目录打包（正常磁盘上不存在，防御性过滤）。
+                if entry.depth() == 1 && crate::routes::is_hidden_root_entry(base_name) {
+                    if is_dir {
+                        it.skip_current_dir();
+                    }
+                    continue;
+                }
                 if entry.file_name().to_str().is_none() {
                     if is_dir {
                         it.skip_current_dir();

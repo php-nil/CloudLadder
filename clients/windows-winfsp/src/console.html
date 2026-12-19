@@ -156,7 +156,7 @@
   }
 
   function loadStatus() {
-    return fetch('/__client__/api/status', { cache: 'no-store' })
+    return fetch('/local/api/status', { cache: 'no-store' })
       .then(function (r) { return r.json(); })
       .then(function (s) {
         state.configured = !!s.configured;
@@ -204,7 +204,7 @@
     if (!password && !state.hasSaved) { showMsg('请填写密码', false); return; }
     $('btnSave').disabled = true;
     $('btnSave').textContent = '正在验证并保存…';
-    fetch('/__client__/api/config', {
+    fetch('/local/api/config', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ server: server, username: username, password: password, mount_enabled: !!drive, drive: drive })
@@ -239,8 +239,8 @@
     initDrives('X:');
     $('btnSave').addEventListener('click', save);
     $('btnRefresh').addEventListener('click', loadStatus);
-    $('btnRemount').addEventListener('click', function () { post('/__client__/api/remount'); });
-    $('btnUnmount').addEventListener('click', function () { post('/__client__/api/unmount'); });
+    $('btnRemount').addEventListener('click', function () { post('/local/api/remount'); });
+    $('btnUnmount').addEventListener('click', function () { post('/local/api/unmount'); });
     $('password').addEventListener('keydown', function (e) { if (e.key === 'Enter') save(); });
     $('openWeb').addEventListener('click', function (e) {
       if (!state.configured) { e.preventDefault(); showMsg('请先保存连接设置', false); }

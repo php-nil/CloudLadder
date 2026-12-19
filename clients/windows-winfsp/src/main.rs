@@ -107,7 +107,7 @@ fn main() {
         // 已有实例在运行：--setup / --open 时直接打开已运行实例的控制台页面
         if setup {
             let port = load_config().map(|c| c.port).unwrap_or(DEFAULT_PORT);
-            open_browser(&format!("http://127.0.0.1:{port}/__client__/"));
+            open_browser(&format!("http://127.0.0.1:{port}/local/"));
         }
         return;
     }
@@ -184,7 +184,7 @@ async fn async_main(setup: bool) {
     mount::spawn_manager(app.clone(), rx);
     tokio::spawn(proxy::serve(tokio_listener, app.clone()));
 
-    let console_url = format!("http://127.0.0.1:{actual_port}/__client__/");
+    let console_url = format!("http://127.0.0.1:{actual_port}/local/");
     log_line(format!("本地代理已监听 127.0.0.1:{actual_port}"));
     if (setup || first_run) && std::env::var_os("CLD_NO_BROWSER").is_none() {
         open_browser(&console_url);

@@ -1,6 +1,6 @@
 //! 共享文件系统路径解析与越界防护。
 //!
-//! WebDAV 入口与 `/__api__/files/*` JSON 文件接口共用同一套解析规则：
+//! WebDAV 入口与 `/.cld/api/files/*` JSON 文件接口共用同一套解析规则：
 //! 逐段按目录项真实名字匹配（Windows 下大小写不敏感回退）、拒绝 8.3 短名与
 //! NTFS 数据流等别名、以及未开启 `external_symlinks` 时拒绝指向共享根之外的符号链接。
 use crate::utils::{contains_ntfs_stream_syntax, is_valid_new_component, uses_windows_short_name};

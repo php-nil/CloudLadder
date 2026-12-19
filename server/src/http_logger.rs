@@ -38,7 +38,7 @@ impl HttpLogger {
             match element {
                 LogElement::Variable(name) => match name.as_str() {
                     "request" | "request_method" | "request_uri" => {
-                        let uri = req.uri().to_string();
+                        let uri = redact_uri(&req.uri().to_string());
                         let decoded_uri = decode_uri(&uri)
                             .map(|s| sanitize_log_value(&s))
                             .unwrap_or_else(|| uri.clone());
@@ -161,6 +161,31 @@ impl FromStr for HttpLogger {
     }
 }
 
+/// 对 query 中的敏感参数（分享提取码 `pwd`、分享/会话令牌 `token`）值脱敏。
+fn redact_uri(uri: &str) -> String {
+    let Some((path, query)) = uri.split_once('?') else {
+        return uri.to_string();
+    };
+    let mut out = String::with_capacity(uri.len());
+    out.push_str(path);
+    out.push('?');
+    let mut first = true;
+    for pair in query.split('&') {
+        if !first {
+            out.push('&');
+        }
+        first = false;
+        let (key, _) = pair.split_once('=').unwrap_or((pair, ""));
+        if key.eq_ignore_ascii_case("pwd") || key.eq_ignore_ascii_case("token") {
+            out.push_str(key);
+            out.push_str("=***");
+        } else {
+            out.push_str(pair);
+        }
+    }
+    out
+}
+
 fn sanitize_log_value(s: &str) -> String {
     s.chars()
         .flat_map(|c| match c {
@@ -170,4 +195,23 @@ fn sanitize_log_value(s: &str) -> String {
             c => vec![c],
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact_uri;
+
+    #[test]
+    fn redacts_sensitive_query_values() {
+        assert_eq!(redact_uri("/a/b"), "/a/b");
+        assert_eq!(
+            redact_uri("/.cld/share/tok?pwd=1234&x=1"),
+            "/.cld/share/tok?pwd=***&x=1"
+        );
+        assert_eq!(
+            redact_uri("/.cld/api/me?token=abc&PWD=zz"),
+            "/.cld/api/me?token=***&PWD=***"
+        );
+        assert_eq!(redact_uri("/x?pwd"), "/x?pwd=***");
+    }
 }

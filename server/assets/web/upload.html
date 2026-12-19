@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script>window.__CLD_BASE__ = "{{CLD_BASE}}"; window.__CLD_ROOT__ = "{{CLD_ROOT}}";</script>
+<title>大文件分块上传 · 通云梯</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; margin: 0; background: #f5f6f8; color: #222; }
+  .wrap { max-width: 1000px; margin: 28px auto; background: #fff; border-radius: 10px; padding: 24px; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
+  h1 { font-size: 18px; margin: 0 0 6px; }
+  h2 { font-size: 15px; margin: 22px 0 8px; }
+  .muted { color: #777; font-size: 13px; }
+  .bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 12px 0; }
+  input[type=text], select { padding: 7px 10px; border: 1px solid #ccc; border-radius: 6px; font-size: 14px; }
+  #target { min-width: 360px; }
+  button { padding: 7px 14px; border: 0; border-radius: 6px; background: #1565c0; color: #fff; font-size: 14px; cursor: pointer; }
+  button.ghost { background: #eef2f7; color: #1565c0; }
+  button.danger { background: #c62828; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; margin-top: 8px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #eee; }
+  th { color: #666; font-weight: 500; }
+  a { color: #1565c0; text-decoration: none; }
+  .progress { height: 8px; background: #e8edf3; border-radius: 4px; overflow: hidden; width: 180px; }
+  .progress > i { display: block; height: 100%; background: #1565c0; width: 0; transition: width .15s; }
+  .msg { margin-top: 10px; font-size: 13px; }
+  .msg.err { color: #c62828; }
+  .msg.ok { color: #2e7d32; }
+  .empty { color: #888; padding: 16px 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar" style="justify-content: space-between; margin-top:0">
+    <div>
+      <h1>大文件分块上传</h1>
+      <div class="muted">分片上传到服务端上传会话，断网 / 刷新后可按已上传分片继续；完成后一次性原子合并为文件（保留历史版本）。</div>
+    </div>
+    <div><a href="{{CLD_ROOT}}#/">← 返回文件列表</a></div>
+  </div>
+
+  <h2>新建上传</h2>
+  <div class="bar">
+    <input type="file" id="fileInput">
+    <select id="chunkSel">
+      <option value="1048576">分片 1 MB</option>
+      <option value="4194304" selected>分片 4 MB</option>
+      <option value="8388608">分片 8 MB</option>
+    </select>
+  </div>
+  <div class="bar">
+    <input type="text" id="target" placeholder="目标路径（含文件名），留空 = /原文件名">
+    <button id="startBtn">开始上传</button>
+    <button id="abortBtn" class="ghost" hidden>取消当前上传</button>
+  </div>
+  <div class="bar" id="curProgressBar" hidden>
+    <div class="progress"><i id="curProgress"></i></div>
+    <span id="curText" class="muted"></span>
+  </div>
+  <div id="msg" class="msg"></div>
+
+  <h2>未完成的上传会话（可续传）</h2>
+  <div id="sessions"></div>
+  <input type="file" id="resumeInput" hidden>
+</div>
+<script>
+(function () {
+  'use strict';
+  var fileInput = document.getElementById('fileInput');
+  var chunkSel = document.getElementById('chunkSel');
+  var targetInput = document.getElementById('target');
+  var startBtn = document.getElementById('startBtn');
+  var abortBtn = document.getElementById('abortBtn');
+  var msgEl = document.getElementById('msg');
+  var sessionsEl = document.getElementById('sessions');
+  var resumeInput = document.getElementById('resumeInput');
+  var progressBar = document.getElementById('curProgressBar');
+  var progressFill = document.getElementById('curProgress');
+  var curText = document.getElementById('curText');
+  var currentXhr = null;
+  var currentAbort = false;
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function fmtSize(n) {
+    n = Number(n || 0);
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
+    return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+  }
+  function setMsg(text, cls) {
+    msgEl.className = 'msg' + (cls ? ' ' + cls : '');
+    msgEl.textContent = text || '';
+  }
+  function api(url, opts) {
+    opts = opts || {};
+    opts.credentials = 'same-origin';
+    opts.headers = Object.assign({ 'Accept': 'application/json' }, opts.headers || {});
+    return fetch(url, opts).then(function (r) {
+      return r.text().then(function (t) {
+        var j = null;
+        try { j = t ? JSON.parse(t) : null; } catch (e) { j = null; }
+        if (!r.ok || !j || j.code !== 0) {
+          var err = new Error((j && j.msg) || ('请求失败 (HTTP ' + r.status + ')'));
+          err.status = r.status;
+          throw err;
+        }
+        return j.data;
+      });
+    });
+  }
+  function normPath(p) {
+    p = String(p || '').trim().replace(/\\/g, '/');
+    if (!p) return '';
+    if (p.charAt(0) !== '/') p = '/' + p;
+    p = p.replace(/\/+/g, '/');
+    if (p.length > 1 && p.charAt(p.length - 1) === '/') p = p.slice(0, -1);
+    return p;
+  }
+  function updateProgress(received, total, extra) {
+    progressBar.hidden = false;
+    var pct = total > 0 ? Math.min(100, Math.floor(received * 100 / total)) : 100;
+    progressFill.style.width = pct + '%';
+    curText.textContent = fmtSize(received) + ' / ' + fmtSize(total) + '（' + pct + '%）' + (extra || '');
+  }
+
+  function putChunk(sessionId, idx, blob) {
+    return new Promise(function (resolve, reject) {
+      var xhr = new XMLHttpRequest();
+      currentXhr = xhr;
+      xhr.open('PUT', '{{CLD_BASE}}/api/uploads/' + encodeURIComponent(sessionId) + '/chunks/' + idx);
+      xhr.withCredentials = true;
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.onload = function () {
+        var j = null;
+        try { j = JSON.parse(xhr.responseText); } catch (e) { j = null; }
+        if (xhr.status >= 200 && xhr.status < 300 && j && j.code === 0) resolve(j.data);
+        else reject(new Error((j && j.msg) || ('上传分片失败 (HTTP ' + xhr.status + ')')));
+      };
+      xhr.onerror = function () { reject(new Error('网络错误，分片上传失败')); };
+      xhr.onabort = function () { reject(new Error('已取消')); };
+      xhr.send(blob);
+    });
+  }
+
+  async function uploadChunks(session, file, uploadedSet, onDone) {
+    var cs = session.chunk_size;
+    var total = session.total_size;
+    var count = session.chunk_count;
+    var received = session.received_bytes || 0;
+    try {
+      for (var idx = 0; idx < count; idx++) {
+        if (currentAbort) throw new Error('已取消');
+        if (uploadedSet.has(idx)) continue;
+        var start = idx * cs;
+        var end = Math.min(start + cs, total);
+        var blob = file.slice(start, end);
+        updateProgress(received, total, ' · 正在上传分片 ' + (idx + 1) + '/' + count);
+        await putChunk(session.id, idx, blob);
+        received += (end - start);
+        uploadedSet.add(idx);
+        updateProgress(received, total, ' · 已上传分片 ' + (idx + 1) + '/' + count);
+      }
+      updateProgress(received, total, ' · 正在合并写入文件…');
+      await api('{{CLD_BASE}}/api/uploads/' + encodeURIComponent(session.id) + '/complete', { method: 'POST' });
+      setMsg('上传完成：' + session.path, 'ok');
+      onDone(true);
+    } catch (e) {
+      if (e.message === '已取消' && currentAbort) {
+        setMsg('已取消当前上传（会话保留，可稍后继续）');
+      } else {
+        setMsg('上传失败：' + e.message, 'err');
+      }
+      onDone(false);
+    } finally {
+      currentXhr = null;
+    }
+  }
+
+  function loadSessions() {
+    api('{{CLD_BASE}}/api/uploads').then(function (data) {
+      var items = (data && data.items) || [];
+      if (!items.length) {
+        sessionsEl.innerHTML = '<div class="empty">没有未完成的上传会话</div>';
+        return;
+      }
+      var html = '<table><thead><tr><th>目标路径</th><th>进度</th><th>分片</th><th>操作</th></tr></thead><tbody>';
+      items.forEach(function (s) {
+        var pct = s.total_size > 0 ? Math.floor(s.received_bytes * 100 / s.total_size) : 0;
+        html += '<tr>' +
+          '<td>' + esc(s.path) + '</td>' +
+          '<td>' + esc(fmtSize(s.received_bytes)) + ' / ' + esc(fmtSize(s.total_size)) + '（' + pct + '%）</td>' +
+          '<td>' + esc(s.uploaded_count) + ' / ' + esc(s.chunk_count) + '</td>' +
+          '<td><button class="ghost" data-resume="' + esc(s.id) + '">选择原文件续传</button> ' +
+          '<button class="danger" data-abort="' + esc(s.id) + '">取消</button></td>' +
+          '</tr>';
+      });
+      html += '</tbody></table>';
+      sessionsEl.innerHTML = html;
+      Array.prototype.forEach.call(sessionsEl.querySelectorAll('button[data-resume]'), function (btn) {
+        btn.addEventListener('click', function () {
+          var sid = btn.getAttribute('data-resume');
+          var s = items.filter(function (x) { return x.id === sid; })[0];
+          resumeInput.onchange = function () {
+            var f = resumeInput.files && resumeInput.files[0];
+            resumeInput.value = '';
+            if (!f) return;
+            if (f.size !== s.total_size) {
+              setMsg('选择的文件大小与原会话不一致（需要 ' + fmtSize(s.total_size) + '，当前 ' + fmtSize(f.size) + '）', 'err');
+              return;
+            }
+            beginUploadWithSession(s, f);
+          };
+          resumeInput.click();
+        });
+      });
+      Array.prototype.forEach.call(sessionsEl.querySelectorAll('button[data-abort]'), function (btn) {
+        btn.addEventListener('click', function () {
+          var sid = btn.getAttribute('data-abort');
+          if (!confirm('确定取消该上传会话？已上传的分片会被删除。')) return;
+          api('{{CLD_BASE}}/api/uploads/' + encodeURIComponent(sid), { method: 'DELETE' }).then(function () {
+            setMsg('上传会话已取消');
+            loadSessions();
+          }).catch(function (e) { setMsg('取消失败：' + e.message, 'err'); });
+        });
+      });
+    }).catch(function (e) {
+      if (e.status === 401) {
+        sessionsEl.innerHTML = '<div class="empty">未登录，请先 <a href="{{CLD_ROOT}}#/">返回首页登录</a></div>';
+      } else {
+        sessionsEl.innerHTML = '<div class="empty">加载上传会话失败：' + esc(e.message) + '</div>';
+      }
+    });
+  }
+
+  function beginUploadWithSession(s, file) {
+    currentAbort = false;
+    startBtn.disabled = true;
+    abortBtn.hidden = false;
+    var uploadedSet = new Set(s.uploaded || []);
+    updateProgress(s.received_bytes || 0, s.total_size, '');
+    uploadChunks(s, file, uploadedSet, function () {
+      startBtn.disabled = false;
+      abortBtn.hidden = true;
+      loadSessions();
+    });
+  }
+
+  startBtn.addEventListener('click', function () {
+    var f = fileInput.files && fileInput.files[0];
+    if (!f) { setMsg('请先选择文件', 'err'); return; }
+    var target = normPath(targetInput.value);
+    if (!target) target = '/' + f.name;
+    setMsg('正在创建上传会话…');
+    api('{{CLD_BASE}}/api/uploads', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: target, total_size: f.size, chunk_size: parseInt(chunkSel.value, 10) })
+    }).then(function (s) {
+      setMsg('上传会话已创建：' + s.chunk_count + ' 个分片');
+      beginUploadWithSession(s, f);
+    }).catch(function (e) {
+      setMsg('创建上传会话失败：' + e.message, 'err');
+    });
+  });
+
+  abortBtn.addEventListener('click', function () {
+    currentAbort = true;
+    if (currentXhr) currentXhr.abort();
+  });
+
+  // 登录检查（失败仅提示，列表区已有提示）
+  fetch('{{CLD_BASE}}/api/me', { credentials: 'same-origin' }).then(function (r) {
+    if (r.status === 401) {
+      sessionsEl.innerHTML = '<div class="empty">未登录，请先 <a href="{{CLD_ROOT}}#/">返回首页登录</a></div>';
+    } else {
+      loadSessions();
+    }
+  }).catch(function () { loadSessions(); });
+})();
+</script>
+</body>
+</html>

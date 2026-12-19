@@ -1,7 +1,7 @@
 {
   "type": "page",
   "id": "overviewPage",
-  "source": { "method": "GET", "url": "/__api__/admin/stats" },
+  "source": { "method": "GET", "url": "{{CLD_BASE}}/api/admin/stats" },
   "props": { "title": "概览", "subtitle": "服务运行状态与快捷入口", "maxWidth": 1200 },
   "body": [
     {

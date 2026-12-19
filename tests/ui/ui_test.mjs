@@ -117,7 +117,7 @@ async function main() {
 
   // 3. pages
   for (const [hash, name] of [['#/', '03-files'], ['#/users', '04-users'], ['#/logs', '05-logs'], ['#/overview', '06-overview']]) {
-    await goto(BASE + '/__web__/' + hash, 2000);
+    await goto(BASE + '/.cld/web/' + hash, 2000);
     console.log(`\n===== ${hash} url=`, await evaluate('location.href'));
     console.log((await evaluate('document.body.innerText')).slice(0, 700));
     await shot(name);
@@ -125,7 +125,7 @@ async function main() {
   }
 
   // 4. interactions on files page: open new-folder dialog, create folder, enter folder, back
-  await goto(BASE + '/__web__/#/', 2000);
+  await goto(BASE + '/.cld/web/#/', 2000);
   const clickBtn = async (text) => evaluate(`(() => { const b = [...document.querySelectorAll('button')].find(b => b.innerText.trim().includes(${JSON.stringify(text)})); if (!b) return 'missing:${text}'; b.click(); return 'clicked:${text}'; })()`);
   console.log('\nclick 新建文件夹:', await clickBtn('新建文件夹'));
   await sleep(800);

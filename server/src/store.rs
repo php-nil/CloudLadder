@@ -1,6 +1,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -53,14 +54,119 @@ pub struct AuthAccount {
     pub perms: Vec<PermInfo>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct VersionRow {
+    pub id: i64,
+    pub path: String,
+    pub version: i64,
+    pub blob_id: String,
+    pub size: i64,
+    pub mtime: i64,
+    pub sha256: String,
+    pub created_by: String,
+    pub created_at: i64,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RecycleRow {
+    pub id: String,
+    pub orig_path: String,
+    pub kind: String,
+    pub size: i64,
+    pub blob_id: String,
+    pub deleted_by: String,
+    pub deleted_at: i64,
+    pub expires_at: Option<i64>,
+    pub restored_at: Option<i64>,
+    pub meta: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ShareRow {
+    pub token: String,
+    pub path: String,
+    pub perm: String,
+    #[serde(skip_serializing)]
+    pub password_hash: Option<String>,
+    pub expires_at: Option<i64>,
+    pub max_downloads: Option<i64>,
+    pub downloads: i64,
+    pub created_by: String,
+    pub created_at: i64,
+    pub revoked_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UploadSessionRow {
+    pub id: String,
+    pub path: String,
+    pub username: String,
+    pub total_size: i64,
+    pub chunk_size: i64,
+    pub received_bytes: i64,
+    pub state: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub expires_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UploadChunkRow {
+    pub session_id: String,
+    pub idx: i64,
+    pub offset: i64,
+    pub size: i64,
+    pub sha256: String,
+    pub received_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct QuotaRow {
+    pub id: i64,
+    pub scope: String,
+    pub target: String,
+    pub limit_bytes: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DeviceRow {
+    pub id: String,
+    pub user_id: i64,
+    pub name: String,
+    pub created_at: i64,
+    pub last_seen_at: Option<i64>,
+    pub revoked_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionRow {
+    #[serde(skip_serializing)]
+    pub token: String,
+    pub created_at: i64,
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ChangeRow {
+    pub seq: i64,
+    pub ts: i64,
+    pub path: String,
+    pub kind: String,
+    pub username: String,
+    pub detail: String,
+}
+
 #[derive(Clone)]
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
 }
 
 /// 当前数据库结构版本（写入 `PRAGMA user_version`）。
-/// 1 = 基线（users/perms/sessions/logs/meta）；2 = M2 功能表（版本/回收站/共享/上传会话/配额/设备/变更日志）。
-pub const SCHEMA_VERSION: i64 = 2;
+/// 1 = 基线（users/perms/sessions/logs/meta）；2 = M2 功能表（版本/回收站/共享/上传会话/配额/设备/变更日志）；
+/// 3 = 文件归属索引 file_owners（配额用量统计与用户维度归属）。
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// M2 功能表。所有表在 v2 一次性建好，各功能按需接入；表结构稳定后再单独演进。
 const M2_SCHEMA: &str = r#"
@@ -164,8 +270,20 @@ CREATE TABLE IF NOT EXISTS changes (
 CREATE INDEX IF NOT EXISTS idx_changes_path ON changes(path, seq);
 "#;
 
+/// v3：文件归属与大小索引。配额按目录（前缀求和）与用户（按归属求和）计算都必须有它；
+/// 启动时由 FileService 扫描共享目录补齐存量文件（owner 为空串表示未知归属）。
+const M3_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS file_owners (
+    path TEXT PRIMARY KEY,
+    owner TEXT NOT NULL DEFAULT '',
+    size INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_file_owners_owner ON file_owners(owner);
+"#;
+
 /// 按 `PRAGMA user_version` 增量迁移到 `SCHEMA_VERSION`。
-/// 旧库（没有 user_version 或为 1）只补建 M2 表，不改动既有数据。
+/// 旧库（没有 user_version 或较早版本）只补建缺失的表，不改动既有数据。
 fn migrate(conn: &Connection) -> Result<()> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version > SCHEMA_VERSION {
@@ -173,9 +291,14 @@ fn migrate(conn: &Connection) -> Result<()> {
             "数据库结构版本 {version} 高于当前程序支持的版本 {SCHEMA_VERSION}，请升级 cld-server"
         );
     }
-    if version < 2 {
+    if version < SCHEMA_VERSION {
         let tx = conn.unchecked_transaction()?;
-        tx.execute_batch(M2_SCHEMA)?;
+        if version < 2 {
+            tx.execute_batch(M2_SCHEMA)?;
+        }
+        if version < 3 {
+            tx.execute_batch(M3_SCHEMA)?;
+        }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
     }
@@ -557,6 +680,768 @@ impl Store {
             .unwrap_or(0);
         (users, logs, recent)
     }
+
+    // ---------- versions ----------
+    pub fn insert_version(
+        &self,
+        path: &str,
+        blob_id: &str,
+        size: i64,
+        mtime: i64,
+        sha256: &str,
+        created_by: &str,
+        note: &str,
+    ) -> Result<VersionRow> {
+        let conn = self.lock();
+        let tx = conn.unchecked_transaction()?;
+        let version: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(version), 0) + 1 FROM versions WHERE path = ?1",
+            params![path],
+            |r| r.get(0),
+        )?;
+        let now = now_ts();
+        tx.execute(
+            "INSERT INTO versions(path, version, blob_id, size, mtime, sha256, created_by, created_at, note)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![path, version, blob_id, size, mtime, sha256, created_by, now, note],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(VersionRow {
+            id,
+            path: path.to_string(),
+            version,
+            blob_id: blob_id.to_string(),
+            size,
+            mtime,
+            sha256: sha256.to_string(),
+            created_by: created_by.to_string(),
+            created_at: now,
+            note: note.to_string(),
+        })
+    }
+
+    pub fn list_versions(&self, path: &str) -> Result<Vec<VersionRow>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, path, version, blob_id, size, mtime, COALESCE(sha256, ''), created_by, created_at, note
+             FROM versions WHERE path = ?1 ORDER BY version DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![path], map_version_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn get_version(&self, path: &str, version: i64) -> Result<Option<VersionRow>> {
+        let conn = self.lock();
+        let row = conn
+            .query_row(
+                "SELECT id, path, version, blob_id, size, mtime, COALESCE(sha256, ''), created_by, created_at, note
+                 FROM versions WHERE path = ?1 AND version = ?2",
+                params![path, version],
+                map_version_row,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn distinct_version_paths(&self) -> Result<Vec<String>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare("SELECT DISTINCT path FROM versions")?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// 按数量上限与过期时间裁剪某路径的版本，返回被删除的行（调用方负责删除对应 blob 文件）。
+    pub fn prune_versions(
+        &self,
+        path: &str,
+        max_keep: usize,
+        cutoff_ts: Option<i64>,
+    ) -> Result<Vec<VersionRow>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, path, version, blob_id, size, mtime, COALESCE(sha256, ''), created_by, created_at, note
+             FROM versions WHERE path = ?1 ORDER BY version DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![path], map_version_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(stmt);
+        let mut removed = Vec::new();
+        let mut kept = 0usize;
+        for row in rows {
+            let expired = cutoff_ts.map(|c| row.created_at < c).unwrap_or(false);
+            let over_limit = kept >= max_keep;
+            if expired || over_limit {
+                removed.push(row);
+            } else {
+                kept += 1;
+            }
+        }
+        for r in &removed {
+            conn.execute("DELETE FROM versions WHERE id = ?1", params![r.id])?;
+        }
+        Ok(removed)
+    }
+
+    /// 文件改名后把版本记录迁移到新路径（版本号整体偏移，保持递增且不冲突）。
+    pub fn relabel_versions(&self, from: &str, to: &str) -> Result<usize> {
+        let conn = self.lock();
+        let tx = conn.unchecked_transaction()?;
+        let offset: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM versions WHERE path = ?1",
+            params![to],
+            |r| r.get(0),
+        )?;
+        let n = tx.execute(
+            "UPDATE versions SET path = ?1, version = version + ?2 WHERE path = ?3",
+            params![to, offset, from],
+        )?;
+        tx.commit()?;
+        Ok(n)
+    }
+
+    // ---------- recycle ----------
+    pub fn insert_recycle(
+        &self,
+        id: &str,
+        orig_path: &str,
+        kind: &str,
+        size: i64,
+        blob_id: &str,
+        deleted_by: &str,
+        deleted_at: i64,
+        expires_at: Option<i64>,
+        meta: &str,
+    ) -> Result<()> {
+        self.lock().execute(
+            "INSERT INTO recycle(id, orig_path, kind, size, blob_id, deleted_by, deleted_at, expires_at, restored_at, meta)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9)",
+            params![id, orig_path, kind, size, blob_id, deleted_by, deleted_at, expires_at, meta],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_recycle(&self, id: &str) -> Result<Option<RecycleRow>> {
+        let conn = self.lock();
+        let row = conn
+            .query_row(
+                "SELECT id, orig_path, kind, size, blob_id, deleted_by, deleted_at, expires_at, restored_at, meta
+                 FROM recycle WHERE id = ?1",
+                params![id],
+                map_recycle_row,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn list_recycle(&self) -> Result<Vec<RecycleRow>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, orig_path, kind, size, blob_id, deleted_by, deleted_at, expires_at, restored_at, meta
+             FROM recycle ORDER BY deleted_at DESC, rowid DESC",
+        )?;
+        let rows = stmt
+            .query_map([], map_recycle_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn delete_recycle_row(&self, id: &str) -> Result<bool> {
+        let n = self
+            .lock()
+            .execute("DELETE FROM recycle WHERE id = ?1", params![id])?;
+        Ok(n > 0)
+    }
+
+    // ---------- shares ----------
+    pub fn create_share(
+        &self,
+        token: &str,
+        path: &str,
+        perm: &str,
+        password_hash: Option<&str>,
+        expires_at: Option<i64>,
+        max_downloads: Option<i64>,
+        created_by: &str,
+    ) -> Result<ShareRow> {
+        let now = now_ts();
+        self.lock().execute(
+            "INSERT INTO shares(token, path, perm, password_hash, expires_at, max_downloads, downloads, created_by, created_at, revoked_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, NULL)",
+            params![token, path, perm, password_hash, expires_at, max_downloads, created_by, now],
+        )?;
+        Ok(ShareRow {
+            token: token.to_string(),
+            path: path.to_string(),
+            perm: perm.to_string(),
+            password_hash: password_hash.map(|s| s.to_string()),
+            expires_at,
+            max_downloads,
+            downloads: 0,
+            created_by: created_by.to_string(),
+            created_at: now,
+            revoked_at: None,
+        })
+    }
+
+    pub fn get_share(&self, token: &str) -> Result<Option<ShareRow>> {
+        let conn = self.lock();
+        let row = conn
+            .query_row(
+                "SELECT token, path, perm, password_hash, expires_at, max_downloads, downloads, created_by, created_at, revoked_at
+                 FROM shares WHERE token = ?1",
+                params![token],
+                map_share_row,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn list_shares(&self, created_by: Option<&str>) -> Result<Vec<ShareRow>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT token, path, perm, password_hash, expires_at, max_downloads, downloads, created_by, created_at, revoked_at
+             FROM shares WHERE (?1 = '' OR created_by = ?1) ORDER BY created_at DESC, token",
+        )?;
+        let rows = stmt
+            .query_map(params![created_by.unwrap_or("")], map_share_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn revoke_share(&self, token: &str) -> Result<bool> {
+        let n = self.lock().execute(
+            "UPDATE shares SET revoked_at = ?1 WHERE token = ?2 AND revoked_at IS NULL",
+            params![now_ts(), token],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// 尝试消耗一次下载次数：仅在未撤销、未过期、未超过 max_downloads 时成功。
+    pub fn consume_share_download(&self, token: &str) -> Result<bool> {
+        let now = now_ts();
+        let n = self.lock().execute(
+            "UPDATE shares SET downloads = downloads + 1
+             WHERE token = ?1 AND revoked_at IS NULL
+               AND (expires_at IS NULL OR expires_at > ?2)
+               AND (max_downloads IS NULL OR downloads < max_downloads)",
+            params![token, now],
+        )?;
+        Ok(n > 0)
+    }
+
+    // ---------- upload sessions ----------
+    pub fn create_upload_session(
+        &self,
+        id: &str,
+        path: &str,
+        username: &str,
+        total_size: i64,
+        chunk_size: i64,
+        expires_at: Option<i64>,
+    ) -> Result<UploadSessionRow> {
+        let now = now_ts();
+        self.lock().execute(
+            "INSERT INTO upload_sessions(id, path, username, total_size, chunk_size, received_bytes, state, created_at, updated_at, expires_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, 0, 'open', ?6, ?6, ?7)",
+            params![id, path, username, total_size, chunk_size, now, expires_at],
+        )?;
+        Ok(UploadSessionRow {
+            id: id.to_string(),
+            path: path.to_string(),
+            username: username.to_string(),
+            total_size,
+            chunk_size,
+            received_bytes: 0,
+            state: "open".to_string(),
+            created_at: now,
+            updated_at: now,
+            expires_at,
+        })
+    }
+
+    pub fn get_upload_session(&self, id: &str) -> Result<Option<UploadSessionRow>> {
+        let conn = self.lock();
+        let row = conn
+            .query_row(
+                "SELECT id, path, username, total_size, chunk_size, received_bytes, state, created_at, updated_at, expires_at
+                 FROM upload_sessions WHERE id = ?1",
+                params![id],
+                map_upload_session_row,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn list_upload_sessions(&self, username: &str, state: &str) -> Result<Vec<UploadSessionRow>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, path, username, total_size, chunk_size, received_bytes, state, created_at, updated_at, expires_at
+             FROM upload_sessions WHERE username = ?1 AND (?2 = '' OR state = ?2)
+             ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![username, state], map_upload_session_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_expired_upload_sessions(&self, now: i64) -> Result<Vec<UploadSessionRow>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, path, username, total_size, chunk_size, received_bytes, state, created_at, updated_at, expires_at
+             FROM upload_sessions WHERE state = 'open' AND expires_at IS NOT NULL AND expires_at < ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![now], map_upload_session_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn upsert_upload_chunk(
+        &self,
+        session_id: &str,
+        idx: i64,
+        offset: i64,
+        size: i64,
+        sha256: &str,
+    ) -> Result<i64> {
+        let conn = self.lock();
+        let tx = conn.unchecked_transaction()?;
+        let now = now_ts();
+        tx.execute(
+            "INSERT INTO upload_chunks(session_id, idx, offset, size, sha256, received_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(session_id, idx) DO UPDATE SET
+                offset = excluded.offset, size = excluded.size,
+                sha256 = excluded.sha256, received_at = excluded.received_at",
+            params![session_id, idx, offset, size, sha256, now],
+        )?;
+        let received: i64 = tx.query_row(
+            "SELECT COALESCE(SUM(size), 0) FROM upload_chunks WHERE session_id = ?1",
+            params![session_id],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "UPDATE upload_sessions SET received_bytes = ?1, updated_at = ?2 WHERE id = ?3",
+            params![received, now, session_id],
+        )?;
+        tx.commit()?;
+        Ok(received)
+    }
+
+    pub fn list_upload_chunks(&self, session_id: &str) -> Result<Vec<UploadChunkRow>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT session_id, idx, offset, size, COALESCE(sha256, ''), received_at
+             FROM upload_chunks WHERE session_id = ?1 ORDER BY idx",
+        )?;
+        let rows = stmt
+            .query_map(params![session_id], |r| {
+                Ok(UploadChunkRow {
+                    session_id: r.get(0)?,
+                    idx: r.get(1)?,
+                    offset: r.get(2)?,
+                    size: r.get(3)?,
+                    sha256: r.get(4)?,
+                    received_at: r.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn set_upload_state(&self, id: &str, state: &str) -> Result<()> {
+        self.lock().execute(
+            "UPDATE upload_sessions SET state = ?1, updated_at = ?2 WHERE id = ?3",
+            params![state, now_ts(), id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_upload_session(&self, id: &str) -> Result<bool> {
+        let n = self
+            .lock()
+            .execute("DELETE FROM upload_sessions WHERE id = ?1", params![id])?;
+        Ok(n > 0)
+    }
+
+    // ---------- quotas ----------
+    pub fn list_quotas(&self) -> Result<Vec<QuotaRow>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, scope, target, limit_bytes, updated_at FROM quotas ORDER BY scope, target",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(QuotaRow {
+                    id: r.get(0)?,
+                    scope: r.get(1)?,
+                    target: r.get(2)?,
+                    limit_bytes: r.get(3)?,
+                    updated_at: r.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn upsert_quota(&self, scope: &str, target: &str, limit_bytes: i64) -> Result<QuotaRow> {
+        let conn = self.lock();
+        let now = now_ts();
+        conn.execute(
+            "INSERT INTO quotas(scope, target, limit_bytes, updated_at) VALUES(?1, ?2, ?3, ?4)
+             ON CONFLICT(scope, target) DO UPDATE SET limit_bytes = excluded.limit_bytes, updated_at = excluded.updated_at",
+            params![scope, target, limit_bytes, now],
+        )?;
+        let row = conn.query_row(
+            "SELECT id, scope, target, limit_bytes, updated_at FROM quotas WHERE scope = ?1 AND target = ?2",
+            params![scope, target],
+            |r| {
+                Ok(QuotaRow {
+                    id: r.get(0)?,
+                    scope: r.get(1)?,
+                    target: r.get(2)?,
+                    limit_bytes: r.get(3)?,
+                    updated_at: r.get(4)?,
+                })
+            },
+        )?;
+        Ok(row)
+    }
+
+    pub fn delete_quota(&self, id: i64) -> Result<bool> {
+        let n = self.lock().execute("DELETE FROM quotas WHERE id = ?1", params![id])?;
+        Ok(n > 0)
+    }
+
+    // ---------- file owners / usage ----------
+    pub fn set_file_owner(&self, path: &str, owner: &str, size: i64) -> Result<()> {
+        self.lock().execute(
+            "INSERT INTO file_owners(path, owner, size, updated_at) VALUES(?1, ?2, ?3, ?4)
+             ON CONFLICT(path) DO UPDATE SET owner = excluded.owner, size = excluded.size, updated_at = excluded.updated_at",
+            params![path, owner, size, now_ts()],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_file_owner(&self, path: &str) -> Result<Option<(String, i64)>> {
+        let conn = self.lock();
+        let row = conn
+            .query_row(
+                "SELECT owner, size FROM file_owners WHERE path = ?1",
+                params![path],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn list_file_owner_paths(&self) -> Result<Vec<String>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare("SELECT path FROM file_owners")?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// 删除单个文件（`is_dir=false`）或整个目录前缀（`is_dir=true`）的归属记录。
+    pub fn remove_file_owner(&self, path: &str, is_dir: bool) -> Result<()> {
+        let conn = self.lock();
+        if is_dir && path != "/" {
+            conn.execute(
+                "DELETE FROM file_owners WHERE path = ?1 OR substr(path, 1, length(?1) + 1) = ?1 || '/'",
+                params![path],
+            )?;
+        } else if path == "/" {
+            conn.execute("DELETE FROM file_owners", [])?;
+        } else {
+            conn.execute("DELETE FROM file_owners WHERE path = ?1", params![path])?;
+        }
+        Ok(())
+    }
+
+    pub fn remove_file_owner_exact(&self, path: &str) -> Result<()> {
+        self.lock()
+            .execute("DELETE FROM file_owners WHERE path = ?1", params![path])?;
+        Ok(())
+    }
+
+    /// 移动/改名后同步归属记录；目标位置已有记录时先清除。
+    pub fn rename_file_owner(&self, from: &str, to: &str, is_dir: bool) -> Result<()> {
+        let conn = self.lock();
+        if is_dir && to != "/" {
+            conn.execute(
+                "DELETE FROM file_owners WHERE path = ?1 OR substr(path, 1, length(?1) + 1) = ?1 || '/'",
+                params![to],
+            )?;
+        } else if to == "/" {
+            conn.execute("DELETE FROM file_owners", [])?;
+        } else {
+            conn.execute("DELETE FROM file_owners WHERE path = ?1", params![to])?;
+        }
+        if is_dir && from != "/" {
+            conn.execute(
+                "UPDATE file_owners SET path = ?1 || substr(path, length(?2) + 1)
+                 WHERE path = ?2 OR substr(path, 1, length(?2) + 1) = ?2 || '/'",
+                params![to, from],
+            )?;
+        } else {
+            conn.execute(
+                "UPDATE file_owners SET path = ?1 WHERE path = ?2",
+                params![to, from],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn file_owner_usage(&self, owner: &str) -> Result<i64> {
+        let total: i64 = self.lock().query_row(
+            "SELECT COALESCE(SUM(size), 0) FROM file_owners WHERE owner = ?1",
+            params![owner],
+            |r| r.get(0),
+        )?;
+        Ok(total)
+    }
+
+    /// 目录（前缀）下已跟踪文件的总大小；`/` 表示整个共享根。
+    pub fn file_usage_under(&self, dir: &str) -> Result<i64> {
+        let conn = self.lock();
+        let total: i64 = if dir == "/" || dir.is_empty() {
+            conn.query_row("SELECT COALESCE(SUM(size), 0) FROM file_owners", [], |r| r.get(0))?
+        } else {
+            conn.query_row(
+                "SELECT COALESCE(SUM(size), 0) FROM file_owners WHERE path = ?1 OR substr(path, 1, length(?1) + 1) = ?1 || '/'",
+                params![dir],
+                |r| r.get(0),
+            )?
+        };
+        Ok(total)
+    }
+
+    pub fn total_tracked_usage(&self) -> Result<i64> {
+        self.file_usage_under("/")
+    }
+
+    // ---------- devices ----------
+    pub fn create_device(&self, user_id: i64, name: &str) -> Result<(DeviceRow, String)> {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let token = format!(
+            "cld_{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
+        let token_hash = hash_device_token(&token);
+        let now = now_ts();
+        self.lock().execute(
+            "INSERT INTO devices(id, user_id, name, token_hash, created_at, last_seen_at, revoked_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, NULL, NULL)",
+            params![id, user_id, name, token_hash, now],
+        )?;
+        Ok((
+            DeviceRow {
+                id,
+                user_id,
+                name: name.to_string(),
+                created_at: now,
+                last_seen_at: None,
+                revoked_at: None,
+            },
+            token,
+        ))
+    }
+
+    pub fn list_devices(&self, user_id: i64) -> Result<Vec<DeviceRow>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, user_id, name, created_at, last_seen_at, revoked_at
+             FROM devices WHERE user_id = ?1 ORDER BY created_at DESC, id",
+        )?;
+        let rows = stmt
+            .query_map(params![user_id], |r| {
+                Ok(DeviceRow {
+                    id: r.get(0)?,
+                    user_id: r.get(1)?,
+                    name: r.get(2)?,
+                    created_at: r.get(3)?,
+                    last_seen_at: r.get(4)?,
+                    revoked_at: r.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn revoke_device(&self, user_id: Option<i64>, id: &str) -> Result<bool> {
+        let n = self.lock().execute(
+            "UPDATE devices SET revoked_at = ?1
+             WHERE id = ?2 AND revoked_at IS NULL AND (?3 IS NULL OR user_id = ?3)",
+            params![now_ts(), id, user_id],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// 用设备令牌解析用户（`username` 为 `Some` 时要求令牌归属该用户，用于 Basic 密码位）。
+    pub fn device_user_by_token(&self, token: &str, username: Option<&str>) -> Option<SessionUser> {
+        let hash = hash_device_token(token);
+        let conn = self.lock();
+        let row: Option<(i64, String, i64, String)> = conn
+            .query_row(
+                "SELECT u.id, u.username, u.is_admin, d.id FROM devices d JOIN users u ON u.id = d.user_id
+                 WHERE d.token_hash = ?1 AND d.revoked_at IS NULL AND (?2 IS NULL OR u.username = ?2)
+                 LIMIT 1",
+                params![hash, username],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        drop(conn);
+        let (id, uname, is_admin, device_id) = row?;
+        let _ = self.lock().execute(
+            "UPDATE devices SET last_seen_at = ?1 WHERE id = ?2",
+            params![now_ts(), device_id],
+        );
+        Some(SessionUser { id, username: uname, is_admin: is_admin != 0 })
+    }
+
+    // ---------- sessions (list/revoke) ----------
+    pub fn list_sessions(&self, user_id: i64) -> Result<Vec<SessionRow>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT token, created_at, expires_at FROM sessions WHERE user_id = ?1 AND expires_at > ?2 ORDER BY created_at DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![user_id, now_ts()], |r| {
+                Ok(SessionRow { token: r.get(0)?, created_at: r.get(1)?, expires_at: r.get(2)? })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// 注销该用户除 `keep_token` 之外的全部网页会话（`None` 表示全部注销）。
+    pub fn delete_other_sessions(&self, user_id: i64, keep_token: Option<&str>) -> Result<usize> {
+        let conn = self.lock();
+        let n = match keep_token {
+            Some(tok) => conn.execute(
+                "DELETE FROM sessions WHERE user_id = ?1 AND token <> ?2",
+                params![user_id, tok],
+            )?,
+            None => conn.execute("DELETE FROM sessions WHERE user_id = ?1", params![user_id])?,
+        };
+        Ok(n)
+    }
+
+    pub fn delete_expired_sessions(&self) -> Result<usize> {
+        let n = self
+            .lock()
+            .execute("DELETE FROM sessions WHERE expires_at <= ?1", params![now_ts()])?;
+        Ok(n)
+    }
+
+    // ---------- changes ----------
+    pub fn add_change(&self, path: &str, kind: &str, username: &str, detail: &str) {
+        let _ = self.lock().execute(
+            "INSERT INTO changes(ts, path, kind, username, detail) VALUES(?1, ?2, ?3, ?4, ?5)",
+            params![now_ts(), path, kind, username, detail],
+        );
+    }
+
+    pub fn list_changes(&self, since: i64, limit: i64) -> Result<Vec<ChangeRow>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT seq, ts, path, kind, username, detail FROM changes WHERE seq > ?1 ORDER BY seq ASC LIMIT ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![since, limit], |r| {
+                Ok(ChangeRow {
+                    seq: r.get(0)?,
+                    ts: r.get(1)?,
+                    path: r.get(2)?,
+                    kind: r.get(3)?,
+                    username: r.get(4)?,
+                    detail: r.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn latest_change_seq(&self) -> i64 {
+        self.lock()
+            .query_row("SELECT COALESCE(MAX(seq), 0) FROM changes", [], |r| r.get(0))
+            .unwrap_or(0)
+    }
+}
+
+pub fn hash_device_token(token: &str) -> String {
+    hex::encode(Sha256::digest(token.as_bytes()))
+}
+
+fn map_version_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<VersionRow> {
+    Ok(VersionRow {
+        id: r.get(0)?,
+        path: r.get(1)?,
+        version: r.get(2)?,
+        blob_id: r.get(3)?,
+        size: r.get(4)?,
+        mtime: r.get(5)?,
+        sha256: r.get(6)?,
+        created_by: r.get(7)?,
+        created_at: r.get(8)?,
+        note: r.get(9)?,
+    })
+}
+
+fn map_recycle_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RecycleRow> {
+    Ok(RecycleRow {
+        id: r.get(0)?,
+        orig_path: r.get(1)?,
+        kind: r.get(2)?,
+        size: r.get(3)?,
+        blob_id: r.get(4)?,
+        deleted_by: r.get(5)?,
+        deleted_at: r.get(6)?,
+        expires_at: r.get(7)?,
+        restored_at: r.get(8)?,
+        meta: r.get(9)?,
+    })
+}
+
+fn map_share_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ShareRow> {
+    Ok(ShareRow {
+        token: r.get(0)?,
+        path: r.get(1)?,
+        perm: r.get(2)?,
+        password_hash: r.get(3)?,
+        expires_at: r.get(4)?,
+        max_downloads: r.get(5)?,
+        downloads: r.get(6)?,
+        created_by: r.get(7)?,
+        created_at: r.get(8)?,
+        revoked_at: r.get(9)?,
+    })
+}
+
+fn map_upload_session_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UploadSessionRow> {
+    Ok(UploadSessionRow {
+        id: r.get(0)?,
+        path: r.get(1)?,
+        username: r.get(2)?,
+        total_size: r.get(3)?,
+        chunk_size: r.get(4)?,
+        received_bytes: r.get(5)?,
+        state: r.get(6)?,
+        created_at: r.get(7)?,
+        updated_at: r.get(8)?,
+        expires_at: r.get(9)?,
+    })
 }
 
 pub fn normalize_perm_path(path: &str) -> Result<String> {
@@ -680,6 +1565,7 @@ mod tests {
             "quotas",
             "devices",
             "changes",
+            "file_owners",
         ] {
             assert!(store.has_table(table), "missing table {table}");
         }
@@ -711,15 +1597,16 @@ mod tests {
             .unwrap();
         }
         let store = Store::open(&db).unwrap();
-        assert_eq!(store.schema_version(), 2);
+        assert_eq!(store.schema_version(), SCHEMA_VERSION);
         let user = store.get_user("legacy").expect("existing user must survive migration");
         assert!(user.is_admin);
         assert!(store.has_table("versions"));
         assert!(store.has_table("recycle"));
+        assert!(store.has_table("file_owners"));
         drop(store);
         // 再次打开幂等，不重复建表报错、不丢数据。
         let store = Store::open(&db).unwrap();
-        assert_eq!(store.schema_version(), 2);
+        assert_eq!(store.schema_version(), SCHEMA_VERSION);
         assert!(store.get_user("legacy").is_some());
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);

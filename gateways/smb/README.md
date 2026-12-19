@@ -15,7 +15,7 @@
 # 0) 首次准备（在 gateways/smb 下）
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
-# 可选：scripts/h2_check.py 需要
+# 可选：tests/h2_check.py 需要
 .venv\Scripts\python.exe -m pip install h2
 
 # 1) 启动测试用 cld-server（另一个终端，在仓库根目录）
@@ -87,10 +87,10 @@ curl -u admin:admin123 http://127.0.0.1:5011/demo.txt
 | `mkdir_rmdir` | 建目录、删除非空目录被拒、清空后删除 | （无） |
 | `ads_denied` | 打开 `file.txt:Zone.Identifier` 被拒 | G-ADS |
 
-## HTTP/2 冒烟（验证服务端修复，脚本在 scripts/h2_check.py）
+## HTTP/2 冒烟（验证服务端修复，脚本在 tests/h2_check.py）
 
 ```powershell
-gateways\smb\.venv\Scripts\python.exe scripts\h2_check.py http://127.0.0.1:5011 admin admin123
+gateways\smb\.venv\Scripts\python.exe tests\h2_check.py http://127.0.0.1:5011 admin admin123
 # 预期：HTTP/2 status=207 bytes=... connection_headers=[] / H2 CHECK PASS
 ```
 

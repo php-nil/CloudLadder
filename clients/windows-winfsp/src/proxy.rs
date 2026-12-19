@@ -1,4 +1,4 @@
-//! 本地 HTTP 服务：/__client__ 控制台 + 其余请求反向代理到服务端（自动注入 Basic 认证，浏览器免登录）。
+//! 本地 HTTP 服务：`/local` 控制台 + 其余请求反向代理到服务端（自动注入 Basic 认证，浏览器免登录）。
 
 use crate::config::{normalize_server, save_config, winfsp_installed, Config};
 use crate::mount::MountCmd;
@@ -52,32 +52,39 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Response<ResBody> {
     let path = req.uri().path().to_string();
     let method = req.method().clone();
 
-    if path == "/__client__" || path == "/__client__/" {
+    if path == "/local" || path == "/local/" {
         return html_response(CONSOLE_HTML);
     }
-    if path == "/__client__/favicon.ico" {
+    if path == "/local/favicon.ico" {
         return Response::builder()
             .status(StatusCode::NO_CONTENT)
             .body(empty_body())
             .unwrap();
     }
-    if path.starts_with("/__client__/api/") {
+    if path.starts_with("/local/api/") {
         return match (method, path.as_str()) {
-            (Method::GET, "/__client__/api/status") => status_json(&app),
-            (Method::POST, "/__client__/api/config") => handle_config(req, &app).await,
-            (Method::POST, "/__client__/api/remount") => {
+            (Method::GET, "/local/api/status") => status_json(&app),
+            (Method::POST, "/local/api/config") => handle_config(req, &app).await,
+            (Method::POST, "/local/api/remount") => {
                 let _ = app.mount_tx.send(MountCmd::Remount);
                 json_resp(StatusCode::OK, &json!({"ok": true, "msg": "已触发重新挂载"}))
             }
-            (Method::POST, "/__client__/api/unmount") => {
+            (Method::POST, "/local/api/unmount") => {
                 let _ = app.mount_tx.send(MountCmd::Unmount);
                 json_resp(StatusCode::OK, &json!({"ok": true, "msg": "已卸载盘符"}))
             }
             _ => json_resp(StatusCode::NOT_FOUND, &json!({"ok": false, "msg": "接口不存在"})),
         };
     }
-    if path.starts_with("/__client__") {
+    if path == "/local" || path.starts_with("/local/") {
         return json_resp(StatusCode::NOT_FOUND, &json!({"ok": false, "msg": "资源不存在"}));
+    }
+    // 旧控制台前缀已迁移到 /local/，保留路径直接 404（不再落入上游或重定向）
+    if path == "/__client__" || path.starts_with("/__client__/") {
+        return json_resp(
+            StatusCode::NOT_FOUND,
+            &json!({"ok": false, "msg": "资源不存在（控制台已迁移到 /local/）"}),
+        );
     }
 
     proxy(req, &app).await
@@ -187,7 +194,7 @@ async fn handle_config(req: Request<Incoming>, app: &Arc<App>) -> Response<ResBo
     }
 
     // 通过服务端登录接口校验账号密码
-    let login_url = format!("{server}/__api__/login");
+    let login_url = format!("{server}/.cld/api/login");
     match app
         .http
         .post(&login_url)
@@ -357,7 +364,7 @@ fn html_response(html: &'static str) -> Response<ResBody> {
 fn redirect_setup(_port: u16) -> Response<ResBody> {
     Response::builder()
         .status(StatusCode::FOUND)
-        .header("location", "/__client__/")
+        .header("location", "/local/")
         .header("cache-control", "no-store")
         .body(empty_body())
         .unwrap()
@@ -370,7 +377,7 @@ fn html_message(status: StatusCode, title: &str, detail: &str) -> Response<ResBo
             .replace('>', "&gt;")
     };
     let html = format!(
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>{t}</title><style>body{{font-family:system-ui,'Microsoft YaHei',sans-serif;background:#f2f4f7;margin:0;padding:48px 16px}}.box{{max-width:560px;margin:0 auto;background:#fff;border-radius:14px;padding:24px;box-shadow:0 1px 3px rgba(16,24,40,.1)}}h1{{font-size:18px;margin:0 0 10px}}p{{font-size:14px;color:#4b5563;line-height:1.7;word-break:break-all}}a{{color:#1565c0;font-size:14px}}</style></head><body><div class=\"box\"><h1>{t}</h1><p>{d}</p><p><a href=\"/__client__/\">打开本地控制台检查设置</a> &nbsp;|&nbsp; <a href=\"/\">重试</a></p></div></body></html>",
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>{t}</title><style>body{{font-family:system-ui,'Microsoft YaHei',sans-serif;background:#f2f4f7;margin:0;padding:48px 16px}}.box{{max-width:560px;margin:0 auto;background:#fff;border-radius:14px;padding:24px;box-shadow:0 1px 3px rgba(16,24,40,.1)}}h1{{font-size:18px;margin:0 0 10px}}p{{font-size:14px;color:#4b5563;line-height:1.7;word-break:break-all}}a{{color:#1565c0;font-size:14px}}</style></head><body><div class=\"box\"><h1>{t}</h1><p>{d}</p><p><a href=\"/local/\">打开本地控制台检查设置</a> &nbsp;|&nbsp; <a href=\"/\">重试</a></p></div></body></html>",
         t = esc(title),
         d = esc(detail)
     );

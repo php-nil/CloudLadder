@@ -1,0 +1,62 @@
+{
+  "type": "page",
+  "id": "changesPage",
+  "source": {
+    "method": "GET",
+    "url": "{{CLD_BASE}}/api/changes?cursor=0&limit=200"
+  },
+  "props": {
+    "title": "变更日志",
+    "subtitle": "文件写入 / 删除 / 移动 / 建目录 / 版本恢复 / 共享等变更的游标记录",
+    "maxWidth": 1200
+  },
+  "body": [
+    {
+      "type": "flex",
+      "props": { "align": "center", "gap": 8, "wrap": true },
+      "body": [
+        {
+          "type": "button",
+          "props": { "text": "刷新", "variant": "text", "size": "small", "prependIcon": "mdi-cached", "density": "compact" },
+          "onEvent": {
+            "click": {
+              "actions": [
+                { "type": "invoke", "props": { "component": "changesPage", "command": "reload" } }
+              ]
+            }
+          }
+        },
+        {
+          "type": "text",
+          "props": { "text": "当前游标：${next_cursor ?? 0}（增量接口：GET {{CLD_BASE}}/api/changes?cursor=<seq>&limit=<n>，返回 next_cursor 供客户端下次轮询）", "size": "small", "color": "medium-emphasis" }
+        }
+      ]
+    },
+    {
+      "type": "table",
+      "props": {
+        "items": "${items ?? []}",
+        "rowKey": "seq",
+        "pagination": false,
+        "density": "compact",
+        "emptyText": "暂无变更记录",
+        "columns": [
+          { "key": "seq", "label": "序号", "width": 80 },
+          { "key": "time_text", "label": "时间", "width": 160 },
+          {
+            "key": "kind",
+            "label": "类型",
+            "width": 100,
+            "body": {
+              "type": "chip",
+              "props": { "text": "${record.kind}", "size": "small", "variant": "tonal", "color": "${record.kind === 'delete' ? 'error' : (record.kind === 'move' || record.kind === 'restore' ? 'warning' : 'primary')}" }
+            }
+          },
+          { "key": "path", "label": "路径" },
+          { "key": "username", "label": "用户", "width": 120 },
+          { "key": "detail", "label": "详情" }
+        ]
+      }
+    }
+  ]
+}

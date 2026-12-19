@@ -6,7 +6,7 @@
 
 ## 0. 修正后的三条认知
 
-1. **服务端是本体，协议是服务端的对外契约。** 所有功能与接口（标准 WebDAV + `/__api__` + 未来的扩展接口）只在 `server/` 实现一次；服务端自带的 Web 管理端（`/__web__/`）就是第一个客户端，新功能先在服务端 + Web 端跑通、可用。
+1. **服务端是本体，协议是服务端的对外契约。** 所有功能与接口（标准 WebDAV + `/.cld/api` + 未来的扩展接口）只在 `server/` 实现一次；服务端自带的 Web 管理端（`/.cld/web/`）就是第一个客户端，新功能先在服务端 + Web 端跑通、可用。
 2. **客户端是多种可替换的外壳。** Windows WinFsp 盘符客户端、纯 Web 前端、CLI 同步工具、桌面壳、移动端，甚至第三方 WebDAV 客户端，都是并列的消费者；各自独立技术栈、依赖、构建与许可。没有任何一个客户端能代表“项目架构”，它们的差异只影响各自的体验上限。
 3. **先功能、后协议。** 协议设计不再作为开发前置条件：服务端先用最直接的 HTTP 接口把功能做出来，接口跑稳、有多个客户端真的要用时，再整理成协议文档/固化为兼容契约。`docs/webdav-extension-protocol-design.md` 已标注为“服务端契约草稿（暂缓）”。
 
@@ -17,7 +17,7 @@
 ```
                     ┌─────────────────── server/（唯一，功能与协议的唯一实现方）───────────────────┐
                     │  文件/目录  │ 账号/权限 │ 回收站/版本 │ 共享链接 │ 上传会话 │ 配额 │ 变更日志/事件 │
-                    │  /__web__（自带 Web 客户端）  /__api__（JSON）  WebDAV 标准面  后续扩展接口          │
+                    │  /.cld/web（自带 Web 客户端）  /.cld/api（JSON）  WebDAV 标准面  后续扩展接口          │
                     └───────▲────────────────────▲───────────────────▲───────────────────▲────────────┘
                             │ HTTP               │                   │                   │
                  clients/windows-winfsp     clients/web（可选）   第三方 WebDAV 客户端   客户端 N（任意语言）
@@ -32,7 +32,7 @@
 
 ```
 dufs/
-├─ server/                             # 唯一服务端（dufs 内核 + SQLite + /__api__ + /__web__ + 后续功能）
+├─ server/                             # 唯一服务端（dufs 内核 + SQLite + /.cld/api + /.cld/web + 后续功能）
 ├─ clients/                            # 多客户端；每个子目录自包含、可独立构建发布
 │  ├─ README.md                        # 客户端约定（新增方式、边界）
 │  └─ windows-winfsp/                  # Windows 盘符客户端（cld.exe）
@@ -64,7 +64,7 @@ dufs/
 
 ### M1 Windows 客户端去 rclone，基本盘符可用（已完成，2026-12-19）
 
-> 完成情况：自有 WinFsp 文件系统（`clients/windows-winfsp/src/fs.rs` + `webdav.rs`）已接入配置/控制台/代理与安装器；安装包只内嵌客户端与 WinFsp MSI（移除 rclone，升级时清理旧遗留）；服务端修复 Windows 大小写路径解析（此前不同大小写访问会被 403 拒绝）并增加「数据库/日志/配置不得位于共享目录内」的启动保护。已在真实 Windows（WinFsp 2.2.26323）上通过 `scripts/smoke-client.ps1` 21 项冒烟、客户端重启恢复、服务端重启恢复与安装程序验证；详细安装部署与验收记录见 `docs/install-deploy.md`。GUI（资源管理器 / Office）人工冒烟与干净虚拟机安装仍待交付前按清单确认。
+> 完成情况：自有 WinFsp 文件系统（`clients/windows-winfsp/src/fs.rs` + `webdav.rs`）已接入配置/控制台/代理与安装器；安装包只内嵌客户端与 WinFsp MSI（移除 rclone，升级时清理旧遗留）；服务端修复 Windows 大小写路径解析（此前不同大小写访问会被 403 拒绝）并增加「数据库/日志/配置不得位于共享目录内」的启动保护。已在真实 Windows（WinFsp 2.2.26323）上通过 `tests/smoke-client.ps1` 21 项冒烟、客户端重启恢复、服务端重启恢复与安装程序验证；详细安装部署与验收记录见 `docs/install-deploy.md`。GUI（资源管理器 / Office）人工冒烟与干净虚拟机安装仍待交付前按清单确认。
 
 只依赖服务端现有标准 WebDAV，**不涉及任何扩展协议**：
 
@@ -74,7 +74,9 @@ dufs/
 
 ### M2 服务端新功能（每项独立交付，Web 端先用起来）
 
-> 地基已完成（2026-12-19，详见 `docs/m2-foundation.md`）：`data-dir` 数据目录（默认数据库同级 `cld-data`，与共享目录互不包含的启动自检）；SQLite schema v2 一次性建好 `versions` / `recycle` / `shares` / `upload_sessions` / `upload_chunks` / `quotas` / `devices` / `changes` 表；`[retention]` 保留策略默认值；共享文件服务层（`file_service.rs`）统一两个入口的原子写入、删除、移动与建目录。以下功能在地基之上按顺序实现。
+> 地基已完成（2026-12-19，详见 `docs/m2-foundation.md`）：`data-dir` 数据目录（默认数据库同级 `cld-data`，与共享目录互不包含的启动自检）；SQLite schema v3（v2 建好 `versions` / `recycle` / `shares` / `upload_sessions` / `upload_chunks` / `quotas` / `devices` / `changes` 表，v3 增 `file_owners` 归属/用量索引）；`[retention]` 保留策略；共享文件服务层（`file_service.rs`）统一两个入口的原子写入、删除、移动、建目录、版本/回收站/配额/变更。
+>
+> **#1–#6 功能已全部实现（2026-12-19，服务端 + Web 页面）**，接口与行为见 `docs/m2-features.md`；客户端（Windows 盘符 / SMB 网关）接入仍按 M3。
 
 默认优先级（按“用户可感知价值 ÷ 实现成本”排，可随时调整）：
 
@@ -92,7 +94,8 @@ dufs/
 ### M3 客户端增强（按需，不阻塞）
 
 - `windows-winfsp` 接入 M2 能力：托盘/控制台入口（历史版本、回收站、分享、配额）、增量刷新替代轮询、缓存与写回优化、大文件续传。
-- 其它客户端（`clients/cli/`、`clients/web/` 独立部署、桌面壳等）只在有真实需求时新增目录。
+- 其它客户端（`clients/web/` 独立部署、桌面壳等）只在有真实需求时新增目录。
+- **`clients/cli/` 已新增（2026-12-19，MVP）**：跨平台命令行客户端 `cld-cli`（Rust 独立 crate，Windows/macOS/Linux），只消费公开 WebDAV + `/.cld/api`：设备令牌登录、文件操作、分块上传与续传、历史版本/回收站/共享链接/用量/设备/变更日志命令，以及基于 `changes` 游标的 `sync pull` 单向增量拉取同步。补齐自动化/同步场景并作为 M2 接口的第二个真实消费者；说明见 `clients/cli/README.md`，端到端冒烟 `tests/smoke-cli.ps1`（78 项）。
 
 ### 可选接入形态：SMB 网关 smb-oracle（`gateways/smb/`，2026-12-19）
 
@@ -101,7 +104,7 @@ dufs/
 - `gateways/smb/`（原 `tools/smb-oracle/`）：基于 impacket 的 SMB2 → 公开 HTTP 契约翻译层，翻不动的语义记成带稳定 ID 的缺口证据；**独立于 `server/`，只走公开 HTTP，不依赖服务端内部；业务语义仍只在服务端裁决**。当前为功能验证级，产品化门槛与“后续作为 server 可选开关”的演进见 `docs/smb-oracle-shim.md` §9、`gateways/README.md`。设计见 `docs/smb-oracle-shim.md`。
 - `docs/smb-gap-matrix.md`：SMB2 命令 / InfoType / Class ↔ 现有 HTTP 契约 ↔ 降级处理 ↔ gap ID ↔ 对应 M2 功能或扩展项的完整缺口矩阵（G-LEASE、G-DURABLE、G-OPEN-SHARE、G-PARTIAL-WRITE、G-LOCK-LOCAL、G-ACL、G-QUOTA、G-CHANGE-NOTIFY、G-DIR-PATTERN、G-ADS 等）。
 - `tests/corpus/` + `tests/corpus/run_corpus.py`：12 条 Windows 常见操作（Office 打开保存、`~$` 锁文件、重命名冲突、拖拽复制、delete-pending、属性/截断、2MiB 分块写、两客户端共享模式、目录通配枚举、字节范围锁、目录增删、ADS）回放与断言。
-- 同轮修复：`server/src/server.rs` 仅在 HTTP/1.1 下为 `Microsoft-WebDAV-MiniRedir` 注入 `Connection: close`（HTTP/2 下该头非法）；HTTP/2 冒烟脚本在 `scripts/h2_check.py`。
+- 同轮修复：`server/src/server.rs` 仅在 HTTP/1.1 下为 `Microsoft-WebDAV-MiniRedir` 注入 `Connection: close`（HTTP/2 下该头非法）；HTTP/2 冒烟脚本在 `tests/h2_check.py`。
 - 结果用途：M2 的功能优先级与协议固化直接按矩阵逐项关闭缺口；同一语料可对真实 Windows/Samba 共享做差分回放。
 - 后续（用户方向，未实现）：SMB 网关可考虑收进 `server/` 作为可选开关（默认关闭），使用前需补齐多用户身份映射、SMB3 传输安全、并发语义与依赖/端口约束。
 

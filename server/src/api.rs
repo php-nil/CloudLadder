@@ -1,4 +1,4 @@
-//! 管理/用户端 JSON API（/__api__/*）。
+//! 管理/用户端 JSON API（`/.cld/api/*`）。
 //! 会话解析见 `crate::session`，内置 Web 前端静态资源见 `crate::web`。
 use crate::auth::refresh_auth;
 use crate::fs_path::{
@@ -43,7 +43,7 @@ fn fail(res: &mut Response, status: StatusCode, msg: impl Into<String>) {
     );
 }
 
-fn query_params(req: &Request<()>) -> std::collections::HashMap<String, String> {
+pub(crate) fn query_params(req: &Request<()>) -> std::collections::HashMap<String, String> {
     req.uri()
         .query()
         .unwrap_or("")
@@ -57,7 +57,7 @@ fn query_params(req: &Request<()>) -> std::collections::HashMap<String, String> 
         .collect()
 }
 
-async fn read_json_body(body: &mut Option<Incoming>) -> Result<Value, String> {
+pub(crate) async fn read_json_body(body: &mut Option<Incoming>) -> Result<Value, String> {
     let Some(incoming) = body.take() else {
         return Ok(Value::Null);
     };
@@ -73,7 +73,7 @@ async fn read_json_body(body: &mut Option<Incoming>) -> Result<Value, String> {
 // ---------------- 路径与权限 ----------------
 
 /// 把用户传入的 "/a/b" 规范化为相对路径 "a/b"（根为 ""）
-fn norm_rel(input: &str) -> Result<String, String> {
+pub(crate) fn norm_rel(input: &str) -> Result<String, String> {
     let raw = input.trim();
     let trimmed = raw.trim_matches('/');
     if trimmed.is_empty() {
@@ -90,6 +90,10 @@ fn norm_rel(input: &str) -> Result<String, String> {
         {
             return Err("路径不合法".to_string());
         }
+        // 顶层保留名（含大小写与 Windows 尾点/空格变体）不可通过用户路径写入
+        if parts.is_empty() && crate::routes::is_reserved_root(seg) {
+            return Err("路径使用了保留名".to_string());
+        }
         parts.push(seg);
     }
     Ok(parts.join("/"))
@@ -97,8 +101,11 @@ fn norm_rel(input: &str) -> Result<String, String> {
 
 /// 与 WebDAV 入口共用的文件路径解析：拒绝 8.3 短名 / NTFS 流等别名、
 /// 逐段匹配真实目录项（Windows 下大小写不敏感保留真实项名），并做符号链接越界防护。
-async fn resolve_api_fs_path(server: &Server, rel: &str) -> Result<PathBuf, (StatusCode, String)> {
+pub(crate) async fn resolve_api_fs_path(server: &Server, rel: &str) -> Result<PathBuf, (StatusCode, String)> {
     let root = &server.args.serve_path;
+    if crate::routes::is_reserved_rel(rel) {
+        return Err(bad("路径使用了保留名".to_string()));
+    }
     if uses_short_name_alias(root, rel).await {
         return Err(bad("路径不合法".to_string()));
     }
@@ -118,18 +125,20 @@ async fn resolve_api_fs_path(server: &Server, rel: &str) -> Result<PathBuf, (Sta
     Ok(path)
 }
 
-fn url_for_rel(rel: &str) -> String {
+pub(crate) fn url_for_rel(path_prefix: &str, rel: &str) -> String {
     if rel.is_empty() {
-        "/".to_string()
+        crate::routes::root_url(path_prefix)
     } else {
-        format!(
-            "/{}",
-            rel.split('/').map(|s| urlencoding::encode(s).to_string()).collect::<Vec<_>>().join("/")
-        )
+        let encoded = rel
+            .split('/')
+            .map(|s| urlencoding::encode(s).to_string())
+            .collect::<Vec<_>>()
+            .join("/");
+        crate::routes::public_url(path_prefix, &format!("/{encoded}"))
     }
 }
 
-async fn can(server: &Server, user: &str, rel: &str, method: &Method) -> bool {
+pub(crate) async fn can(server: &Server, user: &str, rel: &str, method: &Method) -> bool {
     server
         .args
         .auth
@@ -152,7 +161,7 @@ struct FileItem {
     mtime_text: String,
 }
 
-fn fmt_time(ts: i64) -> String {
+pub(crate) fn fmt_time(ts: i64) -> String {
     use chrono::TimeZone;
     chrono::Local
         .timestamp_opt(ts, 0)
@@ -161,7 +170,7 @@ fn fmt_time(ts: i64) -> String {
         .unwrap_or_default()
 }
 
-fn fmt_size(n: u64) -> String {
+pub(crate) fn fmt_size(n: u64) -> String {
     if n < 1024 {
         format!("{n} B")
     } else if n < 1024 * 1024 {
@@ -287,14 +296,11 @@ pub async fn handle_api(
     server: &Server,
     req: &Request<()>,
     body: &mut Option<Incoming>,
-    relative_path: &str,
+    sub: &str,
     res: &mut Response,
 ) -> Result<()> {
     let method = req.method().clone();
-    let sub = relative_path
-        .strip_prefix("__api__")
-        .unwrap_or("")
-        .trim_start_matches('/');
+    let sub = sub.trim_matches('/');
 
     // --- 无需登录 ---
     if sub == "login" && method == Method::POST {
@@ -381,25 +387,15 @@ async fn dispatch(
             }
             let q = query_params(req);
             let page = q.get("page").and_then(|v| v.parse::<i64>().ok()).unwrap_or(1).max(1);
-            let per_page = q
-                .get("perPage")
-                .or_else(|| q.get("per_page"))
+            let page_size = q
+                .get("pageSize")
                 .and_then(|v| v.parse::<i64>().ok())
                 .unwrap_or(20)
                 .clamp(1, 200);
-            let limit = q
-                .get("limit")
-                .and_then(|v| v.parse::<i64>().ok())
-                .unwrap_or(per_page)
-                .clamp(1, 500);
-            let offset = q
-                .get("offset")
-                .and_then(|v| v.parse::<i64>().ok())
-                .unwrap_or((page - 1) * per_page)
-                .max(0);
+            let offset = (page - 1) * page_size;
             let fu = q.get("username").map(|s| s.as_str()).filter(|s| !s.is_empty());
             let fm = q.get("method").map(|s| s.as_str()).filter(|s| !s.is_empty());
-            let (total, items) = server.store.list_logs(limit, offset, fu, fm).map_err(internal)?;
+            let (total, items) = server.store.list_logs(page_size, offset, fu, fm).map_err(internal)?;
             let items: Vec<Value> = items
                 .iter()
                 .map(|l| {
@@ -415,7 +411,7 @@ async fn dispatch(
                     })
                 })
                 .collect();
-            Ok(json!({ "total": total, "items": items, "limit": limit, "offset": offset }))
+            Ok(json!({ "items": items, "total": total, "page": page, "pageSize": page_size }))
         }
         (Method::GET, "admin/stats") => {
             if !user.is_admin {
@@ -453,21 +449,6 @@ async fn dispatch(
                 "perms": perms,
                 "perms_text": perms_text,
             }))
-        }
-        (Method::PUT, "admin/users") => {
-            if !user.is_admin {
-                return Err((StatusCode::FORBIDDEN, "需要管理员权限".into()));
-            }
-            let b = parse_user_body(body).await?;
-            let uname = b.username.clone().unwrap_or_default().trim().to_string();
-            if uname.is_empty() {
-                return Err(bad("缺少用户名".to_string()));
-            }
-            let Some(target) = server.store.get_user(&uname) else {
-                return Err((StatusCode::NOT_FOUND, "用户不存在".into()));
-            };
-            let u = apply_user_update(server, target, b)?;
-            Ok(user_json(&u))
         }
         (m, rest) if rest.starts_with("admin/users/") => {
             if !user.is_admin {
@@ -519,12 +500,8 @@ async fn dispatch(
                 .await
                 .and_then(|v| serde_json::from_value(v).map_err(|e| format!("参数错误: {e}")))
                 .map_err(bad)?;
-            let q = query_params(req);
             let rel = if let Some(name) = b.name {
-                let parent = b
-                    .parent
-                    .or_else(|| q.get("parent").cloned())
-                    .unwrap_or_else(|| "/".to_string());
+                let parent = b.parent.unwrap_or_else(|| "/".to_string());
                 let prel = norm_rel(&parent).map_err(bad)?;
                 let nrel = norm_rel(&name).map_err(bad)?;
                 if nrel.is_empty() || nrel.contains('/') {
@@ -545,24 +522,25 @@ async fn dispatch(
                 return Err((StatusCode::FORBIDDEN, "无权在该位置创建目录".into()));
             }
             let fs_path = resolve_api_fs_path(server, &rel).await?;
-            match tokio::fs::create_dir(&fs_path).await {
-                Ok(()) => Ok(json!({"path": format!("/{rel}")})),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    Err((StatusCode::CONFLICT, "目录或文件已存在".into()))
-                }
-                Err(e) => Err(internal(e.into())),
+            if tokio::fs::symlink_metadata(&fs_path).await.is_ok() {
+                return Err((StatusCode::CONFLICT, "目录或文件已存在".into()));
             }
-        }
-        (Method::POST, "files/delete") => {
-            #[derive(Deserialize)]
-            struct B {
-                path: String,
-            }
-            let b: B = read_json_body(body)
+            // 统一走 FileService::create_dir，确保写入/变更日志（供增量同步等客户端消费）。
+            server
+                .files
+                .create_dir(&fs_path, &user.username)
                 .await
-                .and_then(|v| serde_json::from_value(v).map_err(|e| format!("参数错误: {e}")))
-                .map_err(bad)?;
-            let rel = norm_rel(&b.path).map_err(bad)?;
+                .map_err(map_file_error)?;
+            Ok(json!({"path": format!("/{rel}")}))
+        }
+        (Method::DELETE, "files") => {
+            let q = query_params(req);
+            let raw_path = q
+                .get("path")
+                .map(|s| s.as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| bad("缺少文件路径 path".to_string()))?;
+            let rel = norm_rel(raw_path).map_err(bad)?;
             if rel.is_empty() {
                 return Err(bad("不能删除根目录".to_string()));
             }
@@ -575,12 +553,12 @@ async fn dispatch(
                 .map_err(|_| (StatusCode::NOT_FOUND, "文件或目录不存在".to_string()))?;
             server
                 .files
-                .remove_entry(&fs_path, meta.is_dir())
+                .remove_entry(&fs_path, meta.is_dir(), &user.username)
                 .await
                 .map_err(internal)?;
             Ok(Value::Null)
         }
-        (Method::POST, "files/rename") => {
+        (Method::POST, "files/move") => {
             #[derive(Deserialize)]
             struct B {
                 from: String,
@@ -615,7 +593,7 @@ async fn dispatch(
             }
             server
                 .files
-                .rename_entry(&from_fs, &to_fs)
+                .rename_entry(&from_fs, &to_fs, &user.username)
                 .await
                 .map_err(internal)?;
             Ok(json!({"path": format!("/{to}")}))
@@ -627,17 +605,22 @@ async fn dispatch(
             if !can(server, &user.username, &rel, &Method::PUT).await {
                 return Err((StatusCode::FORBIDDEN, "无权上传到该目录".into()));
             }
-            api_upload(server, req, body, &rel).await
+            api_upload(server, req, body, &rel, &user.username).await
         }
-        _ => Err((StatusCode::NOT_FOUND, "接口不存在".into())),
+        _ => {
+            if let Some(r) = crate::m2_api::dispatch(server, req, body, user, method, sub).await {
+                return r;
+            }
+            Err((StatusCode::NOT_FOUND, "接口不存在".into()))
+        }
     }
 }
 
-fn bad(msg: String) -> (StatusCode, String) {
+pub(crate) fn bad(msg: String) -> (StatusCode, String) {
     (StatusCode::BAD_REQUEST, msg)
 }
 
-fn internal(err: anyhow::Error) -> (StatusCode, String) {
+pub(crate) fn internal(err: anyhow::Error) -> (StatusCode, String) {
     (StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
 }
 
@@ -683,6 +666,10 @@ async fn api_list_files(server: &Server, username: &str, rel: &str) -> Result<Va
         if name.is_empty() || crate::file_service::is_temp_file_name(&name) {
             continue;
         }
+        // 顶层保留名（正常磁盘上不存在，防御：运行期被外部写入也不可见）
+        if rel.is_empty() && crate::routes::is_hidden_root_entry(&name) {
+            continue;
+        }
         let item_rel = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
         let Ok(m) = tokio::fs::symlink_metadata(ent.path()).await else { continue };
         let is_dir = m.is_dir();
@@ -710,7 +697,7 @@ async fn api_list_files(server: &Server, username: &str, rel: &str) -> Result<Va
             mtime,
             can_write,
             can_delete,
-            url: url_for_rel(&item_rel),
+            url: url_for_rel(&server.args.path_prefix, &item_rel),
             ext,
             size_text: if is_dir { "—".to_string() } else { fmt_size(m.len()) },
             mtime_text: fmt_time(mtime),
@@ -734,11 +721,23 @@ async fn api_list_files(server: &Server, username: &str, rel: &str) -> Result<Va
     }))
 }
 
+/// 把文件服务层错误映射为 API 错误：配额超限 -> 507，保留名 -> 400，其余 -> 500。
+pub(crate) fn map_file_error(err: anyhow::Error) -> (StatusCode, String) {
+    if err.downcast_ref::<crate::file_service::QuotaExceeded>().is_some() {
+        (StatusCode::INSUFFICIENT_STORAGE, err.to_string())
+    } else if err.downcast_ref::<crate::file_service::ReservedPath>().is_some() {
+        bad(err.to_string())
+    } else {
+        internal(err)
+    }
+}
+
 async fn api_upload(
     server: &Server,
     req: &Request<()>,
     body: &mut Option<Incoming>,
     dir_rel: &str,
+    actor: &str,
 ) -> Result<Value, (StatusCode, String)> {
     let ctype = req
         .headers()
@@ -777,7 +776,7 @@ async fn api_upload(
             .to_string();
         let mut staged = server
             .files
-            .begin_write(&dest)
+            .begin_write(&dest, actor)
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("创建文件失败: {e}")))?;
         let mut field = field;
@@ -796,7 +795,7 @@ async fn api_upload(
                 }
             }
         }
-        staged.finish().await.map_err(internal)?;
+        staged.finish().await.map_err(map_file_error)?;
         uploaded.push(if dir_rel.is_empty() { format!("/{actual_name}") } else { format!("/{dir_rel}/{actual_name}") });
     }
     if uploaded.is_empty() {

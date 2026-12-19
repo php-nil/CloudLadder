@@ -8,6 +8,7 @@ use crate::error::DufsErrorCode;
 use crate::file_service::{is_temp_file_name, FileService};
 use crate::fs_path::FsPathResolution;
 use crate::http_utils::{body_full, drain_or_close_body};
+use crate::routes;
 use crate::store::Store;
 use crate::utils::{
     contains_ntfs_stream_syntax, decode_uri, encode_uri, get_file_name, is_valid_new_component,
@@ -41,12 +42,11 @@ pub(crate) type HeadRequest = hyper::Request<()>;
 pub type Response = hyper::Response<BoxBody<Bytes, anyhow::Error>>;
 
 pub(crate) const BUF_SIZE: usize = 65536;
-const HEALTH_CHECK_PATH: &str = "__dufs__/health";
 
 pub struct Server {
     pub(crate) args: Args,
     pub(crate) store: Store,
-    /// M2 共享文件服务层：WebDAV 与 `/__api__/files/*` 的统一落盘入口。
+    /// M2 共享文件服务层：WebDAV 与 `/.cld/api/files/*` 的统一落盘入口。
     pub(crate) files: FileService,
     single_file_req_paths: Vec<String>,
     pub(crate) running: Arc<AtomicBool>,
@@ -54,6 +54,7 @@ pub struct Server {
 
 impl Server {
     pub fn init(args: Args, running: Arc<AtomicBool>, store: Store) -> Result<Self> {
+        reject_reserved_root(&args)?;
         let single_file_req_paths = if args.path_is_file {
             vec![
                 args.uri_prefix.to_string(),
@@ -74,7 +75,17 @@ impl Server {
             .data_dir
             .clone()
             .unwrap_or_else(|| crate::data_layout::effective_data_dir(&args));
-        let files = FileService::new(store.clone(), data_dir, args.retention.clone());
+        let serve_root = if args.path_is_file {
+            args.serve_path
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_default()
+        } else {
+            args.serve_path.clone()
+        };
+        let files = FileService::new(store.clone(), data_dir, args.retention.clone(), serve_root);
+        // 启动时把存量文件补进配额归属索引（owner 为空串，大小按实际校正）。
+        files.index_existing_files();
         Ok(Self {
             args,
             store,
@@ -143,16 +154,22 @@ impl Server {
         };
 
         {
-            let mut skip_log = log_path.starts_with("/__web__") || log_path == "/favicon.ico";
-            if log_path == "/" && log_method == Method::GET {
-                // 浏览器访问根路径自动跳转 Web 前端，不算业务操作
+            let rel_log = routes::strip_path_prefix(&self.args.path_prefix, &log_path)
+                .unwrap_or(log_path.as_str());
+            let web_prefix = format!("/{}/{}", routes::ROOT, routes::SEG_WEB);
+            let api_prefix = format!("/{}/{}", routes::ROOT, routes::SEG_API);
+            let mut skip_log = rel_log == web_prefix
+                || rel_log.starts_with(&format!("{web_prefix}/"))
+                || rel_log == "/favicon.ico";
+            if (rel_log == "/" || rel_log.is_empty()) && log_method == Method::GET {
+                // 浏览器访问根路径返回内置 Web，不算业务操作
                 skip_log = true;
             }
-            if log_path.starts_with("/__api__") {
+            if rel_log == api_prefix || rel_log.starts_with(&format!("{api_prefix}/")) {
                 // Web 前端自身的管理/列表 GET 请求不记日志，只记录会改变状态的操作
                 let m = log_method.as_str();
                 let mutating = matches!(m, "POST" | "PUT" | "DELETE" | "PATCH");
-                if !mutating || log_path == "/__api__/logout" {
+                if !mutating || rel_log == format!("{api_prefix}/logout") {
                     skip_log = true;
                 }
             }
@@ -188,6 +205,14 @@ impl Server {
         let headers = req.headers();
         let method = req.method().clone();
 
+        // 保留命名空间的多余尾斜杠统一 308 去斜杠（`/.cld`、`/.cld/web/` 等特例仍 302 到根）
+        if let Some(location) = self.trailing_slash_redirect(req_path, req.uri().query()) {
+            res.headers_mut()
+                .insert(hyper::header::LOCATION, HeaderValue::try_from(location)?);
+            *res.status_mut() = StatusCode::PERMANENT_REDIRECT;
+            return Ok(res);
+        }
+
         let relative_path = match self.resolve_path(req_path) {
             Some(v) => v,
             None => {
@@ -200,40 +225,40 @@ impl Server {
             return Ok(res);
         }
 
-        // 内置 Web 前端（budding）与管理 API
-        if relative_path == "__web__" {
-            crate::web::handle_web("", method == Method::HEAD, &mut res)?;
+        // 服务端保留命名空间：`/.cld/{web,api,share,ext,health}`
+        if let Some((seg, sub)) = routes::split_reserved(&relative_path) {
+            self.handle_reserved(seg, sub, &req, body, &mut res).await?;
             return Ok(res);
         }
-        if relative_path.starts_with("__web__/") {
-            crate::web::handle_web(&relative_path["__web__/".len()..], method == Method::HEAD, &mut res)?;
-            return Ok(res);
-        }
-        if relative_path == "__api__" || relative_path.starts_with("__api__/") {
-            crate::api::handle_api(&self, &req, body, &relative_path, &mut res).await?;
+        // 顶层保留名的大小写 / 尾点空格变体不得落入用户文件空间
+        if routes::is_reserved_rel(&relative_path) {
+            DufsErrorCode::InvalidPath.respond(&mut res);
             return Ok(res);
         }
 
-        // 浏览器访问根目录时直接进入 Web 前端；WebDAV/API 请求不受影响
+        let head_only = method == Method::HEAD || method == Method::OPTIONS;
+
+        // 浏览器访问根目录时直接返回内置 Web（200）；WebDAV/API 请求不受影响
         if (method == Method::GET || method == Method::HEAD)
             && relative_path.is_empty()
             && req.uri().query().unwrap_or("").is_empty()
-            && headers
-                .get(hyper::header::ACCEPT)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| v.contains("text/html"))
+            && wants_html(headers)
         {
-            res.headers_mut()
-                .insert(hyper::header::LOCATION, HeaderValue::from_static("/__web__/"));
-            *res.status_mut() = StatusCode::FOUND;
+            let base = routes::base_url(&self.args.path_prefix);
+            let root = routes::root_url(&self.args.path_prefix);
+            crate::web::handle_index(&base, &root, method == Method::HEAD, &mut res)?;
             return Ok(res);
         }
 
-        if (method == Method::GET || method == Method::HEAD)
-            && self
-                .handle_internal(&relative_path, method == Method::HEAD, &mut res)
-                .await?
-        {
+        // `/favicon.ico` 为保留路径：浏览器请求跳到内置图标，不落入用户文件空间
+        if (method == Method::GET || method == Method::HEAD) && relative_path == "favicon.ico" {
+            let target = routes::public_url(
+                &self.args.path_prefix,
+                &format!("/{}/{}/favicon.ico", routes::ROOT, routes::SEG_WEB),
+            );
+            res.headers_mut()
+                .insert(hyper::header::LOCATION, HeaderValue::try_from(target)?);
+            *res.status_mut() = StatusCode::FOUND;
             return Ok(res);
         }
 
@@ -284,6 +309,18 @@ impl Server {
                 )
                 .await;
             (Some(suser.username), ap, false, false)
+        } else if let Some(buser) = crate::session::device_basic_user(self.as_ref(), &req) {
+            let ap = self
+                .args
+                .auth
+                .access_for_user(
+                    &buser.username,
+                    &relative_path,
+                    &method,
+                    &self.args.serve_path,
+                )
+                .await;
+            (Some(buser.username), ap, false, false)
         } else {
             self.args
                 .auth
@@ -334,8 +371,6 @@ impl Server {
             self.auth_reject(&mut res, false)?;
             return Ok(res);
         }
-
-        let head_only = method == Method::HEAD || method == Method::OPTIONS;
 
         if has_query_flag(&query_params, "tokengen") {
             // A share token must not be able to mint another token, otherwise a
@@ -416,16 +451,23 @@ impl Server {
                         self.handle_zip_dir(path, head_only, user.clone(), access_paths, &mut res)
                             .await?;
                     } else if wants_html(headers) {
-                        let target = if relative_path.is_empty() {
-                            "/__web__/".to_string()
+                        if relative_path.is_empty() {
+                            // 根目录带其它查询参数：直接返回内置 Web（不再 302 到自身）
+                            let base = routes::base_url(&self.args.path_prefix);
+                            let root = routes::root_url(&self.args.path_prefix);
+                            crate::web::handle_index(&base, &root, head_only, &mut res)?;
                         } else {
-                            format!("/__web__/#/?path=/{}", encode_uri(&relative_path))
-                        };
-                        res.headers_mut().insert(
-                            hyper::header::LOCATION,
-                            HeaderValue::try_from(target)?,
-                        );
-                        *res.status_mut() = StatusCode::FOUND;
+                            let target = format!(
+                                "{}#/?path=/{}",
+                                routes::root_url(&self.args.path_prefix),
+                                encode_uri(&relative_path)
+                            );
+                            res.headers_mut().insert(
+                                hyper::header::LOCATION,
+                                HeaderValue::try_from(target)?,
+                            );
+                            *res.status_mut() = StatusCode::FOUND;
+                        }
                     } else {
                         status_not_found(&mut res);
                     }
@@ -618,25 +660,92 @@ impl Server {
         access_paths.has_stricter_descendant(AccessPerm::ReadWrite)
     }
 
-    async fn handle_internal(
+    /// 保留命名空间 `/.cld/{web,api,share,ext,health}` 分发（在鉴权之前；
+    /// 需要登录的 `api` / `share` 在各自入口内校验身份）。
+    async fn handle_reserved(
         &self,
-        req_path: &str,
-        head_only: bool,
+        seg: &str,
+        sub: &str,
+        req: &HeadRequest,
+        body: &mut Option<Incoming>,
         res: &mut Response,
-    ) -> Result<bool> {
-        if req_path == HEALTH_CHECK_PATH {
-            res.headers_mut()
-                .typed_insert(ContentType::from(mime_guess::mime::APPLICATION_JSON));
-            let body = r#"{"status":"OK"}"#;
-            res.headers_mut()
-                .typed_insert(ContentLength(body.len() as u64));
-            if !head_only {
-                *res.body_mut() = body_full(body);
+    ) -> Result<()> {
+        let method = req.method().clone();
+        let head_only = method == Method::HEAD;
+        let root = routes::root_url(&self.args.path_prefix);
+        match seg {
+            // `/.cld` 自身：浏览器跳到根
+            "" => {
+                if method == Method::GET || method == Method::HEAD {
+                    redirect(res, &root)?;
+                } else {
+                    json_error(res, StatusCode::NOT_FOUND, "not found");
+                }
             }
-            Ok(true)
-        } else {
-            Ok(false)
+            routes::SEG_WEB => {
+                if sub.is_empty() {
+                    if method == Method::GET || method == Method::HEAD {
+                        redirect(res, &root)?;
+                    } else {
+                        json_error(res, StatusCode::NOT_FOUND, "not found");
+                    }
+                } else {
+                    crate::web::handle_web(sub, head_only, &self.args.path_prefix, res)?;
+                }
+            }
+            routes::SEG_API => {
+                crate::api::handle_api(self, req, body, sub, res).await?;
+            }
+            routes::SEG_SHARE => {
+                crate::share::handle_share(self, req, body, sub, res).await?;
+            }
+            routes::SEG_HEALTH => {
+                if sub.is_empty() && (method == Method::GET || method == Method::HEAD) {
+                    res.headers_mut()
+                        .typed_insert(ContentType::from(mime_guess::mime::APPLICATION_JSON));
+                    let body = r#"{"status":"OK"}"#;
+                    res.headers_mut()
+                        .typed_insert(ContentLength(body.len() as u64));
+                    if !head_only {
+                        *res.body_mut() = body_full(body);
+                    }
+                } else {
+                    json_error(res, StatusCode::NOT_FOUND, "not found");
+                }
+            }
+            // 预留扩展控制面：本轮只占位，不实现业务
+            routes::SEG_EXT => {
+                json_error(res, StatusCode::NOT_FOUND, "扩展接口未实现");
+            }
+            _ => json_error(res, StatusCode::NOT_FOUND, "not found"),
         }
+        Ok(())
+    }
+
+    /// 保留命名空间下多余尾斜杠的 308 归一（保留 query）。
+    /// 用户文件空间（WebDAV 目录常带尾斜杠）不受影响；`/.cld`、`/.cld/web/` 交给分发返回 302。
+    fn trailing_slash_redirect(&self, raw_path: &str, query: Option<&str>) -> Option<String> {
+        let rel = routes::strip_path_prefix(&self.args.path_prefix, raw_path)?;
+        if rel.len() <= 1 || !rel.ends_with('/') {
+            return None;
+        }
+        if !rel.starts_with(&format!("/{}/", routes::ROOT)) {
+            return None;
+        }
+        let trimmed = rel.trim_end_matches('/');
+        if trimmed == format!("/{}", routes::ROOT)
+            || trimmed == format!("/{}/{}", routes::ROOT, routes::SEG_WEB)
+        {
+            return None;
+        }
+        let mut location = routes::public_url(&self.args.path_prefix, trimmed);
+        if let Some(q) = query {
+            if !q.is_empty() {
+                location.push('?');
+                location.push_str(q);
+            }
+        }
+        Some(location)
     }
 
     pub(crate) fn auth_reject(&self, res: &mut Response, stale: bool) -> Result<()> {
@@ -645,6 +754,15 @@ impl Server {
         www_authenticate(res, &self.args, stale)?;
         *res.status_mut() = StatusCode::UNAUTHORIZED;
         Ok(())
+    }
+
+    /// 当前请求的操作用户名（用于版本/回收站/归属/变更日志的 actor）。
+    pub(crate) fn actor(&self) -> String {
+        REQ_USER
+            .try_with(|c| c.borrow().clone())
+            .ok()
+            .flatten()
+            .unwrap_or_default()
     }
 
     pub(crate) async fn guard_root_contained(&self, path: &Path) -> bool {
@@ -673,6 +791,11 @@ impl Server {
             }
         };
         if uses_windows_short_name(&self.args.serve_path, &dest_path).await {
+            DufsErrorCode::InvalidDestination.respond(res);
+            return None;
+        }
+        // COPY/MOVE 的 Destination 不经过 handle() 分发，这里单独拦住顶层保留名
+        if routes::is_reserved_rel(&dest_path) {
             DufsErrorCode::InvalidDestination.respond(res);
             return None;
         }
@@ -779,8 +902,58 @@ impl Server {
 
 }
 
-fn add_cors(res: &mut Response) {
-    // A wildcard origin cannot be combined with credentialed requests, so the
+fn redirect(res: &mut Response, location: &str) -> Result<()> {
+    res.headers_mut()
+        .insert(hyper::header::LOCATION, HeaderValue::try_from(location)?);
+    *res.status_mut() = StatusCode::FOUND;
+    Ok(())
+}
+
+fn json_error(res: &mut Response, status: StatusCode, msg: &str) {
+    let data = serde_json::to_vec(&serde_json::json!({
+        "code": status.as_u16(),
+        "msg": msg,
+        "data": null
+    }))
+    .unwrap_or_else(|_| b"{\"code\":500,\"msg\":\"serialize error\",\"data\":null}".to_vec());
+    res.headers_mut().insert(
+        hyper::header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    res.headers_mut()
+        .insert("cache-control", HeaderValue::from_static("no-store"));
+    res.headers_mut().typed_insert(ContentLength(data.len() as u64));
+    *res.status_mut() = status;
+    *res.body_mut() = body_full(Bytes::from(data));
+}
+
+/// 启动自检：共享根下不允许已存在顶层保留名 `.cld`（含大小写与 Windows 尾点/空格变体）。
+/// 保留根是虚拟路由，磁盘上存在同名项意味着用户数据会被路由吞掉，拒绝启动并提示改名。
+fn reject_reserved_root(args: &Args) -> Result<()> {
+    if args.path_is_file {
+        return Ok(());
+    }
+    let root = &args.serve_path;
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return Ok(());
+    };
+    for ent in rd.flatten() {
+        let name = ent.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if routes::is_reserved_root(name) {
+            let suggested = format!("{name}_old");
+            return Err(anyhow!(
+                "共享目录 {} 下已存在保留名 `{name}`（{}）。顶层 `{}` 是服务端路由保留路径，无法通过 HTTP 访问；请把它改名（例如 `{suggested}`）后再启动。",
+                root.display(),
+                ent.path().display(),
+                routes::ROOT
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn add_cors(res: &mut Response) {    // A wildcard origin cannot be combined with credentialed requests, so the
     // credentials header is deliberately omitted. dufs authenticates with
     // Basic/Digest rather than cookies, and CORS stays as permissive as
     // possible for every other request.

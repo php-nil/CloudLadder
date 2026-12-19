@@ -3,6 +3,8 @@
 
   var currentInstance = null;
   var bootSeq = 0;
+  // 服务端注入的保留基址（含 --path-prefix）：`/.cld` 或 `/files/.cld`
+  var CLD_BASE = String(window.__CLD_BASE__ || '/.cld').replace(/\/+$/, '');
 
   function showError(msg) {
     var root = document.getElementById('root');
@@ -132,6 +134,9 @@
     fileIcon: fileIcon,
     fileColor: fileColor,
     permSummary: permSummary,
+    absUrl: function (record) {
+      try { return window.location.origin + (record && record.url ? record.url : ''); } catch (e) { return record && record.url ? record.url : ''; }
+    },
     enc: function (s) { return encodeURIComponent(String(s == null ? '' : s)); }
   };
 
@@ -139,7 +144,7 @@
 
   // 查询当前登录状态：返回 user 或 null
   function fetchMe() {
-    return fetch('/__api__/me', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+    return fetch(CLD_BASE + '/api/me', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
       .then(function (r) { return r.json().catch(function () { return null; }).then(function (j) { return { ok: r.ok, json: j }; }); })
       .then(function (x) {
         if (x.ok && x.json && x.json.code === 0) return x.json.data;
@@ -159,7 +164,7 @@
   }
 
   function renderLogin(root) {
-    return fetch('/__web__/pages/login.json', { cache: 'no-cache' })
+    return fetch(CLD_BASE + '/web/pages/login.json', { cache: 'no-cache' })
       .then(function (r) { return r.json(); })
       .then(function (schema) {
         return BuddingSDK.embed(root, schema, {
@@ -184,7 +189,32 @@
       title: '文件',
       icon: 'mdi-folder-outline',
       meta: { order: 2 },
-      schema: '/__web__/pages/files.json'
+      schema: CLD_BASE + '/web/pages/files.json'
+    };
+
+    var sharesRoute = {
+      path: '/shares',
+      name: 'shares',
+      title: '共享链接',
+      icon: 'mdi-link-variant',
+      meta: { order: 5 },
+      schema: CLD_BASE + '/web/pages/shares.json'
+    };
+    var recycleRoute = {
+      path: '/recycle',
+      name: 'recycle',
+      title: '回收站',
+      icon: 'mdi-delete-restore',
+      meta: { order: 6 },
+      schema: CLD_BASE + '/web/pages/recycle.json'
+    };
+    var devicesRoute = {
+      path: '/devices',
+      name: 'devices',
+      title: '设备与安全',
+      icon: 'mdi-shield-key-outline',
+      meta: { order: 7 },
+      schema: CLD_BASE + '/web/pages/devices.json'
     };
 
     var routes;
@@ -196,7 +226,7 @@
           title: '概览',
           icon: 'mdi-view-dashboard',
           meta: { order: 1 },
-          schema: '/__web__/pages/admin-overview.json'
+          schema: CLD_BASE + '/web/pages/admin-overview.json'
         },
         filesRoute,
         {
@@ -205,7 +235,7 @@
           title: '用户与权限',
           icon: 'mdi-account-outline',
           meta: { order: 3 },
-          schema: '/__web__/pages/admin-users.json'
+          schema: CLD_BASE + '/web/pages/admin-users.json'
         },
         {
           path: '/logs',
@@ -213,11 +243,30 @@
           title: '操作日志',
           icon: 'mdi-format-list-bulleted',
           meta: { order: 4 },
-          schema: '/__web__/pages/admin-logs.json'
+          schema: CLD_BASE + '/web/pages/admin-logs.json'
+        },
+        sharesRoute,
+        recycleRoute,
+        {
+          path: '/quotas',
+          name: 'quotas',
+          title: '容量配额',
+          icon: 'mdi-chart-donut',
+          meta: { order: 6 },
+          schema: CLD_BASE + '/web/pages/quotas.json'
+        },
+        devicesRoute,
+        {
+          path: '/changes',
+          name: 'changes',
+          title: '变更日志',
+          icon: 'mdi-history',
+          meta: { order: 9 },
+          schema: CLD_BASE + '/web/pages/changes.json'
         }
       ];
     } else {
-      routes = [filesRoute];
+      routes = [filesRoute, sharesRoute, recycleRoute, devicesRoute];
     }
 
     var roleText = user.is_admin ? '（管理员）' : '';
@@ -240,7 +289,7 @@
             onEvent: {
               click: {
                 actions: [
-                  { type: 'request', props: { api: { method: 'POST', url: '/__api__/logout' } } },
+                  { type: 'request', props: { api: { method: 'POST', url: CLD_BASE + '/api/logout' } } },
                   { type: 'custom', props: { name: 'afterLogout' } }
                 ]
               }
@@ -258,7 +307,34 @@
       documentTitle: '{title} · 文件共享',
       helpers: helpers,
       actions: {
-        afterLogout: function () { boot('logout'); }
+        afterLogout: function () { boot('logout'); },
+        // 整页跳转（如 /.cld/web/versions.html）：绕开 hash 路由，直接改浏览器地址
+        openPage: function (params) {
+          var url = params && params.url ? String(params.url) : '';
+          if (!url || url.charAt(0) !== '/' || url.charAt(1) === '/') return;
+          window.location.href = url;
+        },
+        createDevice: function () {
+          var name = window.prompt('设备名称（例如：办公室电脑 / 笔记本电脑）', 'Windows 客户端');
+          if (name === null) return;
+          fetch(CLD_BASE + '/api/me/devices', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+            body: JSON.stringify({ name: name })
+          }).then(function (r) {
+            return r.json().catch(function () { return null; }).then(function (j) { return { ok: r.ok, j: j }; });
+          }).then(function (x) {
+            if (!x.ok || !x.j || x.j.code !== 0) {
+              window.alert('创建失败：' + (x.j && x.j.msg ? x.j.msg : '未知错误'));
+              return;
+            }
+            window.prompt('设备令牌（只显示一次，请立即复制保存；可用于客户端密码或 Bearer 令牌）：', x.j.data.token);
+            boot('devices');
+          }).catch(function (e) {
+            window.alert('创建失败：' + (e && e.message ? e.message : String(e)));
+          });
+        }
       },
       locale: 'zh-CN',
       theme: { primary: '#1565c0' }
@@ -271,7 +347,7 @@
 
   window.addEventListener('DOMContentLoaded', function () {
     if (typeof BuddingSDK === 'undefined') {
-      showError('Budding 运行时未加载（/__web__/budding.js）');
+      showError('Budding 运行时未加载（' + CLD_BASE + '/web/budding.js）');
       return;
     }
     boot('init');

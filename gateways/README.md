@@ -11,7 +11,7 @@
 
 - **不是客户端**：不装在用户机器上，不进客户端安装包；与 `clients/` 是并列的接入形态（零安装 SMB vs WinFsp 盘符客户端）。
 - **不是业务实现方**：网关只做协议翻译，不裁决权限/回收站/版本/配额等业务语义——这些只在 `server/` 实现一次，网关只调用服务端**公开**的 HTTP 接口，不引用 `server/` 内部实现、不直接读写服务端数据目录。
-- **不是测试工具**：`tools/` 已移除；验证/回放脚本按职责归位——回放执行器在 `tests/corpus/run_corpus.py`，服务端 HTTP/2 冒烟在 `scripts/h2_check.py`，缺口证据与矩阵在 `docs/smb-gap-matrix.md`。
+- **不是测试工具**：`tools/` 已移除；验证/回放脚本按职责归位——回放执行器在 `tests/corpus/run_corpus.py`，服务端 HTTP/2 冒烟在 `tests/h2_check.py`，缺口证据与矩阵在 `docs/smb-gap-matrix.md`。
 - **当前定位（2026-12-19 明确）**：SMB 网关是独立验证/兼容工具，不随 `scripts/build.sh` 构建、不进主产品安装包；`smb_oracle/server.py` 暂不按 transport/state/translate 拆分，待确定是否内嵌 `server/` 时再重构。
 
 ## 演进方向（未实现）

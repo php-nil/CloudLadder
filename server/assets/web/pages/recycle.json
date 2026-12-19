@@ -1,0 +1,128 @@
+{
+  "type": "page",
+  "id": "recyclePage",
+  "source": {
+    "method": "GET",
+    "url": "{{CLD_BASE}}/api/recycle"
+  },
+  "props": {
+    "title": "回收站",
+    "subtitle": "被删除的文件与目录保存在这里，可恢复到原位置或彻底删除",
+    "maxWidth": 1200
+  },
+  "body": [
+    {
+      "type": "flex",
+      "props": { "align": "center", "gap": 8, "wrap": true },
+      "body": [
+        {
+          "type": "button",
+          "props": { "text": "刷新", "variant": "text", "size": "small", "prependIcon": "mdi-cached", "density": "compact" },
+          "onEvent": {
+            "click": {
+              "actions": [
+                { "type": "invoke", "props": { "component": "recyclePage", "command": "reload" } }
+              ]
+            }
+          }
+        },
+        {
+          "type": "text",
+          "props": { "text": "过期条目会按服务端保留策略（trash-retain-days / trash-max-bytes）自动清理。", "size": "small", "color": "medium-emphasis" }
+        }
+      ]
+    },
+    {
+      "type": "table",
+      "props": {
+        "items": "${items ?? []}",
+        "rowKey": "id",
+        "pagination": false,
+        "density": "compact",
+        "emptyText": "回收站为空",
+        "actionsLabel": "操作",
+        "columns": [
+          { "key": "orig_path", "label": "原路径" },
+          {
+            "key": "kind_text",
+            "label": "类型",
+            "width": 90,
+            "body": {
+              "type": "chip",
+              "props": { "text": "${record.kind_text}", "size": "small", "variant": "tonal", "color": "${record.kind === 'dir' ? 'warning' : 'primary'}" }
+            }
+          },
+          { "key": "size_text", "label": "大小", "align": "end", "width": 110 },
+          { "key": "deleted_by", "label": "删除者", "width": 120 },
+          { "key": "deleted_text", "label": "删除时间", "width": 160 },
+          { "key": "expires_text", "label": "保留期限", "width": 190 }
+        ]
+      },
+      "content": {
+        "rowActions": [
+          {
+            "type": "button",
+            "props": { "text": "恢复", "variant": "text", "size": "small", "color": "primary", "density": "compact" },
+            "visibleOn": "${record.can_restore}",
+            "onEvent": {
+              "click": {
+                "actions": [
+                  {
+                    "type": "confirm",
+                    "props": {
+                      "title": "恢复条目",
+                      "content": "将「${record.orig_path}」恢复到原位置？",
+                      "confirmText": "恢复",
+                      "cancelText": "取消"
+                    }
+                  },
+                  {
+                    "type": "request",
+                    "props": {
+                      "api": { "method": "POST", "url": "{{CLD_BASE}}/api/recycle/${record.id}/restore" },
+                      "messages": { "success": "已恢复", "error": "恢复失败" }
+                    }
+                  },
+                  { "type": "invoke", "props": { "component": "recyclePage", "command": "reload" } }
+                ]
+              }
+            }
+          },
+          {
+            "type": "button",
+            "props": { "text": "彻底删除", "variant": "text", "size": "small", "color": "error", "density": "compact" },
+            "visibleOn": "${record.can_purge}",
+            "onEvent": {
+              "click": {
+                "actions": [
+                  {
+                    "type": "confirm",
+                    "props": {
+                      "title": "彻底删除",
+                      "content": "确定彻底删除「${record.orig_path}」吗？该操作不可恢复。",
+                      "confirmText": "彻底删除",
+                      "cancelText": "取消",
+                      "color": "error"
+                    }
+                  },
+                  {
+                    "type": "request",
+                    "props": {
+                      "api": { "method": "DELETE", "url": "{{CLD_BASE}}/api/recycle/${record.id}" },
+                      "messages": { "success": "已彻底删除", "error": "删除失败" }
+                    }
+                  },
+                  { "type": "invoke", "props": { "component": "recyclePage", "command": "reload" } }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "text",
+      "props": { "text": "共 ${items ? items.length : 0} 项", "size": "small", "color": "medium-emphasis" }
+    }
+  ]
+}

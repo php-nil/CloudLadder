@@ -3,7 +3,7 @@
 用于验证 server/src/server.rs 中 `Connection: close` 只在 HTTP/1.1 注入：
 旧实现会在 h2 响应里带非法 Connection 头；修复后 h2 请求应正常返回 207。
 
-用法：python h2_check.py http://127.0.0.1:5011 admin admin123
+用法：python tests/h2_check.py http://127.0.0.1:5011 admin admin123
 依赖：pip install h2（仅本检查脚本需要；可用 gateways/smb/.venv 的 Python 运行）
 """
 

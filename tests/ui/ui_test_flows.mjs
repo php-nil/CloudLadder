@@ -51,7 +51,7 @@ function check(name, cond, extra = '') {
   if (!cond) failures++;
 }
 async function flush(tag) {
-  const errs = events.splice(0).filter((e) => !e.includes('favicon.ico') && !(e.includes('/__api__/me') && e.includes('401')));
+  const errs = events.splice(0).filter((e) => !e.includes('favicon.ico') && !(e.includes('/.cld/api/me') && e.includes('401')));
   if (errs.length) console.log(`[${tag}] events:\n  ` + errs.join('\n  '));
   return errs;
 }
@@ -68,7 +68,7 @@ async function login(user, pass) {
   })()`);
   await sleep(2200);
 }
-async function go(hash) { await send('Page.navigate', { url: BASE + '/__web__/' + hash }); await sleep(1800); }
+async function go(hash) { await send('Page.navigate', { url: BASE + '/.cld/web/' + hash }); await sleep(1800); }
 async function clickText(text, scope = 'document') {
   return ev(`(() => { const root = ${scope === 'overlay' ? "(document.querySelector('.bud-layer-shell.v-overlay--active') || [...document.querySelectorAll('.v-overlay--active')].pop() || document.body)" : 'document'}; const els = [...root.querySelectorAll('button, a')].filter(e => e.offsetParent !== null && e.innerText.trim() === ${JSON.stringify(text)}); if (!els.length) return 'missing:${text}'; els[els.length - 1].click(); return 'ok'; })()`);
 }

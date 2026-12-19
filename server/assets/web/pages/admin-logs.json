@@ -3,7 +3,7 @@
   "id": "logsTable",
   "source": {
     "method": "GET",
-    "url": "/__api__/admin/logs"
+    "url": "{{CLD_BASE}}/api/admin/logs"
   },
   "props": {
     "title": "操作日志",
@@ -18,7 +18,7 @@
     "emptyText": "暂无日志记录",
     "paramNames": {
       "page": "page",
-      "perPage": "perPage"
+      "perPage": "pageSize"
     },
     "columns": [
       {

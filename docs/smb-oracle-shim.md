@@ -34,7 +34,7 @@
  └──────────────────────────────┬──────────────────────────────────────┘
                                 │ 标准 HTTP：PROPFIND/GET(Range)/PUT/DELETE/MKCOL/MOVE
                                 ▼
-        cld-server（server/，唯一服务端；标准 WebDAV + /__api__ + /__web__）
+        cld-server（server/，唯一服务端；标准 WebDAV + /.cld/api + /.cld/web）
 ```
 
 - 服务端不做任何改动来“配合 oracle”；oracle 只依赖服务端**已经公开**的接口（`WebDavClient` 用 `http.client` 直接发 WebDAV 请求，Basic 认证）。
@@ -51,7 +51,7 @@ gateways/smb/                            # 可选协议网关（原 tools/smb-or
 │  ├─ gaps.py           # GapLog：JSONL 证据、同 gap 去重、按用例重置、汇总
 │  ├─ info.py           # SMB2 信息结构编码（DirEntry / QueryInfo / QueryFsInfo）
 │  └─ server.py         # OracleSMBServer + OpenRegistry + 各命令 handler
-├─ requirements.txt     # impacket==0.13.1（h2 仅 scripts/h2_check.py 需要，可选）
+├─ requirements.txt     # impacket==0.13.1（h2 仅 tests/h2_check.py 需要，可选）
 └─ README.md            # 快速上手命令
 
 tests/corpus/
@@ -61,7 +61,7 @@ tests/corpus/
 ├─ run_corpus.py        # 回放执行器：进程内起网关翻译层，跑 cases.py 并断言/汇总
 └─ README.md
 
-scripts/h2_check.py     # HTTP/2(h2c) 冒烟：带 Microsoft-WebDAV-MiniRedir UA 的 PROPFIND
+tests/h2_check.py     # HTTP/2(h2c) 冒烟：带 Microsoft-WebDAV-MiniRedir UA 的 PROPFIND
 ```
 
 ## 4. 语义翻译细节
@@ -125,7 +125,7 @@ scripts/h2_check.py     # HTTP/2(h2c) 冒烟：带 Microsoft-WebDAV-MiniRedir UA
 # 首次：创建独立 venv 并安装依赖（在 gateways/smb 下）
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
-# 可选：scripts/h2_check.py 需要 h2（纯 Python）
+# 可选：tests/h2_check.py 需要 h2（纯 Python）
 .venv\Scripts\python.exe -m pip install h2
 ```
 
@@ -196,7 +196,7 @@ cd gateways\smb
 
 ```powershell
 # 在仓库根目录
-gateways\smb\.venv\Scripts\python.exe scripts\h2_check.py http://127.0.0.1:5011 admin admin123
+gateways\smb\.venv\Scripts\python.exe tests\h2_check.py http://127.0.0.1:5011 admin admin123
 # 预期：HTTP/2 status=207 bytes=... connection_headers=[] / H2 CHECK PASS
 ```
 
@@ -218,7 +218,7 @@ gateways\smb\.venv\Scripts\python.exe scripts\h2_check.py http://127.0.0.1:5011 
 - 原代码在 `server/src/server.rs` 的 `handle()` 里对 `User-Agent` 以 `microsoft-webdav-miniredir/` 开头的请求**无条件**注入 `Connection: close`。该响应头在 HTTP/2 中是非法/无意义的逐跳头，h2 客户端可能按协议错误处理，也会破坏长连接复用。
 - 修复：仅当 `req.version() == hyper::Version::HTTP_11` 时才注入；HTTP/2 下不发 `Connection`。
 - `server/src/http_utils.rs` 的 `drain_or_close_body` 本身就只在 HTTP/1.1 生效（非 1.1 直接返回），h2 的小请求体未读不会污染连接（hyper 按流 RST，不会把字节漏进下一个请求），无需改动。
-- 验证：新版 `dist/cld-server.exe` 已重建；`scripts/h2_check.py` 用 h2c prior-knowledge、UA `Microsoft-WebDAV-MiniRedir/10.0.19045` 发 `PROPFIND Depth: 0`，得到 `HTTP/2 207` 且响应头无 `connection`（修复前该场景会带非法头）。
+- 验证：新版 `dist/cld-server.exe` 已重建；`tests/h2_check.py` 用 h2c prior-knowledge、UA `Microsoft-WebDAV-MiniRedir/10.0.19045` 发 `PROPFIND Depth: 0`，得到 `HTTP/2 207` 且响应头无 `connection`（修复前该场景会带非法头）。
 - 对标准 WebDAV 客户端的影响：HTTP/1.1 下行为不变（`Connection: close` 仍会返回给 MiniRedir）。
 
 ## 7. 已知限制与注意事项
@@ -244,13 +244,13 @@ gateways\smb\.venv\Scripts\python.exe scripts\h2_check.py http://127.0.0.1:5011 
 
 - 不是客户端：不装用户机器、不进客户端安装包；与 `clients/windows-winfsp/` 是并列接入形态（零安装系统 SMB vs WinFsp 盘符客户端）。
 - 不是业务实现方：只做 SMB2 ↔ 公开 HTTP 的协议翻译，不裁决业务；权限/回收站/版本/配额只在 `server/` 实现。
-- 不是测试工具：回放执行器在 `tests/corpus/run_corpus.py`，HTTP/2 冒烟在 `scripts/h2_check.py`，缺口证据与矩阵在 `docs/smb-gap-matrix.md`。
+- 不是测试工具：回放执行器在 `tests/corpus/run_corpus.py`，HTTP/2 冒烟在 `tests/h2_check.py`，缺口证据与矩阵在 `docs/smb-gap-matrix.md`。
 
 **部署形态（当前）**：`gateways/smb/` 独立进程，部署在服务端旁路/同机（建议 Linux 容器或独立主机），指向 `--upstream http://<cld-server>:<port>`；不启用时对服务端零影响。仅建议内网/受信环境试用。
 
 **演进方向（未实现）**：后续考虑把 SMB 网关收进 `server/` 作为**可选开关**（例如服务端启动参数启用，默认关闭）。保持当前“只走服务端公开 HTTP 契约”的边界，正是为了将来可以平滑内嵌或由服务端托管；内嵌时需一并解决：
 
-1. **多用户身份映射**：SMB 登录（NTLMv2）→ 服务端账号/权限（`/__api__` 或设备凭据），禁止所有会话共享同一上游 Basic 身份。
+1. **多用户身份映射**：SMB 登录（NTLMv2）→ 服务端账号/权限（`/.cld/api` 或设备凭据），禁止所有会话共享同一上游 Basic 身份。
 2. **传输安全**：评估是否必须 SMB3 加密/签名；若必须，impacket 骨架可能不是终点，需要更换成熟 SMB 服务实现或由服务端侧终止安全传输（内网/VPN 限定）。
 3. **并发与语义**：打开表/锁跨连接且生命周期清晰；G-PARTIAL-WRITE（整文件回写）等要等服务端 M2 的分块上传/历史版本/变更日志才能真正缓解。
 4. **依赖与发布**：Python + impacket 与服务端（Rust 单 exe）打包方式不同；内嵌需明确分发形态、启动/健康检查/日志/配置与第三方许可声明。

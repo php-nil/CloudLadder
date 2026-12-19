@@ -2,6 +2,7 @@
 
 use crate::auth::AccessPaths;
 use crate::error::DufsErrorCode;
+use crate::file_service::QuotaExceeded;
 use crate::http_utils::{body_full, IncomingStream, LengthLimitedStream};
 use crate::listing::etag_from_metadata;
 use crate::server::{HeadRequest, Response, Server, BUF_SIZE};
@@ -49,7 +50,8 @@ impl Server {
                 DufsErrorCode::DeleteDisabled.respond(res);
                 return Ok(());
             }
-            let mut staged = self.files.begin_write(path).await?;
+            let actor = self.actor();
+            let mut staged = self.files.begin_write(path, &actor).await?;
             let stream = IncomingStream::new(body);
             let body_reader = StreamReader::new(stream.map_err(io::Error::other));
             pin_mut!(body_reader);
@@ -57,7 +59,18 @@ impl Server {
                 staged.abort().await;
                 return Err(err.into());
             }
-            staged.finish().await?;
+            if let Err(err) = staged.finish().await {
+                if err.downcast_ref::<QuotaExceeded>().is_some() {
+                    *res.status_mut() = StatusCode::INSUFFICIENT_STORAGE;
+                    res.headers_mut().insert(
+                        CONTENT_TYPE,
+                        HeaderValue::from_static("text/plain; charset=utf-8"),
+                    );
+                    *res.body_mut() = body_full(err.to_string());
+                    return Ok(());
+                }
+                return Err(err);
+            }
             *res.status_mut() = StatusCode::CREATED;
             return Ok(());
         };
@@ -82,7 +95,7 @@ impl Server {
     }
 
     pub(crate) async fn handle_delete(&self, path: &Path, is_dir: bool, res: &mut Response) -> Result<()> {
-        self.files.remove_entry(path, is_dir).await?;
+        self.files.remove_entry(path, is_dir, &self.actor()).await?;
         status_no_content(res);
         Ok(())
     }
@@ -364,7 +377,7 @@ impl Server {
     }
 
     pub(crate) async fn handle_mkcol(&self, path: &Path, res: &mut Response) -> Result<()> {
-        self.files.create_dir(path).await?;
+        self.files.create_dir(path, &self.actor()).await?;
         *res.status_mut() = StatusCode::CREATED;
         Ok(())
     }
@@ -406,21 +419,21 @@ impl Server {
 
         ensure_path_parent(&dest).await?;
 
-        if self.args.allow_delete && overwrite {
-            fs::copy(path, &dest).await?;
-        } else {
-            match copy_new_file(path, &dest).await {
-                Ok(()) => {}
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-                    if overwrite {
-                        DufsErrorCode::DeleteDisabled.respond(res);
-                    } else {
-                        DufsErrorCode::DestinationExists.respond(res);
-                    }
-                    return Ok(());
-                }
-                Err(err) => return Err(err.into()),
+        if let Err(err) = self
+            .files
+            .copy_file(path, &dest, &self.actor())
+            .await
+        {
+            if err.downcast_ref::<QuotaExceeded>().is_some() {
+                *res.status_mut() = StatusCode::INSUFFICIENT_STORAGE;
+                res.headers_mut().insert(
+                    CONTENT_TYPE,
+                    HeaderValue::from_static("text/plain; charset=utf-8"),
+                );
+                *res.body_mut() = body_full(err.to_string());
+                return Ok(());
             }
+            return Err(err);
         }
 
         status_no_content(res);
@@ -470,7 +483,9 @@ impl Server {
 
         ensure_path_parent(&dest).await?;
 
-        self.files.rename_entry(path, &dest).await?;
+        self.files
+            .rename_entry(path, &dest, &self.actor())
+            .await?;
 
         status_no_content(res);
         Ok(())
@@ -566,27 +581,6 @@ fn res_multistatus(res: &mut Response, content: &str) {
 {content}
 </D:multistatus>"#,
     ));
-}
-
-async fn copy_new_file(src: &Path, dest: &Path) -> std::io::Result<()> {
-    let mut src_file = fs::File::open(src).await?;
-    let permissions = src_file.metadata().await?.permissions();
-    let mut dest_file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(dest)
-        .await?;
-    if let Err(err) = io::copy(&mut src_file, &mut dest_file).await {
-        drop(dest_file);
-        let _ = fs::remove_file(dest).await;
-        return Err(err);
-    }
-    drop(dest_file);
-    if let Err(err) = fs::set_permissions(dest, permissions).await {
-        let _ = fs::remove_file(dest).await;
-        return Err(err);
-    }
-    Ok(())
 }
 
 fn extract_cache_headers(meta: &Metadata) -> Option<(ETag, LastModified)> {

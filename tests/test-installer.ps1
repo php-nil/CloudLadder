@@ -8,7 +8,7 @@
   CLD_NO_LAUNCH）把全部产物重定向到临时目录与测试注册表子键，结束后清理。
 
 .EXAMPLE
-  pwsh -NoProfile -File scripts\test-installer.ps1
+  pwsh -NoProfile -File tests\test-installer.ps1
 #>
 $ErrorActionPreference = 'Stop'
 

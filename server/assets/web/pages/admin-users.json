@@ -1,7 +1,7 @@
 {
   "type": "query-table",
   "id": "usersTable",
-  "source": { "method": "GET", "url": "/__api__/admin/users" },
+  "source": { "method": "GET", "url": "{{CLD_BASE}}/api/admin/users" },
   "props": {
     "title": "用户与权限",
     "pagination": false,
@@ -41,7 +41,7 @@
                 "type": "form",
                 "props": {
                   "initialValues": { "role_mode": "user" },
-                  "api": { "method": "POST", "url": "/__api__/admin/users" },
+                  "api": { "method": "POST", "url": "{{CLD_BASE}}/api/admin/users" },
                   "successMessage": "用户已创建",
                   "onSuccess": [
                     { "type": "invoke", "props": { "component": "usersTable", "command": "reload" } },
@@ -103,7 +103,7 @@
                 "type": "form",
                 "props": {
                   "initialValues": "${record}",
-                  "api": { "method": "PUT", "url": "/__api__/admin/users/${record.id}" },
+                  "api": { "method": "PUT", "url": "{{CLD_BASE}}/api/admin/users/${record.id}" },
                   "successMessage": "已保存",
                   "onSuccess": [
                     { "type": "invoke", "props": { "component": "usersTable", "command": "reload" } },
@@ -169,7 +169,7 @@
               {
                 "type": "request",
                 "props": {
-                  "api": { "method": "DELETE", "url": "/__api__/admin/users/${record.id}" },
+                  "api": { "method": "DELETE", "url": "{{CLD_BASE}}/api/admin/users/${record.id}" },
                   "messages": { "success": "已删除" }
                 }
               },

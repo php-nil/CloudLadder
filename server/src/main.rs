@@ -11,7 +11,10 @@ mod http_logger;
 mod http_utils;
 mod listing;
 mod logger;
+mod m2_api;
+mod routes;
 mod server;
+mod share;
 mod session;
 mod store;
 mod utils;
@@ -144,6 +147,11 @@ fn serve(args: Args, running: Arc<AtomicBool>, store: Store) -> Result<Vec<JoinH
     let port = args.port;
     let tls_config = (args.tls_cert.clone(), args.tls_key.clone());
     let server_handle = Arc::new(Server::init(args, running, store)?);
+    // 启动维护：按保留策略清理过期版本/回收站/上传会话（后台执行，不阻塞监听）。
+    {
+        let files = server_handle.files.clone();
+        tokio::spawn(async move { files.startup_maintenance().await });
+    }
     let mut handles = vec![];
     for bind_addr in addrs.iter() {
         let server_handle = server_handle.clone();
