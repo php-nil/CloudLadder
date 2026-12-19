@@ -22,7 +22,13 @@ $setup = Join-Path $PSScriptRoot '..\dist\CloudLadder-Setup.exe'
 $setup = (Resolve-Path $setup).Path
 $testKey = 'SOFTWARE\CloudLadderInstallerTest\Uninstall'
 
-New-Item -ItemType Directory -Force -Path $desktopDir, $startMenuDir, $localAppData | Out-Null
+New-Item -ItemType Directory -Force -Path $installDir, $desktopDir, $startMenuDir, $localAppData | Out-Null
+# 从源头规范化为长路径：CI 的 TEMP 可能是 8.3 短名（RUNNER~1），
+# 安装器写入注册表/.lnk 的路径会原样保留传入形态，必须统一为长路径才能比较。
+$installDir = (Get-Item -LiteralPath $installDir).FullName
+$desktopDir = (Get-Item -LiteralPath $desktopDir).FullName
+$startMenuDir = (Get-Item -LiteralPath $startMenuDir).FullName
+$localAppData = (Get-Item -LiteralPath $localAppData).FullName
 
 $env:CLD_INSTALL_DIR = $installDir
 $env:CLD_DESKTOP_DIR = $desktopDir

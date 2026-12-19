@@ -215,6 +215,8 @@ fn main() {
             Err(e) => {
                 if !silent {
                     msg(&format!("卸载失败：{e:#}"), true);
+                } else {
+                    eprintln!("卸载失败：{e:#}");
                 }
                 std::process::exit(1);
             }
@@ -592,10 +594,15 @@ fn uninstall(purge_config: bool) -> anyhow::Result<String> {
     }
 
     // 6. 删除安装目录：卸载程序正在目录内运行时无法立即删除，交给 cmd 延迟 2 秒清理
+    // 注意：Rust 的 canonicalize 返回 \\?\ 前缀路径，两侧必须同规范化后再比较；
+    // CI 的 TEMP 可能是 8.3 短路径（RUNNER~1），current_exe 与 env 给出的形态可能不同。
     let self_in_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .map(|parent| parent == dir || parent == dir.canonicalize().unwrap_or_else(|_| dir.clone()))
+        .map(|parent| match (parent.canonicalize(), dir.canonicalize()) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => parent == dir,
+        })
         .unwrap_or(false);
     let mut note = String::new();
     if dir.is_dir() {
