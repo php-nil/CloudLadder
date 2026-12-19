@@ -18,7 +18,7 @@ gateways\smb\.venv\Scripts\python.exe tests\corpus\run_corpus.py `
   --upstream http://127.0.0.1:5011 --only office_open_save,byte_range_locks
 ```
 
-默认 `--gap-log` 为 `tests/corpus/gaps.jsonl`（已被 `.gitignore` 忽略）。
+默认 `--gap-log` 为 `tests/corpus/gaps.jsonl`（已被 `.gitignore` 忽略）；`--report` 产物 `tests/corpus/report.json` 同样已被忽略。
 
 ## 用例约定
 

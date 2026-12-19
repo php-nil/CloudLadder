@@ -19,6 +19,9 @@ tmpshare/
 Thumbs.db
 Desktop.ini
 
+# SMB 回放语料产物
+tests/corpus/report.json
+
 # Python 测试工具缓存
 __pycache__/
 *.pyc
