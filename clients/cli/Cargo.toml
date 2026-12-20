@@ -1,6 +1,6 @@
 [package]
 name = "cld-cli"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 publish = false
 description = "通云梯 (CloudLadder) 跨平台命令行客户端：文件、版本、回收站、分享、分块上传与增量同步"
