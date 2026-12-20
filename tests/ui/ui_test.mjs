@@ -98,17 +98,24 @@ async function main() {
   console.log('inputs:', await evaluate(`JSON.stringify([...document.querySelectorAll('input,button,select,textarea')].map(e=>({tag:e.tagName,type:e.type,name:e.name,text:(e.innerText||e.placeholder||'').trim().slice(0,20)})))`));
   await flush('login page');
 
-  // 2. fill form and submit
-  await evaluate(`(() => {
+  // 2. fill form and submit（轮询等待登录输入框出现，首次渲染可能慢于固定等待）
+  const fillLogin = `(() => {
     const setv = (el, v) => { const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; const setter = Object.getOwnPropertyDescriptor(proto, 'value').set; setter.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); };
     const inputs = [...document.querySelectorAll('input')];
     const u = inputs.find(i => i.type === 'text' || i.type === 'email' || i.name === 'username') || inputs[0];
     const p = inputs.find(i => i.type === 'password') || inputs[1];
+    if (!u || !p) return '';
     setv(u, 'admin'); setv(p, 'admin123');
     const btn = [...document.querySelectorAll('button')].find(b => b.innerText.includes('登录'));
-    if (!btn) return 'no button';
+    if (!btn) return '';
     btn.click(); return 'clicked ' + (u.name||'') + '/' + (p.name||'');
-  })()`).then((v) => console.log('fill+submit:', v));
+  })()`;
+  let fillResult = '';
+  for (let i = 0; i < 50 && !fillResult; i++) {
+    fillResult = await evaluate(fillLogin).catch(() => '');
+    if (!fillResult) await sleep(300);
+  }
+  console.log('fill+submit:', fillResult);
   await sleep(2500);
   console.log('after login url:', await evaluate('location.href'));
   await shot('02-after-login');
@@ -128,16 +135,22 @@ async function main() {
   await goto(BASE + '/.cld/web/#/', 2000);
   const clickBtn = async (text) => evaluate(`(() => { const b = [...document.querySelectorAll('button')].find(b => b.innerText.trim().includes(${JSON.stringify(text)})); if (!b) return 'missing:${text}'; b.click(); return 'clicked:${text}'; })()`);
   console.log('\nclick 新建文件夹:', await clickBtn('新建文件夹'));
-  await sleep(800);
   await shot('07-dialog-mkdir');
   console.log('dialog text:', (await evaluate('document.body.innerText')).slice(-400));
-  await evaluate(`(() => {
+  const fillMkdir = `(() => {
     const setv = (el, v) => { const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; const setter = Object.getOwnPropertyDescriptor(proto, 'value').set; setter.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); };
     const dlg = document.querySelector('[role=dialog], .bud-dialog, dialog') || document.body;
     const inputs = [...dlg.querySelectorAll('input')].filter(i => i.offsetParent !== null);
-    console.log('visible inputs', inputs.length);
-    if (inputs[0]) setv(inputs[0], 'uitest');
-  })()`);
+    if (!inputs[0]) return '';
+    setv(inputs[0], 'uitest');
+    return 'filled';
+  })()`;
+  let mkdirFilled = '';
+  for (let i = 0; i < 50 && !mkdirFilled; i++) {
+    mkdirFilled = await evaluate(fillMkdir).catch(() => '');
+    if (!mkdirFilled) await sleep(300);
+  }
+  console.log('fill mkdir:', mkdirFilled);
   console.log('click 创建/确定:', await clickBtn('创建'), await clickBtn('确定'), await clickBtn('保存'));
   await sleep(1500);
   await shot('08-after-mkdir');

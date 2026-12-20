@@ -56,16 +56,25 @@ async function flush(tag) {
   return errs;
 }
 const SETVAL = `(el, v) => { const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); }`;
+// bob 用户名带随机后缀：脚本可对同一服务端重复执行（重复创建会 400）
+const BOB_USER = 'bob' + String(Date.now()).slice(-6);
+
 async function login(user, pass) {
   await send('Page.navigate', { url: BASE + '/' });
-  await sleep(1500);
-  await ev(`(() => {
+  // 轮询等待登录输入框出现（首次加载渲染可能明显慢于固定 sleep）
+  const fill = `(() => {
     const setv = ${SETVAL};
     const inputs = [...document.querySelectorAll('input')];
-    setv(inputs.find(i => i.type === 'text') || inputs[0], ${JSON.stringify(user)});
-    setv(inputs.find(i => i.type === 'password'), ${JSON.stringify(pass)});
+    const u = inputs.find(i => i.type === 'text') || inputs[0];
+    const p = inputs.find(i => i.type === 'password');
+    if (!u || !p) return false;
+    setv(u, ${JSON.stringify(user)});
+    setv(p, ${JSON.stringify(pass)});
     [...document.querySelectorAll('button')].find(b => b.innerText.includes('登录')).click();
-  })()`);
+    return true;
+  })()`;
+  const ok = await withDialog(fill, 'login', 15000);
+  if (!ok) throw new Error('登录输入框未出现');
   await sleep(2200);
 }
 async function go(hash) { await send('Page.navigate', { url: BASE + '/.cld/web/' + hash }); await sleep(1800); }
@@ -111,6 +120,7 @@ async function main() {
   // ---------- create user via dialog ----------
   await go('#/users');
   check('users page open', (await clickText('新建用户')) === 'ok');
+  // 点击偶发被路由切换吞掉：对话框未出现时重试点击
   const fillUser = `(() => {
     const setv = ${SETVAL};
     const dlg = ${ACTIVE_OVERLAY};
@@ -119,38 +129,42 @@ async function main() {
     const u = inputs.find(i => i.type === 'text');
     const p = inputs.find(i => i.type === 'password');
     if (!u || !p) return false;
-    setv(u, 'bob');
+    setv(u, ${JSON.stringify(BOB_USER)});
     setv(p, 'bob123');
     const ta = [...dlg.querySelectorAll('textarea')].find(t => t.offsetParent !== null);
     if (ta) setv(ta, '/docs:ro\\n/newdir:rw');
     return true;
   })()`;
-  const dialogFilled = await withDialog(fillUser, 'create-user');
+  let dialogFilled = await withDialog(fillUser, 'create-user', 5000);
+  for (let i = 0; !dialogFilled && i < 3; i++) {
+    console.log('retry click 新建用户:', await clickText('新建用户'));
+    dialogFilled = await withDialog(fillUser, 'create-user', 5000);
+  }
   check('create-user dialog filled', dialogFilled);
   await shot('f01-user-dialog');
   console.log('overlay text:', (await overlayText()).replace(/\n+/g, ' | ').slice(0, 200));
   console.log('click 创建:', await clickText('创建', 'overlay'));
   await sleep(1500);
   body = await ev('document.body.innerText');
-  check('user bob appears in table', body.includes('bob') && body.includes('/docs') && body.includes('/newdir'));
+  check('user bob appears in table', body.includes(BOB_USER) && body.includes('/docs') && body.includes('/newdir'));
   await shot('f02-users-after-create');
   const evs1 = await flush('create-user');
   check('no console errors on create user', evs1.filter((e) => !e.includes('409')).length === 0);
 
   // ---------- edit user dialog opens prefilled ----------
-  await clickRowBtn('bob', '编辑');
+  await clickRowBtn(BOB_USER, '编辑');
   const readEdit = `(() => { const dlg = ${ACTIVE_OVERLAY}; if (!dlg) return null; const inputs=[...dlg.querySelectorAll('input')].filter(i=>i.offsetParent!==null); const ta=[...dlg.querySelectorAll('textarea')].find(t=>t.offsetParent!==null); return JSON.stringify({u: inputs.map(i=>i.value), ta: ta ? ta.value : null}); })()`;
   let editVals = '';
   {
     const deadline = Date.now() + 10000;
     while (Date.now() < deadline) {
-      editVals = await ev(readEdit).catch(() => '');
-      if (editVals) break;
+      const v = await ev(readEdit).catch(() => '');
+      if (v) { editVals = v; break; }
       await sleep(300);
     }
   }
   console.log('edit prefill:', editVals);
-  check('edit dialog prefilled', editVals.includes('bob') && editVals.includes('/docs:ro'));
+  check('edit dialog prefilled', editVals.includes(BOB_USER) && editVals.includes('/docs:ro'));
   await shot('f03-user-edit');
   await clickText('取消', 'overlay');
   await sleep(1000);
@@ -202,11 +216,25 @@ async function main() {
   await shot('f08-after-delete');
   await flush('delete');
 
+  // ---------- 环境准备：bob 权限引用的目录与文件（全新服务端上不存在，需先创建） ----------
+  const setup = await ev(`(async () => {
+    const B = ${JSON.stringify(BASE)};
+    const mk = async (path) => (await fetch(B + '/.cld/api/files/mkdir', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }) })).status;
+    const put = async (p) => (await fetch(B + p, { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'text/plain' }, body: 'hello bob' })).status;
+    const m1 = await mk('/docs');
+    const p1 = await put('/docs/a.txt');
+    const m2 = await mk('/newdir');
+    return JSON.stringify({ mkdirDocs: m1, putA: p1, mkdirNewdir: m2 });
+  })()`);
+  console.log('setup docs/newdir:', setup);
+  check('setup created docs & newdir', /"mkdirDocs":(200|201|409)/.test(setup) && /"putA":(200|201)/.test(setup) && /"mkdirNewdir":(200|201|409)/.test(setup));
+  await flush('setup');
+
   // ---------- logout, login bob (non-admin) ----------
   await clickText('退出登录');
   await sleep(1800);
   check('logout returns to login', (await ev('document.body.innerText')).includes('登录'));
-  await login('bob', 'bob123');
+  await login(BOB_USER, 'bob123');
   body = await ev('document.body.innerText');
   check('bob has no admin nav', !body.includes('用户与权限') && !body.includes('操作日志') && body.includes('文件'));
   check('bob root list shows docs & newdir', body.includes('docs') && body.includes('newdir'));
