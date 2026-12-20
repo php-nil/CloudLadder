@@ -1,4 +1,4 @@
-// Web UI interaction flows test (create user, upload, rename, delete, non-admin view)
+// Web UI 交互流测试（RBAC 角色与权限、用户多角色与个人附加权限、文件上传改名删除、非管理员视角）
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -56,8 +56,27 @@ async function flush(tag) {
   return errs;
 }
 const SETVAL = `(el, v) => { const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); }`;
-// bob 用户名带随机后缀：脚本可对同一服务端重复执行（重复创建会 400）
-const BOB_USER = 'bob' + String(Date.now()).slice(-6);
+// 随机后缀：脚本可对同一服务端重复执行（重复用户名/角色名会 409）
+const SUFFIX = String(Date.now()).slice(-6);
+const BOB_USER = 'bob' + SUFFIX;
+const ROLE_NAME = '权限组' + SUFFIX.slice(-4);
+
+async function waitFor(expr, label, timeout = 8000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const v = await ev(expr).catch(() => null);
+    if (v) return v;
+    await sleep(150);
+  }
+  console.log(`WARN waitFor timeout: ${label}`);
+  return null;
+}
+async function clickTop(sel) {
+  return ev(`(() => { const ov=[...document.querySelectorAll('.overlay')].pop(); if(!ov) return 'no-overlay'; const el=ov.querySelector(${JSON.stringify(sel)}); if(!el) return 'missing:${sel}'; el.click(); return 'ok'; })()`);
+}
+async function setTop(sel, val) {
+  return ev(`(() => { const ov=[...document.querySelectorAll('.overlay')].pop(); if(!ov) return 'no-overlay'; const el=ov.querySelector(${JSON.stringify(sel)}); if(!el) return 'missing:${sel}'; const setv=${SETVAL}; setv(el, ${JSON.stringify(val)}); return 'ok'; })()`);
+}
 
 async function login(user, pass) {
   await send('Page.navigate', { url: BASE + '/' });
@@ -92,12 +111,11 @@ async function withDialog(fillBody, tag = 'dialog', timeoutMs = 10000) {
   console.log(`WARN ${tag}: 等待对话框输入超时`);
   return false;
 }
-// 活动弹层定位（不带 document.body 兜底，未打开时返回 null 便于轮询）
+// 活动弹层定位（Budding 弹窗；RBAC 原生模块用 .overlay）
 const ACTIVE_OVERLAY = `(document.querySelector('.bud-layer-shell.v-overlay--active') || [...document.querySelectorAll('.v-overlay--active')].pop() || null)`;
 async function clickRowBtn(rowText, btnText) {
   return ev(`(() => { const rows = [...document.querySelectorAll('tr')].filter(r => r.offsetParent !== null && r.innerText.includes(${JSON.stringify(rowText)})); if (!rows.length) return 'no-row:${rowText}'; const b = [...rows[rows.length - 1].querySelectorAll('button,a')].find(e => e.innerText.trim() === ${JSON.stringify(btnText)}); if (!b) return 'no-btn:${btnText}'; b.click(); return 'ok'; })()`);
 }
-async function overlayText() { return ev(`(document.querySelector('.bud-layer-shell.v-overlay--active') || [...document.querySelectorAll('.v-overlay--active')].pop() || document.body).innerText`); }
 
 async function main() {
   ws = new WebSocket(await getPageWs());
@@ -115,61 +133,125 @@ async function main() {
   // ---------- admin login ----------
   await login('admin', 'admin123');
   let body = await ev('document.body.innerText');
-  check('admin login sees 用户与权限 nav', body.includes('用户与权限'));
+  check('admin login sees 角色与权限 & 用户管理 nav', body.includes('角色与权限') && body.includes('用户管理') && !body.includes('用户与权限'));
 
-  // ---------- create user via dialog ----------
+  // ---------- 环境准备：bob 权限引用的目录与文件（全新服务端上不存在，需先创建） ----------
+  const setup = await ev(`(async () => {
+    const B = ${JSON.stringify(BASE)};
+    const mk = async (path) => (await fetch(B + '/.cld/api/files/mkdir', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }) })).status;
+    const put = async (p) => (await fetch(B + p, { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'text/plain' }, body: 'hello bob' })).status;
+    const m1 = await mk('/docs');
+    const p1 = await put('/docs/a.txt');
+    const m2 = await mk('/newdir');
+    const m3 = await mk('/private');
+    return JSON.stringify({ mkdirDocs: m1, putA: p1, mkdirNewdir: m2, mkdirPrivate: m3 });
+  })()`);
+  console.log('setup docs/newdir/private:', setup);
+  check('setup created docs & newdir & private', /"mkdirDocs":(200|201|409)/.test(setup) && /"putA":(200|201)/.test(setup) && /"mkdirNewdir":(200|201|409)/.test(setup) && /"mkdirPrivate":(200|201|409)/.test(setup));
+  await flush('setup');
+
+  // ---------- roles: create role with directory picker + manual input validation ----------
+  await go('#/roles');
+  check('roles page open with built-in cards', !!(await waitFor(`document.querySelectorAll('.role-card[data-role]').length >= 2`, 'roles cards')));
+  await shot('r01-roles-page');
+  console.log('click 新建角色:', await clickText('新建角色'));
+  check('role drawer opened', !!(await waitFor(`!!document.querySelector('.overlay .drawer #roleName')`, 'role drawer')));
+  await setTop('#roleName', ROLE_NAME);
+  await setTop('#roleDesc', 'UI 自动化测试角色');
+  // 目录选择器：勾选 /docs（默认只读）
+  console.log('open dir picker:', await clickTop('[data-act="pick"]'));
+  const treeLoaded = !!(await waitFor(`!!document.querySelector('.overlay .modal #pickerTree .tree-row[data-path="/docs"]')`, 'dir picker tree'));
+  check('dir picker lists /docs from server tree', treeLoaded);
+  await ev(`document.querySelector('.overlay .modal .tree-row[data-path="/docs"]').click()`);
+  await sleep(150);
+  check('picker shows selection count', (await ev(`document.querySelector('.overlay .modal #pickerAdd').innerText`)).includes('1'));
+  await shot('r02-dir-picker');
+  await clickTop('#pickerAdd');
+  check('picker added /docs rule', !!(await waitFor(`document.querySelectorAll('.overlay .drawer .perm-row').length === 1`, 'one perm row')));
+
+  // 手动输入：不存在的目录被前端拦截
+  await clickTop('[data-act="manual"]');
+  check('manual input shown', !!(await waitFor(`!!document.querySelector('.overlay .drawer #manualPathInput')`, 'manual input')));
+  await setTop('#manualPathInput', '/not_exist_dir');
+  await clickTop('[data-mact="add"]');
+  const manualErr = await waitFor(`(document.querySelector('.overlay .drawer #manualErrBox') || {}).innerText || ''`, 'manual error');
+  check('manual nonexistent dir rejected', !!(manualErr && manualErr.includes('目录不存在')), String(manualErr || '').slice(0, 50));
+  await shot('r03-manual-error');
+  // 手动输入有效目录 /newdir 并设为读写
+  await setTop('#manualPathInput', '/newdir');
+  await ev(`document.querySelector('.overlay .drawer [data-mact="mperm"][data-v="rw"]').click()`);
+  await clickTop('[data-mact="add"]');
+  check('manual added /newdir rule', !!(await waitFor(`document.querySelectorAll('.overlay .drawer .perm-row').length === 2`, 'two perm rows')));
+  const rowsTxt = await ev(`[...document.querySelectorAll('.overlay .drawer .perm-row')].map(r => r.innerText.replace(/\\s+/g, ' ')).join(' || ')`);
+  console.log('role perm rows:', rowsTxt);
+  check('role rules show /docs ro + /newdir rw', rowsTxt.includes('docs') && rowsTxt.includes('newdir') && rowsTxt.includes('可浏览与下载') && rowsTxt.includes('可浏览、上传'));
+  await shot('r04-role-editor');
+  await clickTop('#roleSave');
+  check('role drawer closed after save', !!(await waitFor(`!document.querySelector('.overlay .drawer')`, 'role drawer closed')));
+  check('new role card appears', !!(await waitFor(`[...document.querySelectorAll('.role-card[data-role]')].some(c => c.innerText.includes(${JSON.stringify(ROLE_NAME)}))`, 'role card')));
+  await shot('r05-roles-after-create');
+  await flush('roles');
+
+  // ---------- users: create bob with multi-role + preview ----------
   await go('#/users');
-  check('users page open', (await clickText('新建用户')) === 'ok');
-  // 点击偶发被路由切换吞掉：对话框未出现时重试点击
-  const fillUser = `(() => {
-    const setv = ${SETVAL};
-    const dlg = ${ACTIVE_OVERLAY};
-    if (!dlg) return false;
-    const inputs = [...dlg.querySelectorAll('input')].filter(i => i.offsetParent !== null);
-    const u = inputs.find(i => i.type === 'text');
-    const p = inputs.find(i => i.type === 'password');
-    if (!u || !p) return false;
-    setv(u, ${JSON.stringify(BOB_USER)});
-    setv(p, 'bob123');
-    const ta = [...dlg.querySelectorAll('textarea')].find(t => t.offsetParent !== null);
-    if (ta) setv(ta, '/docs:ro\\n/newdir:rw');
-    return true;
-  })()`;
-  let dialogFilled = await withDialog(fillUser, 'create-user', 5000);
-  for (let i = 0; !dialogFilled && i < 3; i++) {
-    console.log('retry click 新建用户:', await clickText('新建用户'));
-    dialogFilled = await withDialog(fillUser, 'create-user', 5000);
-  }
-  check('create-user dialog filled', dialogFilled);
-  await shot('f01-user-dialog');
-  console.log('overlay text:', (await overlayText()).replace(/\n+/g, ' | ').slice(0, 200));
-  console.log('click 创建:', await clickText('创建', 'overlay'));
-  await sleep(1500);
-  body = await ev('document.body.innerText');
-  check('user bob appears in table', body.includes(BOB_USER) && body.includes('/docs') && body.includes('/newdir'));
-  await shot('f02-users-after-create');
-  const evs1 = await flush('create-user');
-  check('no console errors on create user', evs1.filter((e) => !e.includes('409')).length === 0);
+  check('users page open', !!(await waitFor(`!!document.querySelector('#usersTbody tr')`, 'users table')));
+  console.log('click 新建用户:', await clickText('新建用户'));
+  check('new user modal opened', !!(await waitFor(`!!document.querySelector('.overlay .modal #newUsername')`, 'new user modal')));
+  await setTop('#newUsername', BOB_USER);
+  await setTop('#newPassword', 'bob123');
+  // 勾选刚创建的角色（默认选中普通成员）
+  await ev(`(() => { const r=[...document.querySelectorAll('.overlay .modal .role-check')].find(r=>r.innerText.includes(${JSON.stringify(ROLE_NAME)})); if(!r) return 'missing'; r.querySelector('input').click(); return 'ok'; })()`);
+  await sleep(200);
+  const newPrev = await ev(`document.querySelector('.overlay .modal #newPreviewChips').innerText.replace(/\\s+/g, ' ')`);
+  console.log('new user preview chips:', newPrev);
+  check('new user preview merges role perms', newPrev.includes('/docs') && newPrev.includes('/newdir'));
+  await shot('r06-new-user');
+  await clickTop('#newUserCreate');
+  check('new user modal closed', !!(await waitFor(`!document.querySelector('.overlay .modal')`, 'new user modal closed')));
+  check('user row appears with role', !!(await waitFor(`[...document.querySelectorAll('#usersTbody tr')].some(r => r.innerText.includes(${JSON.stringify(BOB_USER)}) && r.innerText.includes(${JSON.stringify(ROLE_NAME)}))`, 'bob row')));
+  await shot('r07-users-after-create');
+  await flush('create-user');
 
-  // ---------- edit user dialog opens prefilled ----------
-  await clickRowBtn(BOB_USER, '编辑');
-  const readEdit = `(() => { const dlg = ${ACTIVE_OVERLAY}; if (!dlg) return null; const inputs=[...dlg.querySelectorAll('input')].filter(i=>i.offsetParent!==null); const ta=[...dlg.querySelectorAll('textarea')].find(t=>t.offsetParent!==null); return JSON.stringify({u: inputs.map(i=>i.value), ta: ta ? ta.value : null}); })()`;
-  let editVals = '';
-  {
-    const deadline = Date.now() + 10000;
-    while (Date.now() < deadline) {
-      const v = await ev(readEdit).catch(() => '');
-      if (v) { editVals = v; break; }
-      await sleep(300);
-    }
-  }
-  console.log('edit prefill:', editVals);
-  check('edit dialog prefilled', editVals.includes(BOB_USER) && editVals.includes('/docs:ro'));
-  await shot('f03-user-edit');
-  await clickText('取消', 'overlay');
-  await sleep(1000);
-  console.log('overlay after cancel:', await ev(`document.querySelector('.bud-layer-shell.v-overlay--active') ? 'still-open' : 'closed'`));
+  // ---------- edit user: prefilled roles/preview + direct permission ----------
+  const bobUserId = await ev(`(() => { const r=[...document.querySelectorAll('#usersTbody tr')].find(r=>r.innerText.includes(${JSON.stringify(BOB_USER)})); return r ? r.getAttribute('data-user') : ''; })()`);
+  console.log('click edit user:', await ev(`(() => { const b=document.querySelector('[data-user="${bobUserId}"] [data-uact="edit"]'); if(!b) return 'missing'; b.click(); return 'ok'; })()`));
+  const editOpen = !!(await waitFor(`!!document.querySelector('.overlay .drawer #userPreview')`, 'user drawer'));
+  check('edit user drawer opened', editOpen);
+  const editInfo = await ev(`JSON.stringify((() => { const ov=document.querySelector('.overlay .drawer'); const checked=[...ov.querySelectorAll('.role-check')].filter(r=>r.querySelector('input').checked).map(r=>r.querySelector('.role-check-title').innerText.replace(/\\s+/g,' ')); const uname=[...ov.querySelectorAll('input')].find(i=>i.value && i.readOnly)?.value || ''; return { uname, checked, prev: ov.querySelector('#userPreview .perm-chips').innerText }; })())`);
+  console.log('edit prefill:', editInfo);
+  const ei = JSON.parse(editInfo);
+  check('edit drawer prefilled with roles & effective preview', ei.uname === BOB_USER && ei.checked.some((x) => x.includes(ROLE_NAME)) && ei.checked.some((x) => x.includes('普通成员')) && ei.prev.includes('/docs') && ei.prev.includes('/newdir'));
+  await shot('r08-user-editor');
+  // 个人附加权限：手动添加 /private（只读）
+  await ev(`document.querySelector('.overlay .drawer #advToggle').click()`);
+  await ev(`document.querySelector('.overlay .drawer #advBox [data-act="manual"]').click()`);
+  check('direct perm manual input shown', !!(await waitFor(`!!document.querySelector('.overlay .drawer #advBox #manualPathInput')`, 'direct manual input')));
+  await setTop('#advBox #manualPathInput', '/private');
+  await ev(`(() => { const box=document.querySelector('.overlay .drawer #advBox'); box.querySelector('[data-mact="add"]').click(); })()`);
+  check('preview includes direct /private', !!(await waitFor(`document.querySelector('.overlay .drawer #userPreview .perm-chips').innerText.includes('/private')`, 'direct perm preview')));
+  await shot('r09-user-editor-direct');
+  await clickTop('#userSave');
+  check('user drawer closed after save', !!(await waitFor(`!document.querySelector('.overlay .drawer')`, 'user drawer closed')));
+  await sleep(600);
+  const apiBob = await ev(`fetch('/.cld/api/admin/users',{credentials:'same-origin'}).then(r=>r.json()).then(j=>{const u=j.data.items.find(x=>x.username===${JSON.stringify(BOB_USER)}); return JSON.stringify({roles:u.roles.map(r=>r.name), perms:u.perms, eff:u.effective_perms});})`);
+  console.log('bob api:', apiBob);
+  const bj = JSON.parse(apiBob);
+  check('bob persists direct perm & effective union', bj.roles.includes(ROLE_NAME) && bj.roles.includes('普通成员') && bj.perms.some((p) => p.path === '/private' && p.perm === 'ro') && bj.eff.some((r) => r.path === '/docs' && r.perm === 'ro') && bj.eff.some((r) => r.path === '/newdir' && r.perm === 'rw') && bj.eff.some((r) => r.path === '/private' && r.sources.includes('direct')));
+  await shot('r10-users-after-edit');
   await flush('edit-user');
+
+  // ---------- 最后一名管理员保护：编辑 admin 移除系统管理员角色被拦截 ----------
+  const adminUserId = await ev(`(() => { const r=[...document.querySelectorAll('#usersTbody tr')].find(r=>r.innerText.includes('admin')); return r ? r.getAttribute('data-user') : ''; })()`);
+  await ev(`document.querySelector('[data-user="${adminUserId}"] [data-uact="edit"]').click()`);
+  check('admin edit drawer opened', !!(await waitFor(`!!document.querySelector('.overlay .drawer #userPreview')`, 'admin edit drawer')));
+  const adminRoleId = await ev(`(() => { const r=[...document.querySelectorAll('.overlay .drawer .role-check')].find(r=>r.innerText.includes('系统管理员')); return r ? r.getAttribute('data-role-id') : ''; })()`);
+  await ev(`document.querySelector('.overlay .drawer [data-role-check="${adminRoleId}"]').click()`);
+  await clickTop('#userSave');
+  const adminErr = await waitFor(`(document.querySelector('.overlay .drawer #userRoleErr') || {}).innerText || ''`, 'last admin error');
+  check('last admin role removal blocked inline', !!(adminErr && adminErr.includes('至少保留一名管理员')), String(adminErr || '').slice(0, 40));
+  await clickTop('[data-drawer-cancel]');
+  check('admin edit drawer closed without save', !!(await waitFor(`!document.querySelector('.overlay .drawer')`, 'admin drawer closed')));
+  await flush('last-admin');
 
   // ---------- files: upload ----------
   await go('#/');
@@ -216,27 +298,13 @@ async function main() {
   await shot('f08-after-delete');
   await flush('delete');
 
-  // ---------- 环境准备：bob 权限引用的目录与文件（全新服务端上不存在，需先创建） ----------
-  const setup = await ev(`(async () => {
-    const B = ${JSON.stringify(BASE)};
-    const mk = async (path) => (await fetch(B + '/.cld/api/files/mkdir', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }) })).status;
-    const put = async (p) => (await fetch(B + p, { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'text/plain' }, body: 'hello bob' })).status;
-    const m1 = await mk('/docs');
-    const p1 = await put('/docs/a.txt');
-    const m2 = await mk('/newdir');
-    return JSON.stringify({ mkdirDocs: m1, putA: p1, mkdirNewdir: m2 });
-  })()`);
-  console.log('setup docs/newdir:', setup);
-  check('setup created docs & newdir', /"mkdirDocs":(200|201|409)/.test(setup) && /"putA":(200|201)/.test(setup) && /"mkdirNewdir":(200|201|409)/.test(setup));
-  await flush('setup');
-
   // ---------- logout, login bob (non-admin) ----------
   await clickText('退出登录');
   await sleep(1800);
   check('logout returns to login', (await ev('document.body.innerText')).includes('登录'));
   await login(BOB_USER, 'bob123');
   body = await ev('document.body.innerText');
-  check('bob has no admin nav', !body.includes('用户与权限') && !body.includes('操作日志') && body.includes('文件'));
+  check('bob has no admin nav', !body.includes('角色与权限') && !body.includes('用户管理') && !body.includes('操作日志') && body.includes('文件'));
   check('bob root list shows docs & newdir', body.includes('docs') && body.includes('newdir'));
   await shot('f09-bob-files');
   await go('#/?path=/docs');
@@ -248,6 +316,10 @@ async function main() {
   body = await ev('document.body.innerText');
   check('bob writable on /newdir', body.includes('新建文件夹') && !body.includes('只读权限'));
   await shot('f11-bob-rw');
+  // 非管理员直接访问管理路由不展示管理内容
+  await go('#/roles');
+  body = await ev('document.body.innerText');
+  check('non-admin cannot open roles page', !body.includes('新建角色') && !body.includes('角色定义目录访问权限'));
   await flush('bob');
 
   ws.close(); chrome.kill();

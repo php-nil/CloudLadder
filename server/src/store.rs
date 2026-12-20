@@ -13,7 +13,7 @@ pub fn now_ts() -> i64 {
         .unwrap_or(0)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermInfo {
     pub path: String,
     pub perm: String, // "ro" | "rw"
@@ -26,6 +26,49 @@ pub struct UserInfo {
     pub is_admin: bool,
     pub perms: Vec<PermInfo>,
     pub created_at: i64,
+}
+
+/// 角色摘要（用户所属角色、接口返回）。
+#[derive(Debug, Clone, Serialize)]
+pub struct RoleSummary {
+    pub id: i64,
+    pub name: String,
+    pub builtin_key: Option<String>,
+}
+
+/// 角色信息（含目录权限与成员数）。
+#[derive(Debug, Clone, Serialize)]
+pub struct RoleInfo {
+    pub id: i64,
+    pub name: String,
+    pub description: String,
+    pub builtin_key: Option<String>,
+    pub permissions: Vec<PermInfo>,
+    pub member_count: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// 最小用户引用（角色成员列表）。
+#[derive(Debug, Clone, Serialize)]
+pub struct UserRef {
+    pub id: i64,
+    pub username: String,
+}
+
+/// 合并后的有效权限规则：同路径取更宽（rw > ro），`sources` 记录来源（`role:<id>` / `direct`）。
+#[derive(Debug, Clone, Serialize)]
+pub struct EffectiveRule {
+    pub path: String,
+    pub perm: String,
+    pub sources: Vec<String>,
+}
+
+/// 用户有效权限：管理员角色返回 `admin=true`（规则由鉴权层注入根目录读写）。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct EffectivePerms {
+    pub admin: bool,
+    pub rules: Vec<EffectiveRule>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -165,8 +208,9 @@ pub struct Store {
 
 /// 当前数据库结构版本（写入 `PRAGMA user_version`）。
 /// 1 = 基线（users/perms/sessions/logs/meta）；2 = M2 功能表（版本/回收站/共享/上传会话/配额/设备/变更日志）；
-/// 3 = 文件归属索引 file_owners（配额用量统计与用户维度归属）。
-pub const SCHEMA_VERSION: i64 = 3;
+/// 3 = 文件归属索引 file_owners（配额用量统计与用户维度归属）；
+/// 4 = 角色与权限（roles/role_perms/user_roles；存量用户按 is_admin 映射到内置角色）。
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// M2 功能表。所有表在 v2 一次性建好，各功能按需接入；表结构稳定后再单独演进。
 const M2_SCHEMA: &str = r#"
@@ -282,6 +326,41 @@ CREATE TABLE IF NOT EXISTS file_owners (
 CREATE INDEX IF NOT EXISTS idx_file_owners_owner ON file_owners(owner);
 "#;
 
+/// v4：角色维度（RBAC）。`perms` 表保留为「个人附加权限」；内置角色 admin/member 承担默认授权，
+/// 用户可多角色（有效权限取并集，同路径取宽），`users.is_admin` 作为 admin 角色成员关系的冗余缓存同步维护。
+const M4_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS roles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    description TEXT NOT NULL DEFAULT '',
+    builtin_key TEXT UNIQUE,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS role_perms (
+    role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    perm TEXT NOT NULL CHECK(perm IN ('ro','rw')),
+    PRIMARY KEY(role_id, path)
+);
+CREATE TABLE IF NOT EXISTS user_roles (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+    PRIMARY KEY(user_id, role_id)
+);
+CREATE INDEX IF NOT EXISTS idx_user_roles_role ON user_roles(role_id);
+"#;
+
+/// 内置系统角色说明（初始数据）。
+pub const BUILTIN_ROLE_ADMIN: &str = "admin";
+pub const BUILTIN_ROLE_MEMBER: &str = "member";
+const BUILTIN_ADMIN_NAME: &str = "系统管理员";
+const BUILTIN_ADMIN_DESC: &str =
+    "拥有全部目录的读写权限，并可进入管理后台管理用户、角色与系统设置。";
+const BUILTIN_MEMBER_NAME: &str = "普通成员";
+const BUILTIN_MEMBER_DESC: &str =
+    "新建用户的默认角色。可在此设置全员默认的目录权限，再为部门单独建立角色。";
+
 /// 按 `PRAGMA user_version` 增量迁移到 `SCHEMA_VERSION`。
 /// 旧库（没有 user_version 或较早版本）只补建缺失的表，不改动既有数据。
 fn migrate(conn: &Connection) -> Result<()> {
@@ -299,9 +378,87 @@ fn migrate(conn: &Connection) -> Result<()> {
         if version < 3 {
             tx.execute_batch(M3_SCHEMA)?;
         }
+        if version < 4 {
+            migrate_v4(&tx)?;
+        }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
     }
+    Ok(())
+}
+
+/// v3 → v4：建角色表、写入内置角色、把存量用户按 is_admin 归入 admin/member 角色。
+/// 幂等：已存在的内置角色复用，只为尚无任何角色的用户补默认角色（`perms` 原样保留为个人附加权限）。
+fn migrate_v4(tx: &Connection) -> Result<()> {
+    tx.execute_batch(M4_SCHEMA)?;
+    let now = now_ts();
+    let admin_role = ensure_builtin_role(
+        tx,
+        BUILTIN_ROLE_ADMIN,
+        BUILTIN_ADMIN_NAME,
+        BUILTIN_ADMIN_DESC,
+        now,
+    )?;
+    let member_role = ensure_builtin_role(
+        tx,
+        BUILTIN_ROLE_MEMBER,
+        BUILTIN_MEMBER_NAME,
+        BUILTIN_MEMBER_DESC,
+        now,
+    )?;
+    let rows: Vec<(i64, i64)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, is_admin FROM users WHERE id NOT IN (SELECT user_id FROM user_roles)",
+        )?;
+        let mapped = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        mapped
+    };
+    for (user_id, is_admin) in rows {
+        let role_id = if is_admin != 0 { admin_role } else { member_role };
+        tx.execute(
+            "INSERT OR IGNORE INTO user_roles(user_id, role_id) VALUES(?1, ?2)",
+            params![user_id, role_id],
+        )?;
+    }
+    sync_is_admin(tx)?;
+    Ok(())
+}
+
+fn ensure_builtin_role(
+    tx: &Connection,
+    key: &str,
+    name: &str,
+    description: &str,
+    now: i64,
+) -> Result<i64> {
+    if let Some(id) = tx
+        .query_row(
+            "SELECT id FROM roles WHERE builtin_key = ?1",
+            params![key],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+    {
+        return Ok(id);
+    }
+    tx.execute(
+        "INSERT INTO roles(name, description, builtin_key, created_at, updated_at) VALUES(?1, ?2, ?3, ?4, ?4)",
+        params![name, description, key, now],
+    )?;
+    Ok(tx.last_insert_rowid())
+}
+
+/// 把 `users.is_admin` 同步为“是否属于 admin 内置角色”。所有角色成员/用户角色写操作后调用。
+fn sync_is_admin(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "UPDATE users SET is_admin = CASE WHEN EXISTS (
+             SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+             WHERE ur.user_id = users.id AND r.builtin_key = 'admin'
+         ) THEN 1 ELSE 0 END",
+        [],
+    )?;
     Ok(())
 }
 
@@ -419,6 +576,19 @@ impl Store {
     }
 
     pub fn create_user(&self, username: &str, password: &str, is_admin: bool, perms: &[PermInfo]) -> Result<UserInfo> {
+        self.create_user_with_roles(username, password, None, is_admin, perms)
+    }
+
+    /// 创建用户并显式指定角色（`role_ids` 优先于 `is_admin`）。
+    /// `role_ids=None` 时按旧语义分配：管理员 → admin 角色，否则 → member 角色。
+    pub fn create_user_with_roles(
+        &self,
+        username: &str,
+        password: &str,
+        role_ids: Option<&[i64]>,
+        is_admin: bool,
+        perms: &[PermInfo],
+    ) -> Result<UserInfo> {
         let username = username.trim();
         if username.is_empty() {
             bail!("用户名不能为空");
@@ -429,25 +599,64 @@ impl Store {
         if username.contains(':') || username.contains('@') {
             bail!("用户名不能包含 : 或 @");
         }
+        let perms = normalize_perm_list(perms)?;
         let hash = hash_password(password)?;
         let conn = self.lock();
+        let role_ids: Vec<i64> = match role_ids {
+            Some(ids) => {
+                let mut v: Vec<i64> = Vec::new();
+                for id in ids {
+                    if !v.contains(id) {
+                        v.push(*id);
+                    }
+                }
+                if v.is_empty() {
+                    bail!("请至少为该用户分配一个角色");
+                }
+                for id in &v {
+                    if !role_exists(&conn, *id)? {
+                        bail!("角色不存在: {id}");
+                    }
+                }
+                v
+            }
+            None => {
+                let key = if is_admin { BUILTIN_ROLE_ADMIN } else { BUILTIN_ROLE_MEMBER };
+                let id = builtin_role_id(&conn, key)?
+                    .ok_or_else(|| anyhow!("内置角色缺失: {key}"))?;
+                vec![id]
+            }
+        };
         let now = now_ts();
-        conn.execute(
-            "INSERT INTO users(username, password_hash, is_admin, created_at) VALUES(?1, ?2, ?3, ?4)",
-            params![username, hash, is_admin as i64, now],
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO users(username, password_hash, is_admin, created_at) VALUES(?1, ?2, 0, ?3)",
+            params![username, hash, now],
         )
-        .map_err(|e| anyhow!("创建用户失败: {e}"))?;
-        let id = conn.last_insert_rowid();
-        for p in perms {
-            let perm = normalize_perm(&p.perm)?;
-            let path = normalize_perm_path(&p.path)?;
-            conn.execute(
-                "INSERT OR REPLACE INTO perms(user_id, path, perm) VALUES(?1, ?2, ?3)",
-                params![id, path, perm],
+        .map_err(|e| {
+            if e.to_string().contains("UNIQUE") {
+                anyhow!("用户名已存在")
+            } else {
+                anyhow!("创建用户失败: {e}")
+            }
+        })?;
+        let id = tx.last_insert_rowid();
+        for rid in &role_ids {
+            tx.execute(
+                "INSERT OR IGNORE INTO user_roles(user_id, role_id) VALUES(?1, ?2)",
+                params![id, rid],
             )?;
         }
-        let perms = Self::load_perms(&conn, id);
-        Ok(UserInfo { id, username: username.to_string(), is_admin, perms, created_at: now })
+        sync_is_admin(&tx)?;
+        for p in &perms {
+            tx.execute(
+                "INSERT OR REPLACE INTO perms(user_id, path, perm) VALUES(?1, ?2, ?3)",
+                params![id, p.path, p.perm],
+            )?;
+        }
+        tx.commit()?;
+        drop(conn);
+        self.get_user_by_id(id).ok_or_else(|| anyhow!("创建用户失败"))
     }
 
     pub fn get_user(&self, username: &str) -> Option<UserInfo> {
@@ -512,6 +721,8 @@ impl Store {
         Ok(out)
     }
 
+    /// 兼容包装：不带显式角色集合（仅测试与旧调用方使用）。
+    #[allow(dead_code)]
     pub fn update_user(
         &self,
         id: i64,
@@ -519,47 +730,141 @@ impl Store {
         is_admin: Option<bool>,
         perms: Option<&[PermInfo]>,
     ) -> Result<UserInfo> {
+        self.update_user_with_roles(id, password, is_admin, perms, None)
+    }
+
+    /// 更新用户（密码 / 旧语义管理员开关 / 个人附加权限 / 显式角色集合）。
+    /// - `role_ids=Some`：按集合全量替换用户角色（优先级最高，忽略 `is_admin`）；
+    /// - `role_ids=None, is_admin=Some`：旧字段兼容，只增删 admin 角色（降级后无角色则回到 member）；
+    /// - `perms` 表示个人附加权限（`None` 表示不改）。
+    pub fn update_user_with_roles(
+        &self,
+        id: i64,
+        password: Option<&str>,
+        is_admin: Option<bool>,
+        perms: Option<&[PermInfo]>,
+        role_ids: Option<&[i64]>,
+    ) -> Result<UserInfo> {
         let conn = self.lock();
-        let exists: Option<i64> = conn
+        let existing: Option<i64> = conn
             .query_row("SELECT id FROM users WHERE id = ?1", params![id], |r| r.get(0))
             .optional()?;
-        if exists.is_none() {
+        if existing.is_none() {
             bail!("用户不存在");
         }
         if let Some(pw) = password {
             if pw.len() < 4 {
                 bail!("密码至少 4 位");
             }
-            let hash = hash_password(pw)?;
-            conn.execute("UPDATE users SET password_hash = ?1 WHERE id = ?2", params![hash, id])?;
-            // 修改密码后使旧会话失效
-            conn.execute("DELETE FROM sessions WHERE user_id = ?1", params![id])?;
         }
-        if let Some(admin) = is_admin {
-            conn.execute("UPDATE users SET is_admin = ?1 WHERE id = ?2", params![admin as i64, id])?;
+        let perms_norm = match perms {
+            Some(p) => Some(normalize_perm_list(p)?),
+            None => None,
+        };
+        let current_roles: Vec<i64> = user_role_ids_conn(&conn, id)?;
+        let admin_role = builtin_role_id(&conn, BUILTIN_ROLE_ADMIN)?;
+        let new_roles: Option<Vec<i64>> = if let Some(ids) = role_ids {
+            let mut v: Vec<i64> = Vec::new();
+            for rid in ids {
+                if !v.contains(rid) {
+                    v.push(*rid);
+                }
+            }
+            if v.is_empty() {
+                bail!("请至少为该用户分配一个角色");
+            }
+            for rid in &v {
+                if !role_exists(&conn, *rid)? {
+                    bail!("角色不存在: {rid}");
+                }
+            }
+            Some(v)
+        } else if let Some(flag) = is_admin {
+            let admin_id = admin_role.ok_or_else(|| anyhow!("内置角色缺失: admin"))?;
+            let mut v = current_roles.clone();
+            if flag {
+                if !v.contains(&admin_id) {
+                    v.push(admin_id);
+                }
+            } else {
+                v.retain(|x| *x != admin_id);
+                if v.is_empty() {
+                    let member_id = builtin_role_id(&conn, BUILTIN_ROLE_MEMBER)?
+                        .ok_or_else(|| anyhow!("内置角色缺失: member"))?;
+                    v.push(member_id);
+                }
+            }
+            Some(v)
+        } else {
+            None
+        };
+        if let (Some(aid), Some(nr)) = (admin_role, new_roles.as_ref()) {
+            let was_admin = current_roles.contains(&aid);
+            let will_admin = nr.contains(&aid);
+            if was_admin && !will_admin {
+                let cnt: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM user_roles WHERE role_id = ?1",
+                    params![aid],
+                    |r| r.get(0),
+                )?;
+                if cnt <= 1 {
+                    bail!("至少保留一名管理员");
+                }
+            }
         }
-        if let Some(perms) = perms {
-            conn.execute("DELETE FROM perms WHERE user_id = ?1", params![id])?;
-            for p in perms {
-                let perm = normalize_perm(&p.perm)?;
-                let path = normalize_perm_path(&p.path)?;
-                conn.execute(
+        let pw_hash = match password {
+            Some(pw) => Some(hash_password(pw)?),
+            None => None,
+        };
+        let tx = conn.unchecked_transaction()?;
+        if let Some(hash) = pw_hash {
+            tx.execute("UPDATE users SET password_hash = ?1 WHERE id = ?2", params![hash, id])?;
+            // 修改密码后使该用户旧网页会话失效
+            tx.execute("DELETE FROM sessions WHERE user_id = ?1", params![id])?;
+        }
+        if let Some(nr) = new_roles.as_ref() {
+            tx.execute("DELETE FROM user_roles WHERE user_id = ?1", params![id])?;
+            for rid in nr {
+                tx.execute(
+                    "INSERT OR IGNORE INTO user_roles(user_id, role_id) VALUES(?1, ?2)",
+                    params![id, rid],
+                )?;
+            }
+            sync_is_admin(&tx)?;
+        }
+        if let Some(np) = perms_norm.as_ref() {
+            tx.execute("DELETE FROM perms WHERE user_id = ?1", params![id])?;
+            for p in np {
+                tx.execute(
                     "INSERT OR REPLACE INTO perms(user_id, path, perm) VALUES(?1, ?2, ?3)",
-                    params![id, path, perm],
+                    params![id, p.path, p.perm],
                 )?;
             }
         }
-        let (username, is_admin, created_at): (String, i64, i64) = conn.query_row(
-            "SELECT username, is_admin, created_at FROM users WHERE id = ?1",
-            params![id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?;
-        let perms = Self::load_perms(&conn, id);
-        Ok(UserInfo { id, username, is_admin: is_admin != 0, perms, created_at })
+        tx.commit()?;
+        drop(conn);
+        self.get_user_by_id(id).ok_or_else(|| anyhow!("用户不存在"))
     }
 
     pub fn delete_user(&self, id: i64) -> Result<()> {
         let conn = self.lock();
+        if let Some(aid) = builtin_role_id(&conn, BUILTIN_ROLE_ADMIN)? {
+            let is_admin_member: i64 = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM user_roles WHERE user_id = ?1 AND role_id = ?2)",
+                params![id, aid],
+                |r| r.get(0),
+            )?;
+            if is_admin_member != 0 {
+                let cnt: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM user_roles WHERE role_id = ?1",
+                    params![aid],
+                    |r| r.get(0),
+                )?;
+                if cnt <= 1 {
+                    bail!("至少保留一名管理员");
+                }
+            }
+        }
         let n = conn.execute("DELETE FROM users WHERE id = ?1", params![id])?;
         if n == 0 {
             bail!("用户不存在");
@@ -568,28 +873,367 @@ impl Store {
     }
 
     /// 所有需要鉴权的账号条目，供 `AccessControl::from_accounts` 结构化构建（不经 `--auth` 文本往返）。
-    /// 管理员固定拥有根目录读写权限；普通用户只包含有权限条目，无任何权限的用户不加入。
+    /// 管理员（属于 admin 角色）固定拥有根目录读写权限；普通用户使用「角色并集 + 个人附加权限」
+    /// 合并后的有效规则，无任何有效规则的用户不加入。
     pub fn auth_accounts(&self) -> Result<Vec<AuthAccount>> {
-        let users = self.list_users()?;
-        let mut accounts = Vec::new();
         let conn = self.lock();
-        for u in users {
-            let hash: String = conn.query_row(
-                "SELECT password_hash FROM users WHERE id = ?1",
-                params![u.id],
-                |r| r.get(0),
-            )?;
-            if u.is_admin {
+        let users: Vec<(i64, String, String)> = {
+            let mut stmt = conn.prepare("SELECT id, username, password_hash FROM users ORDER BY id")?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        let mut accounts = Vec::new();
+        for (id, username, password_hash) in users {
+            let eff = effective_perms_conn(&conn, id)?;
+            if eff.admin {
                 accounts.push(AuthAccount {
-                    username: u.username,
-                    password_hash: hash,
+                    username,
+                    password_hash,
                     perms: vec![PermInfo { path: "/".to_string(), perm: "rw".to_string() }],
                 });
-            } else if !u.perms.is_empty() {
-                accounts.push(AuthAccount { username: u.username, password_hash: hash, perms: u.perms });
+            } else if !eff.rules.is_empty() {
+                accounts.push(AuthAccount {
+                    username,
+                    password_hash,
+                    perms: eff
+                        .rules
+                        .into_iter()
+                        .map(|r| PermInfo { path: r.path, perm: r.perm })
+                        .collect(),
+                });
             }
         }
         Ok(accounts)
+    }
+
+    // ---------- roles (RBAC) ----------
+    pub fn list_roles(&self) -> Result<Vec<RoleInfo>> {
+        let conn = self.lock();
+        let ids: Vec<i64> = {
+            let mut stmt = conn.prepare(
+                "SELECT id FROM roles ORDER BY CASE builtin_key WHEN 'admin' THEN 0 WHEN 'member' THEN 1 ELSE 2 END, id",
+            )?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, i64>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        let mut out = Vec::new();
+        for id in ids {
+            if let Some(info) = role_from_conn(&conn, id)? {
+                out.push(info);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn get_role(&self, id: i64) -> Result<Option<RoleInfo>> {
+        let conn = self.lock();
+        role_from_conn(&conn, id)
+    }
+
+    pub fn role_members(&self, role_id: i64) -> Result<Vec<UserRef>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT u.id, u.username FROM user_roles ur JOIN users u ON u.id = ur.user_id
+             WHERE ur.role_id = ?1 ORDER BY u.id",
+        )?;
+        let rows = stmt
+            .query_map(params![role_id], |r| {
+                Ok(UserRef { id: r.get(0)?, username: r.get(1)? })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// 用户所属角色（内置角色在前）。
+    pub fn user_roles(&self, user_id: i64) -> Result<Vec<RoleSummary>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT r.id, r.name, r.builtin_key FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+             WHERE ur.user_id = ?1
+             ORDER BY CASE r.builtin_key WHEN 'admin' THEN 0 WHEN 'member' THEN 1 ELSE 2 END, r.id",
+        )?;
+        let rows = stmt
+            .query_map(params![user_id], |r| {
+                Ok(RoleSummary { id: r.get(0)?, name: r.get(1)?, builtin_key: r.get(2)? })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// 用户有效权限：管理员角色 → admin；否则角色权限 + 个人附加权限按路径合并（同路径取宽 rw > ro）。
+    pub fn effective_perms(&self, user_id: i64) -> Result<EffectivePerms> {
+        let conn = self.lock();
+        effective_perms_conn(&conn, user_id)
+    }
+
+    pub fn create_role(&self, name: &str, description: &str, perms: &[PermInfo]) -> Result<RoleInfo> {
+        let name = normalize_role_name(name)?;
+        let description = normalize_role_desc(description)?;
+        let perms = normalize_perm_list(perms)?;
+        let conn = self.lock();
+        if role_name_exists(&conn, &name, None)? {
+            bail!("角色名称「{name}」已存在");
+        }
+        let now = now_ts();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO roles(name, description, builtin_key, created_at, updated_at) VALUES(?1, ?2, NULL, ?3, ?3)",
+            params![name, description, now],
+        )
+        .map_err(|e| {
+            if e.to_string().contains("UNIQUE") {
+                anyhow!("角色名称「{name}」已存在")
+            } else {
+                anyhow!("创建角色失败: {e}")
+            }
+        })?;
+        let id = tx.last_insert_rowid();
+        for p in &perms {
+            tx.execute(
+                "INSERT INTO role_perms(role_id, path, perm) VALUES(?1, ?2, ?3)",
+                params![id, p.path, p.perm],
+            )?;
+        }
+        tx.commit()?;
+        drop(conn);
+        self.get_role(id)?.ok_or_else(|| anyhow!("创建角色失败"))
+    }
+
+    pub fn update_role(
+        &self,
+        id: i64,
+        name: Option<&str>,
+        description: Option<&str>,
+        perms: Option<&[PermInfo]>,
+    ) -> Result<RoleInfo> {
+        let conn = self.lock();
+        let cur = role_from_conn(&conn, id)?.ok_or_else(|| anyhow!("角色不存在: {id}"))?;
+        let is_admin_role = cur.builtin_key.as_deref() == Some(BUILTIN_ROLE_ADMIN);
+        let new_name = match name {
+            Some(raw) => {
+                let n = normalize_role_name(raw)?;
+                if cur.builtin_key.is_some() && n != cur.name {
+                    bail!("系统角色不可重命名");
+                }
+                if n != cur.name && role_name_exists(&conn, &n, Some(id))? {
+                    bail!("角色名称「{n}」已存在");
+                }
+                n
+            }
+            None => cur.name.clone(),
+        };
+        if perms.is_some() && is_admin_role {
+            bail!("系统管理员角色的权限固定，不可修改");
+        }
+        let new_desc = match description {
+            Some(d) => normalize_role_desc(d)?,
+            None => cur.description.clone(),
+        };
+        let perms_norm = match perms {
+            Some(p) => Some(normalize_perm_list(p)?),
+            None => None,
+        };
+        let now = now_ts();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE roles SET name = ?1, description = ?2, updated_at = ?3 WHERE id = ?4",
+            params![new_name, new_desc, now, id],
+        )
+        .map_err(|e| {
+            if e.to_string().contains("UNIQUE") {
+                anyhow!("角色名称「{new_name}」已存在")
+            } else {
+                anyhow!("更新角色失败: {e}")
+            }
+        })?;
+        if let Some(np) = perms_norm.as_ref() {
+            tx.execute("DELETE FROM role_perms WHERE role_id = ?1", params![id])?;
+            for p in np {
+                tx.execute(
+                    "INSERT INTO role_perms(role_id, path, perm) VALUES(?1, ?2, ?3)",
+                    params![id, p.path, p.perm],
+                )?;
+            }
+        }
+        tx.commit()?;
+        drop(conn);
+        self.get_role(id)?.ok_or_else(|| anyhow!("角色不存在: {id}"))
+    }
+
+    /// 复制自定义角色（系统角色不可复制）；未指定名称时自动生成不冲突的「XX 副本」。
+    pub fn copy_role(&self, id: i64, name: Option<&str>) -> Result<RoleInfo> {
+        let src = self.get_role(id)?.ok_or_else(|| anyhow!("角色不存在: {id}"))?;
+        if src.builtin_key.is_some() {
+            bail!("系统角色不可复制");
+        }
+        let target_name = match name {
+            Some(n) => normalize_role_name(n)?,
+            None => {
+                let conn = self.lock();
+                let mut candidate = default_copy_name(&src.name, None);
+                let mut n = 2usize;
+                while role_name_exists(&conn, &candidate, None)? {
+                    candidate = default_copy_name(&src.name, Some(n));
+                    n += 1;
+                    if n > 1000 {
+                        bail!("无法生成不重复的角色名称，请手动指定名称");
+                    }
+                }
+                candidate
+            }
+        };
+        self.create_role(&target_name, &src.description, &src.permissions)
+    }
+
+    /// 删除自定义角色：成员仅解除该角色；仅属于该角色的用户自动转入「普通成员」并返回其用户名。
+    pub fn delete_role(&self, id: i64) -> Result<Vec<String>> {
+        let conn = self.lock();
+        let cur = role_from_conn(&conn, id)?.ok_or_else(|| anyhow!("角色不存在: {id}"))?;
+        if cur.builtin_key.is_some() {
+            bail!("系统角色不可删除");
+        }
+        let member_role = builtin_role_id(&conn, BUILTIN_ROLE_MEMBER)?
+            .ok_or_else(|| anyhow!("内置角色缺失: member"))?;
+        let members: Vec<i64> = {
+            let mut stmt = conn.prepare("SELECT user_id FROM user_roles WHERE role_id = ?1")?;
+            let rows = stmt
+                .query_map(params![id], |r| r.get::<_, i64>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        let tx = conn.unchecked_transaction()?;
+        let mut moved = Vec::new();
+        for uid in &members {
+            let remaining: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM user_roles WHERE user_id = ?1 AND role_id <> ?2",
+                params![uid, id],
+                |r| r.get(0),
+            )?;
+            if remaining == 0 {
+                let uname: String = tx.query_row(
+                    "SELECT username FROM users WHERE id = ?1",
+                    params![uid],
+                    |r| r.get(0),
+                )?;
+                moved.push(uname);
+                tx.execute(
+                    "INSERT OR IGNORE INTO user_roles(user_id, role_id) VALUES(?1, ?2)",
+                    params![uid, member_role],
+                )?;
+            }
+        }
+        tx.execute("DELETE FROM role_perms WHERE role_id = ?1", params![id])?;
+        tx.execute("DELETE FROM user_roles WHERE role_id = ?1", params![id])?;
+        tx.execute("DELETE FROM roles WHERE id = ?1", params![id])?;
+        sync_is_admin(&tx)?;
+        tx.commit()?;
+        Ok(moved)
+    }
+
+    /// 全量替换角色成员（旧字段角色页双列表保存）。校验：管理员角色至少 1 人、成员移除后不得零角色。
+    pub fn set_role_members(&self, role_id: i64, user_ids: &[i64]) -> Result<()> {
+        let conn = self.lock();
+        let role = role_from_conn(&conn, role_id)?.ok_or_else(|| anyhow!("角色不存在: {role_id}"))?;
+        let mut new_ids: Vec<i64> = Vec::new();
+        for id in user_ids {
+            if !new_ids.contains(id) {
+                new_ids.push(*id);
+            }
+        }
+        for uid in &new_ids {
+            if !user_exists(&conn, *uid)? {
+                bail!("用户不存在: {uid}");
+            }
+        }
+        let current: Vec<i64> = {
+            let mut stmt = conn.prepare("SELECT user_id FROM user_roles WHERE role_id = ?1")?;
+            let rows = stmt
+                .query_map(params![role_id], |r| r.get::<_, i64>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        for uid in current.iter().filter(|uid| !new_ids.contains(uid)) {
+            let total: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM user_roles WHERE user_id = ?1",
+                params![uid],
+                |r| r.get(0),
+            )?;
+            if total <= 1 {
+                let uname: String = conn.query_row(
+                    "SELECT username FROM users WHERE id = ?1",
+                    params![uid],
+                    |r| r.get(0),
+                )?;
+                bail!(
+                    "用户「{uname}」仅属于该角色，移出后将没有任何角色，请先在用户管理中为其分配其他角色"
+                );
+            }
+        }
+        if role.builtin_key.as_deref() == Some(BUILTIN_ROLE_ADMIN) && new_ids.is_empty() {
+            bail!("至少保留一名管理员");
+        }
+        let tx = conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM user_roles WHERE role_id = ?1", params![role_id])?;
+        for uid in &new_ids {
+            tx.execute(
+                "INSERT OR IGNORE INTO user_roles(user_id, role_id) VALUES(?1, ?2)",
+                params![uid, role_id],
+            )?;
+        }
+        sync_is_admin(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 全量替换用户角色（用户编辑抽屉/新建接口）。至少一个角色；移除最后一名管理员被拒绝。
+    #[allow(dead_code)]
+    pub fn set_user_roles(&self, user_id: i64, role_ids: &[i64]) -> Result<()> {
+        let conn = self.lock();
+        if !user_exists(&conn, user_id)? {
+            bail!("用户不存在: {user_id}");
+        }
+        let mut new_ids: Vec<i64> = Vec::new();
+        for id in role_ids {
+            if !new_ids.contains(id) {
+                new_ids.push(*id);
+            }
+        }
+        if new_ids.is_empty() {
+            bail!("请至少为该用户分配一个角色");
+        }
+        for rid in &new_ids {
+            if !role_exists(&conn, *rid)? {
+                bail!("角色不存在: {rid}");
+            }
+        }
+        let current = user_role_ids_conn(&conn, user_id)?;
+        if let Some(aid) = builtin_role_id(&conn, BUILTIN_ROLE_ADMIN)? {
+            if current.contains(&aid) && !new_ids.contains(&aid) {
+                let cnt: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM user_roles WHERE role_id = ?1",
+                    params![aid],
+                    |r| r.get(0),
+                )?;
+                if cnt <= 1 {
+                    bail!("至少保留一名管理员");
+                }
+            }
+        }
+        let tx = conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM user_roles WHERE user_id = ?1", params![user_id])?;
+        for rid in &new_ids {
+            tx.execute(
+                "INSERT OR IGNORE INTO user_roles(user_id, role_id) VALUES(?1, ?2)",
+                params![user_id, rid],
+            )?;
+        }
+        sync_is_admin(&tx)?;
+        tx.commit()?;
+        Ok(())
     }
 
     // ---------- sessions ----------
@@ -1444,6 +2088,206 @@ fn map_upload_session_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UploadSessi
     })
 }
 
+pub const ROLE_NAME_MIN: usize = 2;
+pub const ROLE_NAME_MAX: usize = 20;
+pub const ROLE_DESC_MAX: usize = 60;
+
+pub fn normalize_role_name(name: &str) -> Result<String> {
+    let n = name.trim();
+    let len = n.chars().count();
+    if n.is_empty() {
+        bail!("角色名称不能为空");
+    }
+    if len < ROLE_NAME_MIN {
+        bail!("角色名称至少 2 个字符");
+    }
+    if len > ROLE_NAME_MAX {
+        bail!("角色名称不能超过 20 个字符");
+    }
+    Ok(n.to_string())
+}
+
+pub fn normalize_role_desc(description: &str) -> Result<String> {
+    let d = description.trim();
+    if d.chars().count() > ROLE_DESC_MAX {
+        bail!("角色描述不能超过 60 个字符");
+    }
+    Ok(d.to_string())
+}
+
+/// 校验并规范化权限列表：路径/级别归一化、同列表内路径去重。
+pub fn normalize_perm_list(perms: &[PermInfo]) -> Result<Vec<PermInfo>> {
+    let mut out: Vec<PermInfo> = Vec::new();
+    for p in perms {
+        let path = normalize_perm_path(&p.path)?;
+        let perm = normalize_perm(&p.perm)?;
+        if out.iter().any(|x| x.path == path) {
+            bail!("权限路径重复: {path}");
+        }
+        out.push(PermInfo { path, perm });
+    }
+    Ok(out)
+}
+
+fn builtin_role_id(conn: &Connection, key: &str) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM roles WHERE builtin_key = ?1",
+            params![key],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?)
+}
+
+fn role_exists(conn: &Connection, id: i64) -> Result<bool> {
+    let n: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM roles WHERE id = ?1",
+        params![id],
+        |r| r.get(0),
+    )?;
+    Ok(n > 0)
+}
+
+fn user_exists(conn: &Connection, id: i64) -> Result<bool> {
+    let n: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM users WHERE id = ?1",
+        params![id],
+        |r| r.get(0),
+    )?;
+    Ok(n > 0)
+}
+
+fn role_name_exists(conn: &Connection, name: &str, exclude_id: Option<i64>) -> Result<bool> {
+    let n: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM roles WHERE name = ?1 COLLATE NOCASE AND (?2 IS NULL OR id <> ?2)",
+        params![name, exclude_id],
+        |r| r.get(0),
+    )?;
+    Ok(n > 0)
+}
+
+fn user_role_ids_conn(conn: &Connection, user_id: i64) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare("SELECT role_id FROM user_roles WHERE user_id = ?1 ORDER BY role_id")?;
+    let rows = stmt
+        .query_map(params![user_id], |r| r.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+fn load_role_perms(conn: &Connection, role_id: i64) -> Result<Vec<PermInfo>> {
+    let mut stmt = conn.prepare("SELECT path, perm FROM role_perms WHERE role_id = ?1 ORDER BY path")?;
+    let rows = stmt
+        .query_map(params![role_id], |r| {
+            Ok(PermInfo { path: r.get(0)?, perm: r.get(1)? })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+fn role_from_conn(conn: &Connection, id: i64) -> Result<Option<RoleInfo>> {
+    let row = conn
+        .query_row(
+            "SELECT id, name, description, builtin_key, created_at, updated_at FROM roles WHERE id = ?1",
+            params![id],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((id, name, description, builtin_key, created_at, updated_at)) = row else {
+        return Ok(None);
+    };
+    let permissions = load_role_perms(conn, id)?;
+    let member_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM user_roles WHERE role_id = ?1",
+        params![id],
+        |r| r.get(0),
+    )?;
+    Ok(Some(RoleInfo {
+        id,
+        name,
+        description,
+        builtin_key,
+        permissions,
+        member_count,
+        created_at,
+        updated_at,
+    }))
+}
+
+/// 合并后的有效权限（纯连接实现，供 `auth_accounts` 与 `effective_perms` 共用）。
+fn effective_perms_conn(conn: &Connection, user_id: i64) -> Result<EffectivePerms> {
+    use std::collections::BTreeMap;
+    let rows: Vec<(i64, Option<String>, Option<String>, Option<String>)> = {
+        let mut stmt = conn.prepare(
+            "SELECT r.id, r.builtin_key, rp.path, rp.perm
+             FROM user_roles ur
+             JOIN roles r ON r.id = ur.role_id
+             LEFT JOIN role_perms rp ON rp.role_id = r.id
+             WHERE ur.user_id = ?1
+             ORDER BY r.id, rp.path",
+        )?;
+        let mapped = stmt
+            .query_map(params![user_id], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        mapped
+    };
+    if rows
+        .iter()
+        .any(|(_, key, _, _)| key.as_deref() == Some(BUILTIN_ROLE_ADMIN))
+    {
+        return Ok(EffectivePerms { admin: true, rules: Vec::new() });
+    }
+    let mut map: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+    let mut merge = |path: String, perm: String, source: String| {
+        let e = map.entry(path).or_insert_with(|| (perm.clone(), Vec::new()));
+        if perm == "rw" {
+            e.0 = "rw".to_string();
+        }
+        if !e.1.contains(&source) {
+            e.1.push(source);
+        }
+    };
+    for (role_id, _key, path, perm) in rows {
+        if let (Some(path), Some(perm)) = (path, perm) {
+            let source = format!("role:{role_id}");
+            merge(path, perm, source);
+        }
+    }
+    for p in Store::load_perms(conn, user_id) {
+        merge(p.path, p.perm, "direct".to_string());
+    }
+    let rules = map
+        .into_iter()
+        .map(|(path, (perm, sources))| EffectiveRule { path, perm, sources })
+        .collect();
+    Ok(EffectivePerms { admin: false, rules })
+}
+
+/// 复制角色默认名：「源名 副本」截断到 20 字符；`n` 为去重序号（None 表示首个候选）。
+fn default_copy_name(src: &str, n: Option<usize>) -> String {
+    let suffix = " 副本";
+    let extra = n.map(|v| format!(" {v}")).unwrap_or_default();
+    let used = suffix.chars().count() + extra.chars().count();
+    let take = ROLE_NAME_MAX.saturating_sub(used);
+    let base: String = src.trim().chars().take(take).collect();
+    format!("{base}{suffix}{extra}")
+}
+
 pub fn normalize_perm_path(path: &str) -> Result<String> {
     let p = path.trim();
     if p.is_empty() || p == "/" {
@@ -1566,9 +2410,16 @@ mod tests {
             "devices",
             "changes",
             "file_owners",
+            "roles",
+            "role_perms",
+            "user_roles",
         ] {
             assert!(store.has_table(table), "missing table {table}");
         }
+        let roles = store.list_roles().unwrap();
+        assert_eq!(roles.len(), 2, "内置角色应初始化为 2 个");
+        assert_eq!(roles[0].builtin_key.as_deref(), Some("admin"));
+        assert_eq!(roles[1].builtin_key.as_deref(), Some("member"));
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1626,6 +2477,286 @@ mod tests {
             Err(e) => e.to_string(),
         };
         assert!(err.contains("高于当前程序支持"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn schema_v3_to_v4_migration_preserves_access() {
+        let dir = std::env::temp_dir().join(format!("cld-store-v3v4-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("v3.db");
+        {
+            // 模拟 v3 数据库：users/perms 存量数据 + user_version = 3
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    password_hash TEXT NOT NULL,
+                    is_admin INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL
+                );
+                CREATE TABLE perms (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    path TEXT NOT NULL,
+                    perm TEXT NOT NULL CHECK(perm IN ('ro','rw')),
+                    UNIQUE(user_id, path)
+                );
+                CREATE TABLE sessions (
+                    token TEXT PRIMARY KEY,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    expires_at INTEGER NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+                CREATE TABLE logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts INTEGER NOT NULL,
+                    username TEXT NOT NULL DEFAULT '',
+                    method TEXT NOT NULL,
+                    path TEXT NOT NULL,
+                    status INTEGER NOT NULL,
+                    ip TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                INSERT INTO users(id, username, password_hash, is_admin, created_at) VALUES
+                    (1, 'root', '$6$hash1', 1, 100),
+                    (2, 'alice', '$6$hash2', 0, 101),
+                    (3, 'bob', '$6$hash3', 0, 102);
+                INSERT INTO perms(user_id, path, perm) VALUES
+                    (2, '/docs', 'ro'),
+                    (2, '/team', 'rw'),
+                    (3, '/pub', 'ro');
+                PRAGMA user_version = 3;
+                "#,
+            )
+            .unwrap();
+        }
+        let store = Store::open(&db).unwrap();
+        assert_eq!(store.schema_version(), 4);
+        let roles = store.list_roles().unwrap();
+        assert_eq!(roles.len(), 2);
+        let admin_role = roles.iter().find(|r| r.builtin_key.as_deref() == Some("admin")).unwrap();
+        let member_role = roles.iter().find(|r| r.builtin_key.as_deref() == Some("member")).unwrap();
+        assert_eq!(admin_role.member_count, 1);
+        assert_eq!(member_role.member_count, 2);
+
+        let root = store.get_user("root").unwrap();
+        assert!(root.is_admin);
+        let root_roles = store.user_roles(root.id).unwrap();
+        assert_eq!(root_roles.len(), 1);
+        assert_eq!(root_roles[0].builtin_key.as_deref(), Some("admin"));
+
+        let alice = store.get_user("alice").unwrap();
+        assert_eq!(alice.perms.len(), 2, "旧 perms 原样保留为个人附加权限");
+        let alice_roles = store.user_roles(alice.id).unwrap();
+        assert_eq!(alice_roles.len(), 1);
+        assert_eq!(alice_roles[0].builtin_key.as_deref(), Some("member"));
+        let eff = store.effective_perms(alice.id).unwrap();
+        assert!(!eff.admin);
+        assert_eq!(eff.rules.len(), 2);
+        assert_eq!(eff.rules[0].path, "/docs");
+        assert_eq!(eff.rules[0].perm, "ro");
+        assert_eq!(eff.rules[0].sources, vec!["direct".to_string()]);
+        assert_eq!(eff.rules[1].path, "/team");
+        assert_eq!(eff.rules[1].perm, "rw");
+
+        // 迁移后实际鉴权范围与旧行为一致
+        let accounts = store.auth_accounts().unwrap();
+        assert_eq!(accounts.len(), 3);
+        let alice_acc = accounts.iter().find(|a| a.username == "alice").unwrap();
+        assert_eq!(alice_acc.perms.len(), 2);
+        let root_acc = accounts.iter().find(|a| a.username == "root").unwrap();
+        assert_eq!(root_acc.perms[0].path, "/");
+        assert_eq!(root_acc.perms[0].perm, "rw");
+        drop(store);
+
+        // 再次打开幂等：不重复建内置角色、不重复映射角色
+        let store = Store::open(&db).unwrap();
+        assert_eq!(store.list_roles().unwrap().len(), 2);
+        assert_eq!(store.user_roles(alice.id).unwrap().len(), 1);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn perm(path: &str, perm: &str) -> PermInfo {
+        PermInfo { path: path.to_string(), perm: perm.to_string() }
+    }
+
+    #[tokio::test]
+    async fn multi_role_union_subpath_override_and_direct_perms() {
+        use crate::auth::AccessControl;
+        use hyper::Method;
+        use std::path::Path;
+        let dir = std::env::temp_dir().join(format!("cld-store-rbac-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("t.db")).unwrap();
+
+        // 向量 1：规则 /a ro + /a/b rw → /a/b 读写、/a/b/c 继承读写、/a 只读、/x 不可访问
+        let r_over = store
+            .create_role("覆盖规则", "", &[perm("/a", "ro"), perm("/a/b", "rw")])
+            .unwrap();
+        let u1 = store.create_user("u1", "pass1234", false, &[]).unwrap();
+        store.set_user_roles(u1.id, &[r_over.id]).unwrap();
+        let eff = store.effective_perms(u1.id).unwrap();
+        assert_eq!(
+            eff.rules.iter().map(|r| (r.path.as_str(), r.perm.as_str())).collect::<Vec<_>>(),
+            vec![("/a", "ro"), ("/a/b", "rw")]
+        );
+        // 向量 2：同路径多角色取宽并合并来源
+        let r_union1 = store
+            .create_role("联合一", "", &[perm("/a", "rw"), perm("/p", "rw")])
+            .unwrap();
+        let r_union2 = store
+            .create_role("联合二", "", &[perm("/a", "ro"), perm("/x", "ro")])
+            .unwrap();
+        let u2 = store.create_user("u2", "pass1234", false, &[]).unwrap();
+        store.set_user_roles(u2.id, &[r_union1.id, r_union2.id]).unwrap();
+        let eff2 = store.effective_perms(u2.id).unwrap();
+        let rule_a = eff2.rules.iter().find(|r| r.path == "/a").unwrap();
+        assert_eq!(rule_a.perm, "rw");
+        assert_eq!(
+            rule_a.sources,
+            vec![format!("role:{}", r_union1.id), format!("role:{}", r_union2.id)]
+        );
+        assert!(eff2.rules.iter().any(|r| r.path == "/x" && r.perm == "ro"));
+        // 向量 3：个人附加 /p ro + 角色 /p rw → /p 读写（来源含 direct）
+        let u3 = store
+            .create_user_with_roles("u3", "pass1234", Some(&[r_union1.id]), false, &[perm("/p", "ro")])
+            .unwrap();
+        let eff3 = store.effective_perms(u3.id).unwrap();
+        let rule_p = eff3.rules.iter().find(|r| r.path == "/p").unwrap();
+        assert_eq!(rule_p.perm, "rw");
+        assert_eq!(
+            rule_p.sources,
+            vec![format!("role:{}", r_union1.id), "direct".to_string()]
+        );
+
+        // 通过 AccessControl 验证鉴权结果（与 WebDAV/API/SMB 共用同一份账号规则）
+        let ac = AccessControl::from_accounts(&store.auth_accounts().unwrap()).unwrap();
+        let root = Path::new(".");
+        assert!(ac.can_access(Some("u1"), "a", &Method::GET, root).await, "/a 只读可读");
+        assert!(!ac.can_access(Some("u1"), "a", &Method::PUT, root).await, "/a 只读不可写");
+        assert!(ac.can_access(Some("u1"), "a/b/c.txt", &Method::PUT, root).await, "/a/b 子路径读写");
+        assert!(ac.can_access(Some("u1"), "a/b/c.txt", &Method::GET, root).await);
+        assert!(!ac.can_access(Some("u1"), "x/file.txt", &Method::GET, root).await, "未命中规则不可访问");
+        assert!(ac.can_access(Some("u2"), "x/file.txt", &Method::GET, root).await, "角色并集命中 /x");
+        assert!(!ac.can_access(Some("u2"), "x/file.txt", &Method::PUT, root).await);
+        assert!(ac.can_access(Some("u2"), "a/file.txt", &Method::PUT, root).await, "同路径取宽 rw");
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn role_protections_and_delete_fallback() {
+        let dir = std::env::temp_dir().join(format!("cld-store-roles-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("t.db")).unwrap();
+        let admin_role = store.list_roles().unwrap().into_iter().find(|r| r.builtin_key.as_deref() == Some("admin")).unwrap();
+        let member_role = store.list_roles().unwrap().into_iter().find(|r| r.builtin_key.as_deref() == Some("member")).unwrap();
+
+        // 管理员角色固定：不可改权限/重命名/删除；member 可改权限但不可重命名/删除
+        assert!(store.update_role(admin_role.id, None, None, Some(&[perm("/", "ro")])).is_err());
+        assert!(store.update_role(admin_role.id, Some("改名"), None, None).is_err());
+        assert!(store.delete_role(admin_role.id).is_err());
+        assert!(store.update_role(member_role.id, Some("改名"), None, None).is_err());
+        assert!(store.delete_role(member_role.id).is_err());
+        let member_updated = store
+            .update_role(member_role.id, None, Some("默认权限说明"), Some(&[perm("/public", "ro")]))
+            .unwrap();
+        assert_eq!(member_updated.permissions, vec![perm("/public", "ro")]);
+
+        // 名称校验 / 重名 / 目录规则去重
+        assert!(store.create_role("A", "", &[]).is_err());
+        assert!(store.create_role("财务部", "", &[perm("/fin", "rw")]).unwrap().id > 0);
+        assert!(store.create_role("财务部", "", &[]).unwrap_err().to_string().contains("已存在"));
+        assert!(store.create_role("重复规则", "", &[perm("/a", "ro"), perm("/a/", "rw")]).is_err());
+
+        let finance = store.list_roles().unwrap().into_iter().find(|r| r.name == "财务部").unwrap();
+        let copied = store.copy_role(finance.id, None).unwrap();
+        assert_eq!(copied.name, "财务部 副本");
+        assert_eq!(copied.permissions, finance.permissions);
+        let copied2 = store.copy_role(finance.id, None).unwrap();
+        assert_eq!(copied2.name, "财务部 副本 2");
+
+        // 删除角色兜底：仅属于该角色者自动转普通成员，仍有其他角色者仅解除
+        let u1 = store.create_user("u1", "pass1234", false, &[]).unwrap();
+        let u2 = store.create_user("u2", "pass1234", false, &[]).unwrap();
+        store.set_user_roles(u1.id, &[finance.id]).unwrap();
+        store.set_user_roles(u2.id, &[member_role.id, finance.id]).unwrap();
+        // member 默认权限对所有属于 member 角色的成员生效
+        let e1 = store.effective_perms(u1.id).unwrap();
+        assert!(e1.rules.iter().any(|r| r.path == "/fin" && r.perm == "rw"));
+        assert!(!e1.rules.iter().any(|r| r.path == "/public"));
+        let e2 = store.effective_perms(u2.id).unwrap();
+        assert!(e2.rules.iter().any(|r| r.path == "/fin" && r.perm == "rw"));
+        assert!(e2.rules.iter().any(|r| r.path == "/public" && r.perm == "ro"));
+        let moved = store.delete_role(finance.id).unwrap();
+        assert_eq!(moved, vec!["u1".to_string()]);
+        let r1 = store.user_roles(u1.id).unwrap();
+        assert_eq!(r1.len(), 1);
+        assert_eq!(r1[0].builtin_key.as_deref(), Some("member"));
+        let r2 = store.user_roles(u2.id).unwrap();
+        assert_eq!(r2.len(), 1);
+        assert_eq!(r2[0].builtin_key.as_deref(), Some("member"));
+        assert!(store.get_role(finance.id).unwrap().is_none());
+
+        // 至少保留一名管理员 + 至少一个角色
+        let a1 = store.create_user("admin1", "pass1234", true, &[]).unwrap();
+        let a2 = store.create_user("admin2", "pass1234", true, &[]).unwrap();
+        assert!(store.auth_accounts().unwrap().iter().find(|a| a.username == "admin1").unwrap().perms[0].path == "/");
+        assert!(store.set_user_roles(a1.id, &[]).unwrap_err().to_string().contains("至少"));
+        // 先给 admin2 加 member 角色，再移出 admin 角色组
+        store.set_user_roles(a2.id, &[member_role.id, admin_role.id]).unwrap();
+        store.set_role_members(admin_role.id, &[]).unwrap_err();
+        store.set_role_members(admin_role.id, &[a1.id]).unwrap();
+        // 此时仅剩 a1 一名管理员：移除其管理员角色被拒绝
+        assert!(store.set_user_roles(a1.id, &[member_role.id]).unwrap_err().to_string().contains("至少保留一名管理员"));
+        let a2_after = store.get_user_by_id(a2.id).unwrap();
+        assert!(!a2_after.is_admin);
+        assert_eq!(store.user_roles(a2.id).unwrap()[0].builtin_key.as_deref(), Some("member"));
+        let a1_after = store.get_user_by_id(a1.id).unwrap();
+        assert!(a1_after.is_admin);
+        // u1 仅属于 member：从 member 移出将导致零角色，拒绝并指名
+        let err = store.set_role_members(member_role.id, &[a2.id]).unwrap_err().to_string();
+        assert!(err.contains("仅属于该角色") && err.contains("没有任何角色"), "{err}");
+        assert!(store.delete_user(a1.id).unwrap_err().to_string().contains("至少保留一名管理员"));
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_role_flags_and_password_reset() {
+        let dir = std::env::temp_dir().join(format!("cld-store-legacy-flags-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("t.db")).unwrap();
+        let admin_role = store.list_roles().unwrap().into_iter().find(|r| r.builtin_key.as_deref() == Some("admin")).unwrap();
+        let member_role = store.list_roles().unwrap().into_iter().find(|r| r.builtin_key.as_deref() == Some("member")).unwrap();
+        let a = store.create_user("boss", "pass1234", true, &[]).unwrap();
+        let _boss2 = store.create_user("boss2", "pass1234", true, &[]).unwrap();
+        assert_eq!(store.user_roles(a.id).unwrap()[0].id, admin_role.id);
+        // 旧接口 role_mode:"user"：移除 admin 角色，若没有其他角色则回到 member
+        let demoted = store.update_user(a.id, None, Some(false), None).unwrap();
+        assert!(!demoted.is_admin);
+        let demoted_roles = store.user_roles(a.id).unwrap();
+        assert_eq!(demoted_roles.len(), 1);
+        assert_eq!(demoted_roles[0].id, member_role.id);
+        assert_eq!(demoted_roles[0].builtin_key.as_deref(), Some("member"));
+        // 再升级为管理员 + 改密：旧会话失效
+        let token = store.create_session(a.id, 3600).unwrap();
+        assert!(store.get_session(&token).is_some());
+        let promoted = store.update_user(a.id, Some("newpass"), Some(true), None).unwrap();
+        assert!(promoted.is_admin);
+        assert!(store.get_session(&token).is_none(), "改密后旧会话应失效");
+        assert!(store.verify_password("boss", "newpass").is_some());
+        // 用户创建/更新 perms 仍表示个人附加权限
+        let u = store
+            .create_user_with_roles("carol", "pass1234", Some(&[member_role.id]), false, &[perm("/p", "ro")])
+            .unwrap();
+        assert_eq!(u.perms, vec![perm("/p", "ro")]);
+        assert_eq!(store.effective_perms(u.id).unwrap().rules[0].sources, vec!["direct".to_string()]);
+        drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

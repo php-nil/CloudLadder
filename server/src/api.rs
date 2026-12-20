@@ -34,17 +34,49 @@ struct FileItem {
     mtime_text: String,
 }
 
-fn user_json(u: &crate::store::UserInfo) -> Value {
+fn user_json(server: &Server, u: &crate::store::UserInfo) -> Value {
+    let roles = server.store.user_roles(u.id).unwrap_or_default();
+    let eff = server.store.effective_perms(u.id).unwrap_or_default();
     json!({
         "id": u.id,
         "username": u.username,
         "is_admin": u.is_admin,
         "role_mode": if u.is_admin { "admin" } else { "user" },
         "role_text": if u.is_admin { "管理员" } else { "普通用户" },
+        // 兼容旧字段：`perms` / `perms_text` 现在表示「个人附加权限」（不再承担角色授权）
         "perms_text": u.perms.iter().map(|p| format!("{}:{}", p.path, p.perm)).collect::<Vec<_>>().join("\n"),
         "created_text": fmt_time(u.created_at),
         "perms": u.perms,
+        "roles": roles,
+        "effective_perms": eff.rules,
+        "effective_admin": eff.admin,
     })
+}
+
+fn role_json(role: &crate::store::RoleInfo) -> Value {
+    serde_json::to_value(role).unwrap_or(Value::Null)
+}
+
+#[derive(Deserialize, Default)]
+struct RoleBody {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    permissions: Option<Vec<PermInfo>>,
+}
+
+#[derive(Deserialize, Default)]
+struct CopyRoleBody {
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct MembersBody {
+    #[serde(default)]
+    user_ids: Vec<i64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -58,9 +90,23 @@ struct UserBody {
     #[serde(default)]
     role_mode: Option<String>,
     #[serde(default)]
+    role_ids: Option<Vec<i64>>,
+    #[serde(default)]
     perms: Option<Vec<PermInfo>>,
     #[serde(default)]
     perms_text: Option<String>,
+}
+
+/// Store 业务错误 → API 状态码：不存在 → 404，重名/冲突 → 409，其余校验失败 → 400。
+fn store_err(e: anyhow::Error) -> (StatusCode, String) {
+    let msg = e.to_string();
+    if msg.contains("不存在") {
+        (StatusCode::NOT_FOUND, msg)
+    } else if msg.contains("已存在") || msg.contains("已被占用") {
+        (StatusCode::CONFLICT, msg)
+    } else {
+        (StatusCode::BAD_REQUEST, msg)
+    }
 }
 
 /// 角色字段二选一：`role_mode`（admin/user）优先于旧字段 `is_admin`。
@@ -91,24 +137,26 @@ async fn parse_user_body(body: &mut Option<Incoming>) -> Result<UserBody, (Statu
         .map_err(bad)
 }
 
-/// 更新用户公共流程（按用户名 / 按 id 两个入口共用）：至少保留一个管理员、权限解析、改密与热更新鉴权。
+/// 更新用户公共流程（按用户名 / 按 id 两个入口共用）：角色、个人附加权限、改密与热更新鉴权。
+/// 优先级：`role_ids` > `role_mode`/`is_admin`；管理员/零角色保护由 Store 在同一事务前校验。
 fn apply_user_update(
     server: &Server,
     target: UserInfo,
     b: UserBody,
 ) -> Result<UserInfo, (StatusCode, String)> {
-    let is_admin = resolve_role(b.role_mode.as_deref(), b.is_admin);
-    if let Some(admin) = is_admin {
-        if target.is_admin && !admin && admin_count(server) <= 1 {
-            return Err((StatusCode::BAD_REQUEST, "至少保留一个管理员".into()));
-        }
-    }
     let perms = resolve_update_perms(b.perms_text.as_deref(), b.perms.as_ref()).map_err(bad)?;
+    let role_ids = b.role_ids.as_deref();
+    // 显式传 role_ids 时忽略旧字段；否则把 role_mode/is_admin 翻译为 admin 角色增删。
+    let is_admin = if role_ids.is_some() {
+        None
+    } else {
+        resolve_role(b.role_mode.as_deref(), b.is_admin)
+    };
     let pw = b.password.as_deref().filter(|s| !s.is_empty());
     let u = server
         .store
-        .update_user(target.id, pw, is_admin, perms.as_deref())
-        .map_err(|e| bad(e.to_string()))?;
+        .update_user_with_roles(target.id, pw, is_admin, perms.as_deref(), role_ids)
+        .map_err(store_err)?;
     refresh_auth(server).map_err(internal)?;
     Ok(u)
 }
@@ -199,12 +247,25 @@ async fn dispatch(
     method: &Method,
     sub: &str,
 ) -> Result<Value, (StatusCode, String)> {
+    if sub == "admin/roles" || sub.starts_with("admin/roles/") {
+        if !user.is_admin {
+            return Err((StatusCode::FORBIDDEN, "需要管理员权限".into()));
+        }
+        return handle_admin_roles(server, body, method, sub, &user.username).await;
+    }
     match (method.clone(), sub) {
-        (Method::GET, "me") => Ok(json!({
-            "username": user.username,
-            "is_admin": user.is_admin,
-            "perms": server.store.get_user(&user.username).map(|u| u.perms).unwrap_or_default(),
-        })),
+        (Method::GET, "me") => {
+            let (admin_eff, perms) = effective_perm_infos(server, user.id);
+            let roles = server.store.user_roles(user.id).unwrap_or_default();
+            Ok(json!({
+                "id": user.id,
+                "username": user.username,
+                "is_admin": user.is_admin || admin_eff,
+                "role_mode": if user.is_admin { "admin" } else { "user" },
+                "perms": perms,
+                "roles": roles,
+            }))
+        }
         (Method::GET, "admin/users") => {
             if !user.is_admin {
                 return Err((StatusCode::FORBIDDEN, "需要管理员权限".into()));
@@ -212,7 +273,9 @@ async fn dispatch(
             server
                 .store
                 .list_users()
-                .map(|u| json!({"items": u.iter().map(user_json).collect::<Vec<_>>()}))
+                .map(|us| {
+                    json!({"items": us.iter().map(|u| user_json(server, u)).collect::<Vec<_>>()})
+                })
                 .map_err(internal)
         }
         (Method::POST, "admin/users") => {
@@ -222,16 +285,29 @@ async fn dispatch(
             let b = parse_user_body(body).await?;
             let username = b.username.clone().unwrap_or_default();
             let password = b.password.clone().unwrap_or_default();
-            let is_admin = resolve_role(b.role_mode.as_deref(), b.is_admin).unwrap_or(false);
             let perms = resolve_update_perms(b.perms_text.as_deref(), b.perms.as_ref())
                 .map_err(bad)?
                 .unwrap_or_default();
-            let u = server
-                .store
-                .create_user(&username, &password, is_admin, &perms)
-                .map_err(|e| bad(e.to_string()))?;
+            let u = if let Some(ids) = b.role_ids.as_deref() {
+                server
+                    .store
+                    .create_user_with_roles(&username, &password, Some(ids), false, &perms)
+            } else {
+                let is_admin = resolve_role(b.role_mode.as_deref(), b.is_admin).unwrap_or(false);
+                server
+                    .store
+                    .create_user_with_roles(&username, &password, None, is_admin, &perms)
+            }
+            .map_err(store_err)?;
             refresh_auth(server).map_err(internal)?;
-            Ok(user_json(&u))
+            log::info!("user created: id={} username={} by={}", u.id, u.username, user.username);
+            Ok(user_json(server, &u))
+        }
+        (Method::GET, "admin/dirs") => {
+            if !user.is_admin {
+                return Err((StatusCode::FORBIDDEN, "需要管理员权限".into()));
+            }
+            admin_dirs_json(server, req).await
         }
         (Method::GET, "admin/logs") => {
             if !user.is_admin {
@@ -270,12 +346,8 @@ async fn dispatch(
                 return Err((StatusCode::FORBIDDEN, "需要管理员权限".into()));
             }
             let (users, logs, recent) = server.store.log_stats();
-            let perms = server
-                .store
-                .get_user(&user.username)
-                .map(|u| u.perms)
-                .unwrap_or_default();
-            let perms_text = if user.is_admin {
+            let (admin_eff, perms) = effective_perm_infos(server, user.id);
+            let perms_text = if user.is_admin || admin_eff {
                 "全部目录（读写）".to_string()
             } else if perms.is_empty() {
                 "未分配任何目录".to_string()
@@ -314,19 +386,20 @@ async fn dispatch(
                     return Err((StatusCode::NOT_FOUND, "用户不存在".into()));
                 };
                 let u = apply_user_update(server, target, b)?;
-                Ok(json!({"id": u.id, "username": u.username, "is_admin": u.is_admin, "perms": u.perms}))
+                log::info!("user updated: id={} username={} by={}", u.id, u.username, user.username);
+                Ok(user_json(server, &u))
             } else if m == Method::DELETE {
                 if id == user.id {
                     return Err((StatusCode::BAD_REQUEST, "不能删除当前登录的账号".into()));
                 }
-                let Some(target) = server.store.get_user_by_id(id) else {
-                    return Err((StatusCode::NOT_FOUND, "用户不存在".into()));
-                };
-                if target.is_admin && admin_count(server) <= 1 {
-                    return Err((StatusCode::BAD_REQUEST, "至少保留一个管理员".into()));
+                if let Some(target) = server.store.get_user_by_id(id) {
+                    if target.is_admin && admin_count(server) <= 1 {
+                        return Err((StatusCode::BAD_REQUEST, "至少保留一名管理员".into()));
+                    }
                 }
-                server.store.delete_user(id).map_err(|e| bad(e.to_string()))?;
+                server.store.delete_user(id).map_err(store_err)?;
                 refresh_auth(server).map_err(internal)?;
+                log::info!("user deleted: id={} by={}", id, user.username);
                 Ok(Value::Null)
             } else {
                 Err((StatusCode::METHOD_NOT_ALLOWED, "方法不支持".into()))
@@ -468,6 +541,239 @@ async fn dispatch(
     }
 }
 
+/// 用户有效权限的 `PermInfo` 列表（管理员固定返回根目录读写，供旧展示字段复用）。
+fn effective_perm_infos(server: &Server, user_id: i64) -> (bool, Vec<PermInfo>) {
+    let eff = server.store.effective_perms(user_id).unwrap_or_default();
+    if eff.admin {
+        (
+            true,
+            vec![PermInfo { path: "/".to_string(), perm: "rw".to_string() }],
+        )
+    } else {
+        (
+            false,
+            eff.rules
+                .into_iter()
+                .map(|r| PermInfo { path: r.path, perm: r.perm })
+                .collect(),
+        )
+    }
+}
+
+/// `/admin/roles*` 路由：角色 CRUD、复制、成员全量替换。仅管理员可达（调用方已校验）。
+async fn handle_admin_roles(
+    server: &Server,
+    body: &mut Option<Incoming>,
+    method: &Method,
+    sub: &str,
+    actor: &str,
+) -> Result<Value, (StatusCode, String)> {
+    let rest = sub.trim_start_matches("admin/roles").trim_matches('/');
+    if rest.is_empty() {
+        return match *method {
+            Method::GET => {
+                let items = server.store.list_roles().map_err(store_err)?;
+                Ok(json!({ "items": items }))
+            }
+            Method::POST => {
+                let b = parse_json::<RoleBody>(body).await?;
+                let name = b.name.unwrap_or_default();
+                let description = b.description.unwrap_or_default();
+                let perms = match b.permissions {
+                    Some(p) => validate_perms(&p).map_err(bad)?,
+                    None => Vec::new(),
+                };
+                let role = server
+                    .store
+                    .create_role(&name, &description, &perms)
+                    .map_err(store_err)?;
+                refresh_auth(server).map_err(internal)?;
+                log::info!(
+                    "role created: id={} name={} perms={} by={}",
+                    role.id,
+                    role.name,
+                    role.permissions.len(),
+                    actor
+                );
+                Ok(role_json(&role))
+            }
+            _ => Err((StatusCode::METHOD_NOT_ALLOWED, "方法不支持".into())),
+        };
+    }
+    let (id_part, tail) = match rest.split_once('/') {
+        Some((a, b)) => (a, b.trim_matches('/')),
+        None => (rest, ""),
+    };
+    let id: i64 = id_part
+        .parse()
+        .map_err(|_| bad("无效的角色 ID".to_string()))?;
+    match (method.clone(), tail) {
+        (Method::GET, "") => {
+            let Some(role) = server.store.get_role(id).map_err(store_err)? else {
+                return Err((StatusCode::NOT_FOUND, "角色不存在".into()));
+            };
+            let members = server.store.role_members(id).map_err(store_err)?;
+            let mut v = role_json(&role);
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert(
+                    "members".to_string(),
+                    serde_json::to_value(members).unwrap_or(Value::Null),
+                );
+            }
+            Ok(v)
+        }
+        (Method::PUT, "") => {
+            let b = parse_json::<RoleBody>(body).await?;
+            let perms = match b.permissions {
+                Some(p) => Some(validate_perms(&p).map_err(bad)?),
+                None => None,
+            };
+            let role = server
+                .store
+                .update_role(id, b.name.as_deref(), b.description.as_deref(), perms.as_deref())
+                .map_err(store_err)?;
+            refresh_auth(server).map_err(internal)?;
+            log::info!(
+                "role updated: id={} name={} perms={} by={}",
+                role.id,
+                role.name,
+                role.permissions.len(),
+                actor
+            );
+            Ok(role_json(&role))
+        }
+        (Method::DELETE, "") => {
+            let moved = server.store.delete_role(id).map_err(store_err)?;
+            refresh_auth(server).map_err(internal)?;
+            log::info!(
+                "role deleted: id={} moved_to_member={} by={}",
+                id,
+                moved.len(),
+                actor
+            );
+            Ok(json!({ "moved_to_member": moved }))
+        }
+        (Method::PUT, "members") => {
+            let b = parse_json::<MembersBody>(body).await?;
+            server
+                .store
+                .set_role_members(id, &b.user_ids)
+                .map_err(store_err)?;
+            refresh_auth(server).map_err(internal)?;
+            log::info!(
+                "role members updated: role_id={} count={} by={}",
+                id,
+                b.user_ids.len(),
+                actor
+            );
+            Ok(Value::Null)
+        }
+        (Method::POST, "copy") => {
+            let b = parse_json::<CopyRoleBody>(body).await?;
+            let role = server
+                .store
+                .copy_role(id, b.name.as_deref())
+                .map_err(store_err)?;
+            refresh_auth(server).map_err(internal)?;
+            log::info!(
+                "role copied: from={} to={} name={} by={}",
+                id,
+                role.id,
+                role.name,
+                actor
+            );
+            Ok(role_json(&role))
+        }
+        _ => Err((StatusCode::METHOD_NOT_ALLOWED, "方法不支持".into())),
+    }
+}
+
+async fn parse_json<T: serde::de::DeserializeOwned + Default>(
+    body: &mut Option<Incoming>,
+) -> Result<T, (StatusCode, String)> {
+    read_json_body(body)
+        .await
+        .and_then(|v| serde_json::from_value::<T>(v).map_err(|e| format!("参数错误: {e}")))
+        .map_err(bad)
+}
+
+/// `GET /admin/dirs?path=/`：目录选择器数据源，返回指定目录下一层子目录（懒加载），
+/// 仅目录项并过滤临时文件与顶层保留名。
+async fn admin_dirs_json(server: &Server, req: &Request<()>) -> Result<Value, (StatusCode, String)> {
+    let q = query_params(req);
+    let raw = q.get("path").map(|s| s.as_str()).unwrap_or("/");
+    let rel = norm_rel(raw).map_err(bad)?;
+    let fs_dir = resolve_api_fs_path(server, &rel).await?;
+    let meta = tokio::fs::symlink_metadata(&fs_dir)
+        .await
+        .map_err(|_| (StatusCode::NOT_FOUND, "目录不存在".to_string()))?;
+    if !meta.is_dir() {
+        return Err(bad("不是目录".to_string()));
+    }
+    let at_root = rel.is_empty();
+    let mut children: Vec<Value> = Vec::new();
+    let mut rd = tokio::fs::read_dir(&fs_dir)
+        .await
+        .map_err(|e| internal(e.into()))?;
+    while let Some(ent) = rd.next_entry().await.map_err(|e| internal(e.into()))? {
+        let name = ent.file_name().to_string_lossy().to_string();
+        if name.is_empty() || crate::file_service::is_temp_file_name(&name) {
+            continue;
+        }
+        if at_root && crate::routes::is_hidden_root_entry(&name) {
+            continue;
+        }
+        let Ok(m) = tokio::fs::symlink_metadata(ent.path()).await else {
+            continue;
+        };
+        if !m.is_dir() {
+            continue;
+        }
+        let child_rel = if at_root { name.clone() } else { format!("{rel}/{name}") };
+        let has_children = dir_has_subdirs(&ent.path()).await;
+        children.push(json!({
+            "path": format!("/{child_rel}"),
+            "name": name,
+            "has_children": has_children,
+        }));
+    }
+    children.sort_by(|a, b| {
+        let an = a["name"].as_str().unwrap_or("").to_lowercase();
+        let bn = b["name"].as_str().unwrap_or("").to_lowercase();
+        an.cmp(&bn)
+    });
+    let display_name = if at_root {
+        "根目录（全部文件）".to_string()
+    } else {
+        rel.rsplit('/').next().unwrap_or("").to_string()
+    };
+    Ok(json!({
+        "path": if at_root { "/".to_string() } else { format!("/{rel}") },
+        "name": display_name,
+        "has_children": !children.is_empty(),
+        "children": children,
+    }))
+}
+
+/// 目录下一层是否存在（非临时名）子目录，供 `has_children` 标记展开箭头。
+async fn dir_has_subdirs(path: &std::path::Path) -> bool {
+    let Ok(mut rd) = tokio::fs::read_dir(path).await else {
+        return false;
+    };
+    while let Ok(Some(ent)) = rd.next_entry().await {
+        let name = ent.file_name().to_string_lossy().to_string();
+        if name.is_empty() || crate::file_service::is_temp_file_name(&name) {
+            continue;
+        }
+        if let Ok(m) = tokio::fs::symlink_metadata(ent.path()).await {
+            if m.is_dir() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 async fn api_login(    server: &Server,
     body: &mut Option<Incoming>,
     res: &mut Response,
@@ -483,15 +789,18 @@ async fn api_login(    server: &Server,
         .create_session(user.id, SESSION_TTL)
         .map_err(|e| e.to_string())?;
     set_session_cookie(res, &token, SESSION_TTL);
-    let perms = server
-        .store
-        .get_user(&user.username)
-        .map(|u| u.perms)
-        .unwrap_or_default();
+    let (admin_eff, perms) = effective_perm_infos(server, user.id);
+    let roles = server.store.user_roles(user.id).unwrap_or_default();
     send_json(
         res,
         StatusCode::OK,
-        &json!({"code": 0, "msg": "ok", "data": {"username": user.username, "is_admin": user.is_admin, "perms": perms}}),
+        &json!({"code": 0, "msg": "ok", "data": {
+            "id": user.id,
+            "username": user.username,
+            "is_admin": user.is_admin || admin_eff,
+            "perms": perms,
+            "roles": roles,
+        }}),
     );
     Ok(())
 }

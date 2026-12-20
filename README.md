@@ -4,7 +4,7 @@
 
 基于 [dufs](https://github.com/sigoden/dufs) 的 Windows 文件共享方案：
 
-- **服务端 `cld-server.exe`**：dufs 内核（HTTP / WebDAV） + SQLite（账号、目录权限、会话、操作日志） + Budding 实现的 Web 管理端与用户端。
+- **服务端 `cld-server.exe`**：dufs 内核（HTTP / WebDAV） + SQLite（账号、角色与目录权限、会话、操作日志） + Budding 实现的 Web 管理端与用户端。
 - **客户端 `cld.exe`**：本机常驻，提供 **本地免登录网页代理**（浏览器访问本地端口直接进入服务端 Web，无需再登录），并通过 **自有 WinFsp 文件系统**（内嵌于客户端的 `winfsp_wrs` 绑定，不再使用 rclone）把服务端标准 WebDAV 挂载为 Windows 盘符（资源管理器直接用，体验类似 SMB 映射盘）。
 - **安装程序 `CloudLadder-Setup.exe`**：双击安装（自动请求管理员权限、内嵌客户端与 WinFsp MSI、写入开机自启动、创建桌面/开始菜单快捷方式、注册卸载程序与「应用和功能」卸载项、安装完打开首次设置页面）；内嵌通云梯 Logo 图标。
 
@@ -19,7 +19,7 @@
 ```
 dufs/
 ├─ server/                             # 唯一服务端（Rust，fork 自 dufs v0.47）
-│  ├─ src/api.rs                       # /.cld/api/* JSON API（登录、文件、用户权限、日志）
+│  ├─ src/api.rs                       # /.cld/api/* JSON API（登录、文件、角色与权限、用户、日志）
 │  ├─ src/m2_api.rs                    # M2 接口：回收站/历史版本/共享链接/分块上传/配额/设备/会话/变更
 │  ├─ src/share.rs                     # 公开共享链接路由 /.cld/share/<token>[/<subpath>]
 │  ├─ src/web.rs                       # /.cld/web/* 内置 Budding 前端资源
@@ -27,7 +27,7 @@ dufs/
 │  ├─ src/fs_path.rs                   # WebDAV 与 API 共用的文件路径解析与越界防护
 │  ├─ src/data_layout.rs               # M2 数据目录（data-dir）：默认位置、子目录初始化与隔离自检
 │  ├─ src/file_service.rs              # M2 共享文件服务层：原子写入/版本/回收站/配额/归属/变更日志统一出口
-│  ├─ src/store.rs                     # SQLite：users / perms / sessions / logs / meta + M2 表（schema v3）
+│  ├─ src/store.rs                     # SQLite：users / perms / sessions / logs / meta + M2 表 + RBAC 表（roles / role_perms / user_roles，schema v4）
 │  ├─ src/auth.rs                      # 原 dufs 鉴权 + AuthHandle（可热更新）+ access_for_user
 │  ├─ src/server.rs                    # 请求入口/日志/CORS、路由与方法分发、鉴权衔接
 │  ├─ src/dav.rs                       # WebDAV/文件方法（上传下载、Range、PROPFIND、COPY/MOVE/LOCK 等）
@@ -204,13 +204,15 @@ cld-cli logout                                                              # �
 | `/.cld/web/pages/login.json` | 登录页（POST `/.cld/api/login`，成功后重新挂载应用） |
 | `/.cld/web/pages/files.json` | 文件管理：面包屑（hash query `#/?path=/dir`）、上传（多选、选择后立即上传）、新建文件夹、重命名、删除（确认框） |
 | `/.cld/web/pages/admin-overview.json` | 管理员概览：统计卡片（用户数、日志数、近 24h 操作）、我的权限、快捷入口 |
-| `/.cld/web/pages/admin-users.json` | 用户与权限：列表、新建、编辑（角色 / 改密 / 目录权限）、删除 |
+| `/.cld/web/pages/roles.json` | 角色与权限：内置/自定义角色卡片与权限编辑、目录树选择器、手动输入校验、成员管理、复制/删除角色（内含 `cld:rbac` 渲染节点，由 `rbac.js` 挂载） |
+| `/.cld/web/pages/admin-users.json` | 用户管理：列表、新建（角色勾选 + 权限预览）、编辑（多角色 / 改密 / 个人附加权限 / 目录测试器）、删除 |
+| `/.cld/web/rbac.js` + `rbac.css` | 角色与权限原生模块（`window.CldRbac`，内联 Budding 渲染器 `cld:rbac`），供角色页与用户页共用 |
 | `/.cld/web/pages/admin-logs.json` | 操作日志：分页表格（`page` / `pageSize`），按用户、方法筛选 |
 | `/.cld/web/versions.html` | 历史版本独立页（`?path=/a/b`），由文件列表行操作「历史版本」整页跳转进入 |
 | `/.cld/web/upload.html` | 大文件分块上传页，由文件列表工具栏「大文件上传」进入 |
 
-- 普通用户登录后只有「文件」页（按 SQLite 中配置的目录权限访问）；管理员额外拥有概览、用户与权限、操作日志。
-- 权限文本格式：每行一条 `/路径:rw` 或 `/路径:ro`（只写路径默认只读）；路径为相对共享根目录的虚拟路径；管理员拥有 `/:rw`。
+- 普通用户登录后只有「文件」页（按角色与个人附加权限的并集访问目录）；管理员额外拥有概览、角色与权限、用户管理、操作日志等。
+- 权限模型：**角色**是权限主载体（内置「系统管理员」「普通成员」+ 自定义角色，用户可拥有多个角色，同路径取更宽 `rw > ro`，子路径规则优先于祖先）；用户 `perms` 为「个人附加权限」，叠加在角色之上。个人附加权限文本格式仍为每行一条 `/路径:rw` 或 `/路径:ro`（只写路径默认只读）；路径为相对共享根目录的虚拟路径；管理员拥有 `/:rw`。完整设计与 API 见 `docs/admin-role-permission-design.md`。
 - 登录态：`POST /.cld/api/login` 成功后下发 `cld_sid` HttpOnly Cookie（7 天），同时支持 `Authorization: Bearer <token>`；文件下载直接走原路径（会话 Cookie 或 Basic 均可）。
 
 ### 服务端 JSON API 摘要（前缀 `/.cld/api`）
@@ -224,9 +226,11 @@ cld-cli logout                                                              # �
 | `POST files/upload?path=/dir` | `multipart/form-data`（字段名任意，取 `filename` 基名），需目录 PUT 权限 |
 | `POST files/move` | `{from,to}`（完整虚拟路径），重命名/移动，需源/目标 PUT 权限 |
 | `DELETE files?path=/a/b` | 删除文件或目录（目录递归删除并移入回收站），需 DELETE 权限 |
-| `GET admin/users` / `POST admin/users` | 用户列表 / 新建 `{username,password,role_mode|is_admin,perms_text|perms}` |
-| `PUT admin/users/:id` | 按 id 修改 `{username?,password?,role_mode?,perms_text?}` |
+| `GET admin/users` / `POST admin/users` | 用户列表 / 新建 `{username,password,role_ids|role_mode|is_admin,perms_text|perms}`；列表项含 `roles` 与 `effective_perms` |
+| `PUT admin/users/:id` | 按 id 修改 `{username?,password?,role_ids?,role_mode?,perms_text?,perms?}`（`perms` 为个人附加权限） |
 | `DELETE admin/users/:id` | 按 id 删除（保护：不能删除自己、至少保留一个管理员） |
+| `GET/POST admin/roles`、`GET/PUT/DELETE admin/roles/:id`、`POST admin/roles/:id/copy`、`PUT admin/roles/:id/members` | 角色 CRUD、复制与成员全量替换（系统角色保护；删除角色时零角色成员自动转入普通成员并返回 `moved_to_member`） |
+| `GET admin/dirs?path=/` | 目录选择器数据源（懒加载一层目录 `{path,name,has_children,children}`，过滤临时/保留名） |
 | `GET admin/logs?page&pageSize&username&method` | 分页日志 `{items,total,page,pageSize}`（`pageSize` 默认 20、最大 200） |
 | `GET admin/stats` | `{users,logs,recent_24h,username,is_admin,perms,perms_text}` |
 

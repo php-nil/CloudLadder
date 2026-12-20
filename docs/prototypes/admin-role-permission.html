@@ -1,0 +1,1767 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>角色与权限 · 通云梯 交互原型</title>
+<style>
+  :root {
+    --primary: #1565c0;
+    --primary-dark: #0d47a1;
+    --primary-soft: #e8f1fb;
+    --bg: #f4f6f9;
+    --surface: #ffffff;
+    --line: #e4e8ee;
+    --text: #1f2937;
+    --text-2: #5b6676;
+    --muted: #8a94a3;
+    --success: #2e7d32;
+    --warning: #b26a00;
+    --danger: #c62828;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    font-size: 14px;
+    -webkit-font-smoothing: antialiased;
+  }
+  .ic { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: 0 0 auto; vertical-align: middle; }
+  .muted { color: var(--muted); }
+  .mono { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; }
+
+  /* ---------- shell ---------- */
+  .app { display: flex; min-height: 100vh; }
+  .sidebar { width: 226px; flex: 0 0 226px; background: #fff; border-right: 1px solid var(--line); display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; z-index: 10; }
+  .brand { padding: 18px 16px 12px; display: flex; align-items: center; gap: 10px; }
+  .brand-logo { width: 36px; height: 36px; border-radius: 10px; background: linear-gradient(135deg, #1976d2, #0d47a1); color: #fff; display: grid; place-items: center; box-shadow: 0 4px 10px rgba(21, 101, 192, .28); flex: 0 0 36px; }
+  .brand-name { font-weight: 700; font-size: 15px; letter-spacing: .5px; line-height: 1.2; }
+  .brand-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .nav { flex: 1; overflow: auto; padding: 2px 10px 10px; }
+  .nav-label { font-size: 11px; color: var(--muted); padding: 12px 10px 5px; letter-spacing: .5px; }
+  .nav-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; font-size: 13.5px; color: #3d4757; cursor: pointer; border: 0; background: transparent; width: 100%; text-align: left; margin-bottom: 2px; transition: background .15s, color .15s; font-family: inherit; }
+  .nav-item:hover { background: #f2f5f9; color: var(--text); }
+  .nav-item.active { background: var(--primary-soft); color: var(--primary-dark); font-weight: 600; }
+  .nav-item .ic { width: 17px; height: 17px; }
+  .nav-badge { margin-left: auto; font-size: 10px; background: #e3f2fd; color: var(--primary); border-radius: 99px; padding: 1px 6px; font-weight: 600; }
+  .side-note { margin: 0 14px 10px; padding: 8px 10px; font-size: 11px; color: #6b7787; background: #f5f7fa; border: 1px dashed #dbe1e9; border-radius: 8px; line-height: 1.55; }
+  .side-user { border-top: 1px solid var(--line); padding: 11px 14px; display: flex; align-items: center; gap: 9px; }
+  .side-user-name { font-size: 13px; font-weight: 600; line-height: 1.25; }
+  .side-user-role { font-size: 11px; color: var(--muted); margin-top: 1px; }
+  .main { flex: 1; min-width: 0; padding: 26px 32px 70px; max-width: 1280px; margin: 0 auto; width: 100%; }
+
+  /* ---------- generic ---------- */
+  .page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
+  h1 { font-size: 21px; margin: 0 0 5px; font-weight: 700; letter-spacing: .2px; }
+  .page-sub { margin: 0; color: var(--text-2); font-size: 13px; line-height: 1.65; max-width: 760px; }
+  .head-actions { display: flex; gap: 8px; flex-shrink: 0; }
+  .notice { display: flex; gap: 8px; align-items: flex-start; background: #eef5fd; border: 1px solid #d3e3f7; color: #2c4a6e; border-radius: 10px; padding: 9px 12px; font-size: 12.5px; line-height: 1.65; margin-bottom: 16px; }
+  .notice .ic { width: 16px; height: 16px; margin-top: 2px; color: #3a7bd5; }
+  .notice b { color: #1c3a5e; }
+
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border-radius: 8px; font-size: 13px; font-weight: 500; padding: 8px 14px; cursor: pointer; border: 1px solid transparent; transition: background .15s, border-color .15s, box-shadow .15s; white-space: nowrap; font-family: inherit; line-height: 1.2; }
+  .btn .ic { width: 16px; height: 16px; }
+  .btn.sm { padding: 6px 10px; font-size: 12.5px; border-radius: 7px; }
+  .btn.sm .ic { width: 14px; height: 14px; }
+  .btn.primary { background: var(--primary); color: #fff; box-shadow: 0 1px 2px rgba(21, 101, 192, .3); }
+  .btn.primary:hover { background: #1976d2; }
+  .btn.primary:disabled { background: #9fb8d6; box-shadow: none; }
+  .btn.tonal { background: var(--primary-soft); color: var(--primary-dark); }
+  .btn.tonal:hover { background: #d8e8fa; }
+  .btn.ghost { background: #fff; color: #3d4757; border-color: var(--line); }
+  .btn.ghost:hover { background: #f6f8fa; border-color: #d5dce5; }
+  .btn.ghost.danger { color: var(--danger); }
+  .btn.ghost.danger:hover { background: #fdecea; border-color: #f5c2be; }
+  .btn.solid-danger { background: var(--danger); color: #fff; }
+  .btn.solid-danger:hover { background: #b71c1c; }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .icon-btn { width: 28px; height: 28px; border-radius: 7px; border: 0; background: transparent; color: var(--muted); display: inline-grid; place-items: center; cursor: pointer; flex: 0 0 28px; transition: background .15s, color .15s; padding: 0; }
+  .icon-btn:hover { background: #f1f4f8; color: var(--text); }
+  .icon-btn .ic { width: 16px; height: 16px; }
+  .icon-btn.danger:hover { background: #fdecea; color: var(--danger); }
+  .link-btn { background: none; border: 0; padding: 0; color: var(--primary); font-size: 12.5px; cursor: pointer; font-family: inherit; }
+  .link-btn:hover { text-decoration: underline; }
+  .inline-link { background: #fff4e0; border: 1px solid #f0d9b0; color: #9a5b00; border-radius: 5px; padding: 1px 5px; font-size: 11.5px; cursor: pointer; font-family: inherit; margin-left: 2px; }
+  .inline-link:hover { background: #ffeccd; }
+
+  /* ---------- role cards ---------- */
+  .role-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(352px, 1fr)); gap: 14px; }
+  .role-card { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 15px 16px 13px; display: flex; flex-direction: column; gap: 11px; box-shadow: 0 1px 2px rgba(16, 24, 40, .04); transition: box-shadow .16s, border-color .16s; }
+  .role-card:hover { box-shadow: 0 6px 20px rgba(16, 24, 40, .07); border-color: #d6dde7; }
+  .role-card.admin-card { background: linear-gradient(180deg, #faf8ff 0, #fff 78px); border-color: #e3dcf3; }
+  .role-top { display: flex; gap: 11px; align-items: flex-start; }
+  .role-icon { width: 38px; height: 38px; border-radius: 10px; display: grid; place-items: center; flex: 0 0 38px; }
+  .role-icon .ic { width: 20px; height: 20px; }
+  .role-info { min-width: 0; flex: 1; }
+  .role-name { font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 6px; line-height: 1.35; }
+  .badge { font-size: 10.5px; padding: 1px 6px; border-radius: 5px; background: #eceff1; color: #546e7a; font-weight: 500; line-height: 1.5; }
+  .badge.sys { background: #ede7f6; color: #5e35b1; }
+  .role-desc { font-size: 12.5px; color: var(--text-2); line-height: 1.55; margin-top: 3px; }
+  .sec-label { font-size: 11.5px; color: var(--muted); margin-bottom: 6px; font-weight: 500; letter-spacing: .3px; }
+  .sec-label .count { margin-left: 4px; color: #a2acba; }
+  .perm-chips { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+  .pchip { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; border-radius: 6px; padding: 3px 7px; line-height: 1.35; white-space: nowrap; max-width: 100%; }
+  .pchip.rw { background: #e8f1fb; color: #0d47a1; font-weight: 500; }
+  .pchip.ro { background: #eef1f4; color: #465568; }
+  .pchip.muted { background: #f4f6f8; color: #7b8794; }
+  .pchip .ic { width: 13px; height: 13px; }
+  .pchip-p { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 11.5px; }
+  .perm-empty { font-size: 12.5px; color: var(--muted); border: 1px dashed #d5dbe3; border-radius: 8px; padding: 8px 10px; text-align: center; background: #fafbfc; }
+  .role-members { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-2); border-top: 1px dashed var(--line); padding-top: 10px; }
+  .avatar { border-radius: 50%; display: inline-grid; place-items: center; color: #fff; font-weight: 600; border: 2px solid #fff; flex: 0 0 auto; line-height: 1; }
+  .avatar-stack { display: flex; align-items: center; }
+  .avatar-stack .avatar + .avatar { margin-left: -7px; }
+  .avatar.more { background: #e6ebf1; color: #5b6676; border-color: #fff; }
+  .member-count { color: var(--text-2); }
+  .role-members .link-btn { margin-left: auto; }
+  .role-foot { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: auto; }
+  .role-foot .ghost { background: transparent; border-color: transparent; }
+  .role-foot .ghost:hover { background: #f3f5f8; border-color: transparent; }
+  .role-foot .ghost.danger:hover { background: #fdecea; }
+  .role-foot .btn.tonal { margin-right: auto; }
+  .role-card.role-card-new { border: 1.5px dashed #c8d6e8; background: #fbfcfe; color: var(--primary); cursor: pointer; align-items: center; justify-content: center; min-height: 176px; gap: 8px; font-size: 13px; font-weight: 500; flex-direction: column; font-family: inherit; }
+  .role-card.role-card-new:hover { background: #f2f8ff; border-color: #9abbe4; }
+  .role-card.role-card-new .ic { width: 26px; height: 26px; }
+
+  /* tone palette */
+  .tone-purple { --tc: #5e35b1; --tcbg: #ede7f6; }
+  .tone-slate { --tc: #455a64; --tcbg: #eceff1; }
+  .tone-amber { --tc: #a35c00; --tcbg: #fff4e0; }
+  .tone-teal { --tc: #00796b; --tcbg: #e0f2f1; }
+  .tone-blue { --tc: #1565c0; --tcbg: #e8f1fb; }
+  .tone-indigo { --tc: #3949ab; --tcbg: #e8eaf6; }
+  .role-icon { background: var(--tcbg); color: var(--tc); }
+  .role-chip { display: inline-flex; align-items: center; gap: 3px; border-radius: 6px; padding: 2px 7px; font-size: 12px; font-weight: 500; white-space: nowrap; background: var(--tcbg); color: var(--tc); }
+  .role-chip .ic { width: 12px; height: 12px; }
+  .role-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--tc); display: inline-block; flex: 0 0 8px; }
+
+  /* ---------- overlays ---------- */
+  .overlay { position: fixed; inset: 0; background: rgba(15, 23, 42, .44); z-index: 1000; display: flex; animation: fade .16s ease; }
+  .overlay.center { align-items: center; justify-content: center; padding: 24px; }
+  .overlay.right { justify-content: flex-end; }
+  .modal { background: #fff; border-radius: 14px; box-shadow: 0 24px 64px rgba(15, 23, 42, .26); max-width: calc(100vw - 48px); max-height: calc(100vh - 48px); display: flex; flex-direction: column; animation: pop .18s ease; }
+  .drawer { background: #fff; max-width: 96vw; height: 100vh; box-shadow: -16px 0 48px rgba(15, 23, 42, .18); display: flex; flex-direction: column; animation: slide .22s ease; }
+  .modal-head { padding: 17px 20px 13px; border-bottom: 1px solid var(--line); display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex: 0 0 auto; }
+  .modal-title { font-size: 16px; font-weight: 600; line-height: 1.4; }
+  .modal-sub { font-size: 12.5px; color: var(--text-2); margin-top: 4px; line-height: 1.55; }
+  .modal-body { overflow: auto; padding: 18px 20px; flex: 1; }
+  .modal-foot { padding: 12px 20px; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; align-items: center; gap: 8px; background: #fff; border-radius: 0 0 14px 14px; flex: 0 0 auto; }
+  .drawer .modal-foot { border-radius: 0; }
+  .foot-status { margin-right: auto; font-size: 12.5px; color: var(--text-2); display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .foot-status .dot { width: 7px; height: 7px; border-radius: 50%; background: #f2a33a; display: inline-block; flex: 0 0 7px; }
+  .foot-status.err { color: var(--danger); }
+  @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes pop { from { opacity: 0; transform: translateY(8px) scale(.99); } to { opacity: 1; transform: none; } }
+  @keyframes slide { from { transform: translateX(36px); opacity: .6; } to { transform: none; opacity: 1; } }
+  @keyframes up { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+
+  /* ---------- forms ---------- */
+  .field { display: block; margin-bottom: 14px; }
+  .field-label { display: flex; gap: 6px; align-items: baseline; font-size: 12.5px; color: #39465a; margin-bottom: 5px; font-weight: 500; }
+  .field-label em { font-style: normal; color: var(--muted); font-weight: 400; font-size: 11.5px; }
+  .input { width: 100%; height: 36px; border: 1px solid #d5dce5; border-radius: 8px; padding: 0 10px; font-size: 13.5px; color: var(--text); background: #fff; transition: border-color .15s, box-shadow .15s; font-family: inherit; }
+  .input:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(21, 101, 192, .12); }
+  .input[readonly] { background: #f6f8fa; color: #5b6676; }
+  .input::placeholder { color: #a6afbc; }
+  select.input { appearance: none; background-image: linear-gradient(45deg, transparent 50%, #8a94a3 50%), linear-gradient(135deg, #8a94a3 50%, transparent 50%); background-position: calc(100% - 15px) 15px, calc(100% - 10px) 15px; background-size: 5px 5px, 5px 5px; background-repeat: no-repeat; padding-right: 26px; }
+  .field-error { color: var(--danger); font-size: 12px; margin-top: 5px; display: flex; gap: 5px; align-items: flex-start; line-height: 1.5; }
+  .field-error .ic { width: 14px; height: 14px; margin-top: 1px; }
+  .field-hint { font-size: 12px; color: var(--muted); margin-top: 5px; line-height: 1.5; }
+  .form-section { margin-top: 18px; padding-top: 16px; border-top: 1px solid #eef1f5; }
+  .form-section:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+  .sec-head { margin-bottom: 9px; }
+  .sec-title { font-size: 13.5px; font-weight: 600; color: #243247; }
+  .sec-desc { font-size: 12px; color: var(--text-2); line-height: 1.6; margin-top: 3px; }
+  .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .form-grid .field { margin-bottom: 0; }
+  .form-grid .field-error { grid-column: 1 / -1; }
+
+  /* ---------- permission editor ---------- */
+  .perm-editor { display: flex; flex-direction: column; gap: 7px; }
+  .perm-row { display: flex; align-items: center; gap: 9px; border: 1px solid #e1e6ee; border-radius: 10px; padding: 9px 8px 9px 11px; background: #fff; transition: border-color .15s, box-shadow .15s; }
+  .perm-row:hover { border-color: #c9d5e5; box-shadow: 0 1px 4px rgba(16, 24, 40, .05); }
+  .perm-folder { width: 30px; height: 30px; border-radius: 8px; background: #fff4e0; color: #b26a00; display: grid; place-items: center; flex: 0 0 30px; }
+  .perm-folder .ic { width: 17px; height: 17px; }
+  .perm-path-wrap { flex: 1; min-width: 0; }
+  .perm-path { font-size: 13px; font-weight: 500; color: #1f2937; display: flex; align-items: center; flex-wrap: wrap; gap: 3px; line-height: 1.45; }
+  .perm-path .sep { color: #b0bac6; font-size: 11px; margin: 0 1px; }
+  .perm-path .crumb-root { color: #8a94a3; font-weight: 400; }
+  .perm-hints { font-size: 11.5px; color: var(--muted); margin-top: 2px; line-height: 1.5; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+  .hint-tag { display: inline-flex; align-items: center; gap: 3px; }
+  .hint-tag .ic { width: 12px; height: 12px; }
+  .hint-tag.override { color: #9a5b00; background: #fff4e0; border-radius: 5px; padding: 1px 5px; font-size: 11px; }
+  .seg { display: inline-flex; background: #eef1f5; border-radius: 8px; padding: 2px; gap: 2px; flex: 0 0 auto; }
+  .seg-btn { border: 0; background: transparent; border-radius: 6px; padding: 5px 9px; font-size: 12.5px; color: #5b6676; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; font-family: inherit; white-space: nowrap; transition: background .12s, color .12s; }
+  .seg-btn .ic { width: 14px; height: 14px; }
+  .seg-btn:hover { color: #2b3a4d; }
+  .seg-btn.on { background: #fff; color: #0d47a1; font-weight: 600; box-shadow: 0 1px 2px rgba(16, 24, 40, .16); }
+  .seg-btn.on.ro { color: #37474f; }
+  .perm-editor-actions { display: flex; gap: 6px; align-items: center; margin-top: 1px; }
+  .manual-box { border: 1px solid #d5dce5; border-radius: 10px; padding: 10px; background: #fafbfc; }
+  .manual-row { display: flex; gap: 7px; align-items: center; flex-wrap: wrap; }
+  .manual-row .input { flex: 1; min-width: 160px; font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12.5px; height: 34px; }
+  .manual-row .btn { padding: 6px 10px; font-size: 12.5px; height: 34px; }
+  .empty-rules { border: 1px dashed #d5dbe3; border-radius: 10px; padding: 18px 14px; text-align: center; background: #fafbfc; color: var(--muted); font-size: 12.5px; line-height: 1.65; }
+  .empty-rules .ic { width: 22px; height: 22px; color: #b9c3cf; margin-bottom: 4px; }
+
+  /* ---------- directory picker ---------- */
+  .picker-layout { display: flex; height: 396px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .picker-tree-col { flex: 1.12; min-width: 0; display: flex; flex-direction: column; border-right: 1px solid var(--line); background: #fff; }
+  .picker-search { padding: 9px 9px 8px; border-bottom: 1px solid var(--line); position: relative; }
+  .picker-search .ic { position: absolute; left: 19px; top: 50%; transform: translateY(-50%); width: 15px; height: 15px; color: var(--muted); }
+  .picker-search .input { padding-left: 31px; height: 32px; font-size: 13px; background: #f8f9fb; }
+  .picker-tree { flex: 1; overflow: auto; padding: 6px; }
+  .tree-row { display: flex; align-items: center; gap: 5px; padding: 5px 6px; border-radius: 6px; cursor: pointer; font-size: 13px; user-select: none; margin-bottom: 1px; }
+  .tree-row:hover { background: #f2f5f9; }
+  .tree-row.selected { background: #eaf3fd; }
+  .tree-expand { width: 20px; height: 20px; border-radius: 5px; border: 0; background: transparent; color: #8a94a3; display: grid; place-items: center; cursor: pointer; flex: 0 0 20px; padding: 0; }
+  .tree-expand:hover { background: #e6ebf1; color: #465568; }
+  .tree-expand .ic { width: 14px; height: 14px; }
+  .tree-expand.empty { visibility: hidden; }
+  .tree-check { width: 15px; height: 15px; accent-color: var(--primary); cursor: pointer; margin: 0; flex: 0 0 15px; }
+  .tree-ic { color: #d49a1e; width: 17px; height: 17px; flex: 0 0 17px; }
+  .tree-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tree-badge { font-size: 10px; color: #6b7787; background: #eef1f5; border-radius: 4px; padding: 1px 5px; flex: 0 0 auto; line-height: 1.5; }
+  .tree-nomatch { color: var(--muted); font-size: 12.5px; text-align: center; padding: 30px 10px; }
+  .picker-side { flex: 1; min-width: 0; display: flex; flex-direction: column; background: #fafbfc; }
+  .picker-side-head { padding: 10px 12px; font-size: 12.5px; font-weight: 600; color: #39465a; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; }
+  .picker-side-head .muted { font-weight: 400; font-size: 12px; }
+  .picker-selected { flex: 1; overflow: auto; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; }
+  .sel-row { display: flex; align-items: center; gap: 6px; background: #fff; border: 1px solid var(--line); border-radius: 7px; padding: 4px 5px 4px 8px; font-size: 12px; font-family: ui-monospace, "Cascadia Code", Consolas, monospace; color: #2f3b4c; }
+  .sel-row .tree-ic { width: 14px; height: 14px; flex: 0 0 14px; }
+  .sel-row span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sel-row .icon-btn { width: 22px; height: 22px; flex: 0 0 22px; }
+  .sel-row .icon-btn .ic { width: 13px; height: 13px; }
+  .sel-empty { color: var(--muted); font-size: 12px; text-align: center; padding: 30px 12px; line-height: 1.7; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  .sel-empty .ic { width: 24px; height: 24px; color: #c3ccd7; }
+  .picker-side-foot { border-top: 1px solid var(--line); padding: 10px 12px; background: #fff; }
+  .seg-desc { font-size: 11.5px; color: var(--muted); margin-top: 6px; line-height: 1.5; min-height: 17px; }
+  .picker-foot-info { margin-right: auto; font-size: 12px; color: var(--text-2); line-height: 1.4; }
+
+  /* ---------- role check cards / previews ---------- */
+  .role-checks { display: flex; flex-direction: column; gap: 8px; }
+  .role-check { display: flex; gap: 10px; align-items: flex-start; border: 1px solid #e1e6ee; border-radius: 10px; padding: 10px 12px; cursor: pointer; transition: border-color .15s, background .15s, box-shadow .15s; background: #fff; margin: 0; }
+  .role-check:hover { border-color: #c9d5e5; }
+  .role-check.checked { border-color: #8fb6e6; background: #f5f9ff; box-shadow: 0 0 0 1px rgba(143, 182, 230, .55); }
+  .role-check input { accent-color: var(--primary); margin: 2px 0 0; width: 15px; height: 15px; cursor: pointer; flex: 0 0 15px; }
+  .role-check-body { flex: 1; min-width: 0; }
+  .role-check-title { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; line-height: 1.4; flex-wrap: wrap; }
+  .role-check-desc { font-size: 12px; color: var(--text-2); margin-top: 2px; line-height: 1.55; }
+  .role-check-perms { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+
+  .preview-card { background: #f7fafd; border: 1px solid #dbe7f5; border-radius: 10px; padding: 12px 14px; }
+  .preview-title { font-size: 12.5px; font-weight: 600; color: #1f3a5f; display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+  .preview-title .ic { width: 15px; height: 15px; }
+  .preview-sources { font-size: 11.5px; color: #5b6676; margin-top: 9px; line-height: 1.75; }
+  .preview-sources b { color: #3b4a5f; font-weight: 600; }
+  .preview-rule-note { font-size: 11.5px; color: #7b8794; line-height: 1.6; margin-top: 8px; padding-top: 8px; border-top: 1px dashed #d3e0f0; }
+  .tester { display: flex; gap: 8px; align-items: center; margin-top: 10px; padding-top: 10px; border-top: 1px dashed #d3e0f0; }
+  .tester-label { font-size: 12px; color: #3b4a5f; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+  .tester-label .ic { width: 14px; height: 14px; }
+  .tester select { flex: 1; height: 32px; font-size: 12.5px; min-width: 0; }
+  .tester-result { font-size: 12px; margin-top: 8px; display: flex; align-items: center; gap: 6px; line-height: 1.55; flex-wrap: wrap; color: #3d4757; }
+  .tester-result code { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 11.5px; background: #e9f1fa; border-radius: 4px; padding: 1px 5px; color: #1f3a5f; }
+  .access-badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; font-weight: 600; border-radius: 5px; padding: 2px 7px; white-space: nowrap; }
+  .access-badge.rw { background: #e3f2fd; color: #0d47a1; }
+  .access-badge.ro { background: #eceff1; color: #37474f; }
+  .access-badge.none { background: #fdecea; color: #b71c1c; }
+  .adv-toggle { display: flex; align-items: center; gap: 5px; background: none; border: 0; padding: 0; font-family: inherit; font-size: 13px; font-weight: 600; color: #243247; cursor: pointer; }
+  .adv-toggle .chev { width: 16px; height: 16px; color: #8a94a3; transition: transform .15s; }
+  .adv-toggle.open .chev { transform: rotate(90deg); }
+  .adv-note { font-weight: 400; font-size: 11.5px; color: var(--muted); margin-left: 2px; }
+  .adv-box { padding-top: 2px; }
+
+  /* ---------- users table ---------- */
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 1px 2px rgba(16, 24, 40, .04); overflow: hidden; }
+  .table-toolbar { padding: 11px 14px; display: flex; gap: 10px; align-items: center; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .search-box { position: relative; width: 260px; }
+  .search-box .ic { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); width: 15px; height: 15px; color: var(--muted); }
+  .search-box .input { height: 34px; padding-left: 31px; font-size: 13px; background: #f8f9fb; }
+  .toolbar-meta { margin-left: auto; font-size: 12.5px; color: var(--muted); }
+  table.users { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.users th { font-size: 12px; color: var(--muted); font-weight: 500; text-align: left; padding: 9px 14px; background: #fafbfc; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  table.users td { padding: 10px 14px; border-bottom: 1px solid #f0f2f5; vertical-align: middle; }
+  table.users tbody tr:last-child td { border-bottom: 0; }
+  table.users tbody tr:hover td { background: #fafcff; }
+  .user-cell { display: flex; align-items: center; gap: 9px; font-weight: 500; white-space: nowrap; }
+  .user-cell .me-tag { font-size: 10px; font-weight: 500; color: var(--primary); background: var(--primary-soft); border-radius: 4px; padding: 1px 5px; }
+  .cell-chips { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+  .perm-cell-main { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+  .perm-cell-src { font-size: 11.5px; color: var(--muted); margin-top: 4px; line-height: 1.4; }
+  .td-actions { white-space: nowrap; text-align: right; }
+  .td-actions .btn + .btn { margin-left: 4px; }
+  .empty-cell { color: var(--muted); text-align: center; padding: 34px 12px; font-size: 13px; }
+
+  /* ---------- members dialog ---------- */
+  .member-cols { display: flex; gap: 12px; }
+  .member-col { flex: 1; min-width: 0; }
+  .member-col-head { font-size: 12.5px; font-weight: 600; color: #39465a; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; }
+  .member-col-head .muted { font-weight: 400; font-size: 12px; }
+  .member-col .search-box { width: 100%; margin-bottom: 7px; }
+  .member-col .search-box .input { height: 32px; }
+  .member-list { border: 1px solid var(--line); border-radius: 10px; height: 264px; overflow: auto; padding: 6px; background: #fafbfc; }
+  .member-row { display: flex; align-items: center; gap: 8px; padding: 6px 7px; border-radius: 7px; cursor: pointer; transition: background .12s; }
+  .member-row:hover { background: #eef4fb; }
+  .member-row .m-name { font-size: 13px; font-weight: 500; white-space: nowrap; }
+  .member-row .m-roles { display: flex; gap: 3px; flex-wrap: wrap; flex: 1; min-width: 0; }
+  .member-row .m-act { color: #9aa5b3; display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 5px; flex: 0 0 22px; }
+  .member-row:hover .m-act { color: var(--primary); background: #e3eefc; }
+  .member-row .m-act.remove:hover { color: var(--danger); background: #fdecea; }
+  .member-row .m-act .ic { width: 14px; height: 14px; }
+  .mini-chip { font-size: 10.5px; padding: 1px 5px; border-radius: 4px; background: #eef1f5; color: #5b6676; white-space: nowrap; line-height: 1.5; }
+  .member-empty { color: var(--muted); font-size: 12px; text-align: center; padding: 34px 8px; line-height: 1.6; }
+
+  /* ---------- toast ---------- */
+  #toast-root { position: fixed; bottom: 26px; left: 50%; transform: translateX(-50%); z-index: 3000; display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: none; }
+  .toast { background: #1f2937; color: #fff; font-size: 13px; padding: 9px 14px; border-radius: 9px; display: flex; align-items: center; gap: 8px; box-shadow: 0 10px 30px rgba(15, 23, 42, .28); animation: up .2s ease; max-width: 78vw; line-height: 1.45; }
+  .toast .ic { width: 16px; height: 16px; color: #7ee787; }
+
+  .confirm-body { font-size: 13.5px; line-height: 1.75; color: #364152; }
+  .confirm-body b { color: #1f2937; }
+  .confirm-strong { color: var(--danger); font-weight: 600; }
+
+  @media (max-width: 920px) {
+    .sidebar { display: none; }
+    .main { padding: 18px 16px 60px; }
+    .form-grid { grid-template-columns: 1fr; }
+    .member-cols { flex-direction: column; }
+  }
+</style>
+</head>
+<body>
+<svg style="display:none" aria-hidden="true">
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.6l2 2.2h7.4A2.5 2.5 0 0 1 21 8.7v8.8a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5v-11z"/></symbol>
+  <symbol id="i-folder-open" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v1H3V7z"/><path d="M3 10h18l-2.2 8a2 2 0 0 1-1.9 1.5H5.9A2 2 0 0 1 4 18L3 10z"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7.5 3v5.2c0 4.6-3.1 7.8-7.5 9.3-4.4-1.5-7.5-4.7-7.5-9.3V6L12 3z"/><path d="M8.8 12l2.2 2.2 4.2-4.4"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 19v-1.2a3.8 3.8 0 0 0-3.8-3.8H7.8A3.8 3.8 0 0 0 4 17.8V19"/><circle cx="10" cy="8" r="3.4"/><path d="M17 11.2a3.2 3.2 0 0 0 0-6.1"/><path d="M21 19v-1.2a3.8 3.8 0 0 0-2.8-3.6"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.6 4.6L19 6.8"/></symbol>
+  <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.2"/><path d="M20 20l-3.6-3.6"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4.2L19.4 8.8a1.8 1.8 0 0 0 0-2.6l-1.6-1.6a1.8 1.8 0 0 0-2.6 0L4 15.8V20z"/><path d="M13.6 6.2l4.2 4.2"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 6.3 12 6.3 21.5 12 21.5 12 18 17.7 12 17.7 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.6"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 7.6h.01"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4l9 16H3L12 4z"/><path d="M12 10v4"/><path d="M12 17h.01"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.3-3.7L4 9"/><path d="M4 4v5h5"/><path d="M4 13a8 8 0 0 0 14.3 3.7L20 15"/><path d="M20 20v-5h-5"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12"/><path d="M4 6h.01M4 12h.01M4 18h.01"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M5 20V10M12 20V4M19 20v-7"/></symbol>
+  <symbol id="i-history" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.3-5.6L4 8.5"/><path d="M4 4v4.5h4.5"/><path d="M12 8v4.5l2.8 1.7"/></symbol>
+  <symbol id="i-device" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
+  <symbol id="i-logout" viewBox="0 0 24 24"><path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4"/><path d="M15 8l4 4-4 4"/><path d="M19 12H9"/></symbol>
+</svg>
+
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-logo">
+        <svg class="ic" viewBox="0 0 24 24" style="width:21px;height:21px"><path d="M4 19h16M7 19V8l5-3 5 3v11M10 19v-5h4v5"/></svg>
+      </div>
+      <div>
+        <div class="brand-name">通云梯</div>
+        <div class="brand-sub">文件共享管理后台</div>
+      </div>
+    </div>
+    <nav class="nav" id="nav"></nav>
+    <div class="side-note">交互原型 · 演示数据<br>仅演示「角色与权限」「用户管理」两页的完整交互。</div>
+    <div class="side-user">
+      <span id="sideAvatar"></span>
+      <div style="flex:1;min-width:0">
+        <div class="side-user-name">张伟</div>
+        <div class="side-user-role">系统管理员</div>
+      </div>
+      <button class="icon-btn" title="退出登录（原型）"><svg class="ic"><use href="#i-logout"></use></svg></button>
+    </div>
+  </aside>
+  <main class="main"><div id="view"></div></main>
+</div>
+<div id="overlay-root"></div>
+<div id="toast-root"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  // ============================================================
+  // 基础工具
+  // ============================================================
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function clone(o) { return JSON.parse(JSON.stringify(o)); }
+  function icon(name, cls) {
+    return '<svg class="ic ' + (cls || '') + '"><use href="#i-' + name + '"></use></svg>';
+  }
+  function $(sel, root) { return (root || document).querySelector(sel); }
+  function $$(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
+  function permLabel(p) { return p === 'rw' ? '读写' : '只读'; }
+
+  // ============================================================
+  // 演示数据
+  // ============================================================
+  var TONES = ['indigo', 'teal', 'amber', 'blue', 'purple', 'slate'];
+
+  var TREE = {
+    name: '根目录（全部文件）', path: '/', children: [
+      { name: '公告', path: '/公告', children: [] },
+      { name: '公共资料', path: '/公共资料', children: [
+        { name: '模板', path: '/公共资料/模板', children: [] },
+        { name: '制度文件', path: '/公共资料/制度文件', children: [] }
+      ] },
+      { name: '财务部', path: '/财务部', children: [
+        { name: '2025年度', path: '/财务部/2025年度', children: [
+          { name: '审计报告', path: '/财务部/2025年度/审计报告', children: [] },
+          { name: '预算', path: '/财务部/2025年度/预算', children: [] }
+        ] },
+        { name: '报销凭证', path: '/财务部/报销凭证', children: [] },
+        { name: '报表', path: '/财务部/报表', children: [] }
+      ] },
+      { name: '研发文档', path: '/研发文档', children: [
+        { name: '接口文档', path: '/研发文档/接口文档', children: [] },
+        { name: '设计稿', path: '/研发文档/设计稿', children: [] }
+      ] },
+      { name: '项目资料', path: '/项目资料', children: [
+        { name: '客户A', path: '/项目资料/客户A', children: [] },
+        { name: '客户B', path: '/项目资料/客户B', children: [] }
+      ] },
+      { name: '人事档案', path: '/人事档案', children: [] }
+    ]
+  };
+
+  var DB = {
+    roles: [
+      { id: 'admin', name: '系统管理员', builtin: 'admin', tone: 'purple', desc: '拥有全部目录的读写权限，并可进入管理后台管理用户、角色与系统设置。', perms: [] },
+      { id: 'member', name: '普通成员', builtin: 'member', tone: 'slate', desc: '新建用户的默认角色。可在这里设置全员默认的目录权限，再为部门单独建立角色。', perms: [ { path: '/公告', perm: 'ro' }, { path: '/公共资料', perm: 'ro' } ] },
+      { id: 'finance', name: '财务部', builtin: null, tone: 'amber', desc: '财务成员：财务目录可读写；公告、公共资料只读。', perms: [ { path: '/财务部', perm: 'rw' }, { path: '/公告', perm: 'ro' } ] },
+      { id: 'rd', name: '研发团队', builtin: null, tone: 'teal', desc: '研发文档与项目资料读写，公共资料只读。', perms: [ { path: '/研发文档', perm: 'rw' }, { path: '/项目资料', perm: 'rw' }, { path: '/公共资料', perm: 'ro' } ] },
+      { id: 'guest', name: '只读访客', builtin: null, tone: 'blue', desc: '外部顾问或临时人员：仅可查看公告与公共资料。', perms: [ { path: '/公告', perm: 'ro' }, { path: '/公共资料', perm: 'ro' } ] }
+    ],
+    users: [
+      { id: 'u1', name: '张伟', roleIds: ['admin'], directPerms: [] },
+      { id: 'u2', name: '李娜', roleIds: ['member', 'rd'], directPerms: [] },
+      { id: 'u3', name: '王芳', roleIds: ['member', 'finance'], directPerms: [] },
+      { id: 'u4', name: '刘洋', roleIds: ['rd'], directPerms: [] },
+      { id: 'u5', name: '赵敏', roleIds: ['finance'], directPerms: [] },
+      { id: 'u6', name: '陈晨', roleIds: ['guest'], directPerms: [] },
+      { id: 'u7', name: '周杰', roleIds: ['member'], directPerms: [ { path: '/项目资料', perm: 'ro' } ] }
+    ]
+  };
+
+  var CURRENT_USER = { id: 'u1', name: '张伟' };
+  var state = { page: 'roles', userQuery: '' };
+
+  function roleById(id) {
+    for (var i = 0; i < DB.roles.length; i++) if (DB.roles[i].id === id) return DB.roles[i];
+    return null;
+  }
+  function userById(id) {
+    for (var i = 0; i < DB.users.length; i++) if (DB.users[i].id === id) return DB.users[i];
+    return null;
+  }
+  function roleMembers(roleId) {
+    return DB.users.filter(function (u) { return u.roleIds.indexOf(roleId) >= 0; });
+  }
+
+  // ============================================================
+  // 权限计算（与后端语义一致，仅用于原型预览）
+  // ============================================================
+  function sortRules(rules) {
+    return rules.slice().sort(function (a, b) { return a.path === '/' ? -1 : (b.path === '/' ? 1 : a.path.localeCompare(b.path)); });
+  }
+  function ruleCovers(rulePath, target) {
+    if (rulePath === '/') return true;
+    return target === rulePath || target.indexOf(rulePath + '/') === 0;
+  }
+  function ancestorRule(rules, path) {
+    var best = null;
+    rules.forEach(function (r) {
+      if (r.path !== path && ruleCovers(r.path, path)) {
+        if (!best || r.path.length > best.path.length) best = r;
+      }
+    });
+    return best;
+  }
+  function mergeSources(sources) {
+    var map = {};
+    var order = [];
+    sources.forEach(function (s) {
+      var key = s.path;
+      if (!map[key]) {
+        map[key] = { path: key, perm: s.perm, sources: [] };
+        order.push(key);
+      }
+      if (s.perm === 'rw') map[key].perm = 'rw';
+      if (s.source && map[key].sources.indexOf(s.source) < 0) map[key].sources.push(s.source);
+    });
+    return sortRules(order.map(function (k) { return map[k]; }));
+  }
+  function userEffective(user) {
+    var isAdmin = user.roleIds.some(function (id) { var r = roleById(id); return r && r.builtin === 'admin'; });
+    if (isAdmin) return { admin: true, rules: [] };
+    var sources = [];
+    user.roleIds.forEach(function (id) {
+      var r = roleById(id);
+      if (!r) return;
+      r.perms.forEach(function (p) { sources.push({ path: p.path, perm: p.perm, source: '角色「' + r.name + '」' }); });
+    });
+    (user.directPerms || []).forEach(function (p) { sources.push({ path: p.path, perm: p.perm, source: '个人附加' }); });
+    return { admin: false, rules: mergeSources(sources) };
+  }
+  function evalDir(rules, target) {
+    var best = null;
+    rules.forEach(function (r) {
+      if (ruleCovers(r.path, target)) {
+        if (!best || r.path.length > best.path.length) best = r;
+      }
+    });
+    if (!best) return null;
+    return { rule: best, inherited: best.path !== target };
+  }
+
+  // ============================================================
+  // 展示片段
+  // ============================================================
+  var AV_COLORS = ['#1565c0', '#00796b', '#a35c00', '#6a1b9a', '#c2185b', '#455a64', '#2e7d32', '#5d4037'];
+  function colorFor(name) {
+    var h = 0;
+    for (var i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
+    return AV_COLORS[h % AV_COLORS.length];
+  }
+  function avatarHTML(name, size, cls) {
+    size = size || 26;
+    return '<span class="avatar ' + (cls || '') + '" style="width:' + size + 'px;height:' + size + 'px;background:' + colorFor(name) + ';font-size:' + Math.round(size * 0.42) + 'px">' + esc(name.slice(0, 1)) + '</span>';
+  }
+  function permChip(p, labelOverride) {
+    return '<span class="pchip ' + p.perm + '" title="' + esc(p.path + ' · ' + permLabel(p.perm)) + '">' +
+      (labelOverride || permLabel(p.perm)) + ' <span class="pchip-p">' + esc(p.path) + '</span></span>';
+  }
+  function effectiveChipsHTML(eff, max) {
+    if (eff.admin) return '<span class="pchip rw">' + icon('shield') + ' 全部目录 · 读写</span>';
+    if (!eff.rules.length) return '<span class="pchip muted">无目录访问权限</span>';
+    var shown = max ? eff.rules.slice(0, max) : eff.rules;
+    var html = shown.map(function (r) {
+      return '<span class="pchip ' + r.perm + '" title="' + esc(r.path + ' · ' + r.perm + ' · 来自 ' + r.sources.join('、')) + '">' +
+        permLabel(r.perm) + ' <span class="pchip-p">' + esc(r.path) + '</span></span>';
+    }).join('');
+    if (max && eff.rules.length > max) {
+      html += '<span class="pchip muted" title="' + esc(eff.rules.slice(max).map(function (r) { return r.path; }).join('\n')) + '">+' + (eff.rules.length - max) + '</span>';
+    }
+    return html;
+  }
+  function crumbsHTML(path) {
+    if (path === '/') return '<span>根目录</span>';
+    var segs = path.split('/').filter(Boolean);
+    var out = '<span class="crumb-root">根目录</span>';
+    segs.forEach(function (s) { out += ' <span class="sep">›</span> <span>' + esc(s) + '</span>'; });
+    return out;
+  }
+  function previewSourcesHTML(userLike, eff) {
+    if (eff.admin) {
+      return '<div class="preview-sources"><b>系统管理员</b>：拥有全部目录的读写权限，并可进入管理后台。</div>';
+    }
+    var parts = [];
+    userLike.roleIds.forEach(function (id) {
+      var r = roleById(id);
+      if (!r || !r.perms.length) return;
+      parts.push('<div><b>角色「' + esc(r.name) + '」</b>：' + sortRules(r.perms).map(function (p) {
+        return '<span class="mono">' + esc(p.path) + '</span>（' + permLabel(p.perm) + '）';
+      }).join('、') + '</div>');
+    });
+    if ((userLike.directPerms || []).length) {
+      parts.push('<div><b>个人附加权限</b>：' + sortRules(userLike.directPerms).map(function (p) {
+        return '<span class="mono">' + esc(p.path) + '</span>（' + permLabel(p.perm) + '）';
+      }).join('、') + '</div>');
+    }
+    if (!parts.length) parts.push('<div class="muted">尚未分配任何有目录权限的角色，该用户将无法访问任何目录。</div>');
+    return '<div class="preview-sources">' + parts.join('') + '</div>';
+  }
+
+  var ALL_DIRS = (function () {
+    var out = [];
+    (function walk(node, depth) {
+      out.push({ path: node.path, name: node.name, depth: depth });
+      (node.children || []).forEach(function (c) { walk(c, depth + 1); });
+    })(TREE, 0);
+    return out;
+  })();
+  function dirOptionsHTML() {
+    return ALL_DIRS.map(function (d) {
+      var label = (d.depth === 0 ? '根目录（全部文件）' : new Array(d.depth).join('\u3000') + '└ ' + d.name);
+      return '<option value="' + esc(d.path) + '">' + esc(label) + '　' + (d.depth === 0 ? '' : esc(d.path)) + '</option>';
+    }).join('');
+  }
+
+  // ============================================================
+  // Toast / Overlay
+  // ============================================================
+  function toast(msg, iconName) {
+    var root = document.getElementById('toast-root');
+    var el = document.createElement('div');
+    el.className = 'toast';
+    el.innerHTML = icon(iconName || 'check') + '<span>' + esc(msg) + '</span>';
+    root.appendChild(el);
+    setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 2800);
+  }
+
+  var overlayStack = [];
+  function openOverlay(kind, opts) {
+    var rootEl = document.getElementById('overlay-root');
+    var wrap = document.createElement('div');
+    wrap.className = 'overlay ' + (kind === 'drawer' ? 'right' : 'center');
+    var panelClass = kind === 'drawer' ? 'drawer' : 'modal';
+    var width = opts.width || (kind === 'drawer' ? 600 : 560);
+    wrap.innerHTML = '<div class="' + panelClass + '" style="width:' + width + 'px" role="dialog" aria-modal="true">' +
+      '<div class="modal-head"><div style="min-width:0"><div class="modal-title">' + (opts.title || '') + '</div>' +
+      (opts.subtitle ? '<div class="modal-sub">' + opts.subtitle + '</div>' : '') + '</div>' +
+      '<button type="button" class="icon-btn" data-overlay-close title="关闭">' + icon('x') + '</button></div>' +
+      '<div class="modal-body">' + (opts.body || '') + '</div>' +
+      (opts.footer !== undefined ? '<div class="modal-foot">' + (opts.footer || '') + '</div>' : '') +
+      '</div>';
+    rootEl.appendChild(wrap);
+    var handle = {
+      wrap: wrap,
+      panel: wrap.firstElementChild,
+      body: wrap.querySelector('.modal-body'),
+      foot: wrap.querySelector('.modal-foot'),
+      close: function () { closeOverlay(handle); }
+    };
+    wrap.addEventListener('mousedown', function (e) { if (e.target === wrap) handle.close(); });
+    var closeBtn = wrap.querySelector('[data-overlay-close]');
+    if (closeBtn) closeBtn.addEventListener('click', handle.close);
+    $$('[data-modal-cancel],[data-drawer-cancel]', wrap).forEach(function (b) {
+      b.addEventListener('click', handle.close);
+    });
+    overlayStack.push(handle);
+    return handle;
+  }
+  function openModal(opts) { return openOverlay('modal', opts); }
+  function openDrawer(opts) { return openOverlay('drawer', opts); }
+  function closeOverlay(handle) {
+    if (handle.wrap && handle.wrap.parentNode) handle.wrap.parentNode.removeChild(handle.wrap);
+    overlayStack = overlayStack.filter(function (h) { return h !== handle; });
+  }
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && overlayStack.length) {
+      overlayStack[overlayStack.length - 1].close();
+    }
+  });
+  function openConfirm(opts) {
+    return openModal({
+      title: opts.title,
+      width: opts.width || 460,
+      body: '<div class="confirm-body">' + opts.html + '</div>',
+      footer: '<button type="button" class="btn ghost" data-modal-cancel>' + esc(opts.cancelText || '取消') + '</button>' +
+        '<button type="button" class="btn ' + (opts.danger ? 'solid-danger' : 'primary') + '" id="confirmOk">' + esc(opts.confirmText || '确定') + '</button>'
+    });
+  }
+
+  // ============================================================
+  // 目录选择器（视觉化替代手输）
+  // ============================================================
+  function openDirPicker(existingRules, onConfirm) {
+    var existing = {};
+    existingRules.forEach(function (r) { existing[r.path] = r.perm; });
+    var selection = [];
+    var perm = 'ro';
+    var query = '';
+    var expanded = ['/', '/财务部'];
+    function isExpanded(p) { return expanded.indexOf(p) >= 0; }
+    function isSelected(p) { return selection.indexOf(p) >= 0; }
+
+    var modal = openModal({
+      title: '添加目录',
+      subtitle: '从服务器目录中勾选要授权的目录，可一次选择多个；所选目录的权限对其子目录默认生效。',
+      width: 804,
+      body: '<div class="picker-layout">' +
+          '<div class="picker-tree-col">' +
+            '<div class="picker-search">' + icon('search') + '<input class="input" id="dirSearch" placeholder="搜索目录名称" autocomplete="off"></div>' +
+            '<div class="picker-tree" id="pickerTree"></div>' +
+          '</div>' +
+          '<div class="picker-side">' +
+            '<div class="picker-side-head"><span>已选目录</span><span class="muted" id="selCount">0 个</span></div>' +
+            '<div class="picker-selected" id="pickerSelected"></div>' +
+            '<div class="picker-side-foot">' +
+              '<div class="seg" id="pickerPermSeg">' +
+                '<button type="button" class="seg-btn" data-perm="ro">' + icon('eye') + ' 只读</button>' +
+                '<button type="button" class="seg-btn" data-perm="rw">' + icon('edit') + ' 读写</button>' +
+              '</div>' +
+              '<div class="seg-desc" id="permDesc"></div>' +
+            '</div>' +
+          '</div>' +
+        '</div>',
+      footer: '<span class="picker-foot-info" id="pickerFootInfo"></span>' +
+        '<button type="button" class="btn ghost" data-modal-cancel>取消</button>' +
+        '<button type="button" class="btn primary" id="pickerAdd" disabled>添加目录</button>'
+    });
+
+    var treeEl = $('#pickerTree', modal.body);
+    var selectedEl = $('#pickerSelected', modal.body);
+    var addBtn = $('#pickerAdd', modal.panel);
+    var footInfo = $('#pickerFootInfo', modal.panel);
+    var selCount = $('#selCount', modal.body);
+    var permDesc = $('#permDesc', modal.body);
+
+    function treeRowHTML(node, depth, flat) {
+      var hasChildren = node.children && node.children.length;
+      var exp = isExpanded(node.path);
+      var sel = isSelected(node.path);
+      var existingRule = existing[node.path];
+      return '<div class="tree-row' + (sel ? ' selected' : '') + '" style="padding-left:' + (6 + (flat ? 0 : depth) * 18) + 'px" data-path="' + esc(node.path) + '">' +
+        (flat ? '' : '<button type="button" class="tree-expand' + (hasChildren ? '' : ' empty') + '" data-expand="' + esc(node.path) + '">' + icon(exp ? 'chevron-down' : 'chevron-right') + '</button>') +
+        '<input type="checkbox" class="tree-check" ' + (sel ? 'checked' : '') + ' tabindex="-1">' +
+        icon(exp && hasChildren ? 'folder-open' : 'folder', 'tree-ic') +
+        '<span class="tree-name">' + esc(node.name) + '</span>' +
+        (existingRule ? '<span class="tree-badge">已授权·' + permLabel(existingRule) + '</span>' : '') +
+        '</div>' +
+        (!flat && hasChildren && exp ? node.children.map(function (c) { return treeRowHTML(c, depth + 1, false); }).join('') : '');
+    }
+    function renderTree() {
+      var q = query.trim().toLowerCase();
+      if (q) {
+        var matches = ALL_DIRS.filter(function (d) { return d.path !== '/' && (d.name.toLowerCase().indexOf(q) >= 0 || d.path.toLowerCase().indexOf(q) >= 0); });
+        treeEl.innerHTML = matches.length ? matches.map(function (d) {
+          var node = { path: d.path, name: d.name, children: [] };
+          return treeRowHTML(node, 0, true);
+        }).join('') : '<div class="tree-nomatch">未找到包含「' + esc(query.trim()) + '」的目录</div>';
+      } else {
+        treeEl.innerHTML = treeRowHTML(TREE, 0, false);
+      }
+    }
+    function renderSelected() {
+      var arr = selection.slice().sort();
+      selCount.textContent = arr.length + ' 个';
+      if (!arr.length) {
+        selectedEl.innerHTML = '<div class="sel-empty">' + icon('folder') + '<div>在左侧勾选需要授权的目录<br>可一次选择多个目录</div></div>';
+      } else {
+        selectedEl.innerHTML = arr.map(function (p) {
+          var isExisting = !!existing[p];
+          return '<div class="sel-row">' + icon('folder', 'tree-ic') + '<span title="' + esc(p) + '">' + esc(p) + '</span>' +
+            (isExisting ? '<span class="tree-badge">更新</span>' : '') +
+            '<button type="button" class="icon-btn" data-unselect="' + esc(p) + '" title="移除">' + icon('x') + '</button></div>';
+        }).join('');
+      }
+      addBtn.disabled = arr.length === 0;
+      addBtn.textContent = arr.length ? '添加 ' + arr.length + ' 个目录' : '添加目录';
+      var updates = arr.filter(function (p) { return existing[p]; }).length;
+      footInfo.textContent = arr.length ? ('将以「' + permLabel(perm) + '」添加 ' + arr.length + ' 个目录' + (updates ? '（其中 ' + updates + ' 个已有规则将被更新）' : '')) : '';
+      $$('.seg-btn', modal.body.querySelector('#pickerPermSeg')).forEach(function (b) {
+        b.classList.toggle('on', b.getAttribute('data-perm') === perm);
+      });
+      permDesc.textContent = perm === 'ro'
+        ? '只读：可浏览、下载、预览文件；不能上传、修改或删除。'
+        : '读写：可浏览、下载、上传、修改、删除与重命名，含子目录继承。';
+    }
+    function toggleSelect(p) {
+      var i = selection.indexOf(p);
+      if (i >= 0) selection.splice(i, 1); else selection.push(p);
+    }
+
+    modal.body.addEventListener('click', function (e) {
+      var expandBtn = e.target.closest('[data-expand]');
+      if (expandBtn) {
+        var p = expandBtn.getAttribute('data-expand');
+        var i = expanded.indexOf(p);
+        if (i >= 0) expanded.splice(i, 1); else expanded.push(p);
+        renderTree();
+        return;
+      }
+      var unsel = e.target.closest('[data-unselect]');
+      if (unsel) {
+        toggleSelect(unsel.getAttribute('data-unselect'));
+        renderTree(); renderSelected();
+        return;
+      }
+      var permBtn = e.target.closest('[data-perm]');
+      if (permBtn) {
+        perm = permBtn.getAttribute('data-perm');
+        renderSelected();
+        return;
+      }
+      var row = e.target.closest('.tree-row');
+      if (row) {
+        toggleSelect(row.getAttribute('data-path'));
+        renderTree(); renderSelected();
+      }
+    });
+    var searchInput = modal.body.querySelector('#dirSearch');
+    searchInput.addEventListener('input', function () {
+      query = searchInput.value;
+      renderTree();
+    });
+    addBtn.addEventListener('click', function () {
+      var picked = selection.slice().sort();
+      var chosenPerm = perm;
+      modal.close();
+      onConfirm(picked, chosenPerm);
+    });
+
+    renderTree();
+    renderSelected();
+  }
+
+  // ============================================================
+  // 目录权限编辑器（复用组件：角色权限 / 个人附加权限）
+  // ============================================================
+  function mountPermEditor(host, initialRules, opts) {
+    opts = opts || {};
+    var rules = sortRules(clone(initialRules || []));
+    var manualOpen = false;
+    var manualVal = '';
+    var manualPerm = 'ro';
+    var manualErr = '';
+    var onChange = opts.onChange || function () {};
+
+    function emit() { onChange(sortRules(clone(rules))); }
+
+    function hintsFor(r) {
+      var parts = [];
+      parts.push(r.perm === 'rw' ? '含子目录：可浏览、上传、修改与删除' : '含子目录：可浏览与下载，不可修改');
+      var anc = ancestorRule(rules, r.path);
+      if (anc) {
+        if (anc.perm !== r.perm) {
+          parts.push('<span class="hint-tag override">' + icon('info') + ' 子路径优先，覆盖 ' + esc(anc.path) + '（' + permLabel(anc.perm) + '）</span>');
+        } else {
+          parts.push('<span class="hint-tag">' + icon('info') + ' 与上级 ' + esc(anc.path) + ' 权限相同</span>');
+        }
+      } else if (r.path !== '/') {
+        parts.push('<span class="hint-tag">' + icon('info') + ' 仅该目录及其子目录，上级目录仅作索引入口</span>');
+      }
+      return parts.join('');
+    }
+
+    function draw() {
+      var rows = rules.map(function (r, i) {
+        return '<div class="perm-row" data-idx="' + i + '">' +
+          '<span class="perm-folder">' + icon('folder') + '</span>' +
+          '<div class="perm-path-wrap">' +
+            '<div class="perm-path" title="' + esc(r.path) + '">' + crumbsHTML(r.path) + '</div>' +
+            '<div class="perm-hints">' + hintsFor(r) + '</div>' +
+          '</div>' +
+          '<div class="seg" role="group" aria-label="权限级别">' +
+            '<button type="button" class="seg-btn' + (r.perm === 'ro' ? ' on ro' : '') + '" data-act="perm" data-i="' + i + '" data-v="ro">' + icon('eye') + ' 只读</button>' +
+            '<button type="button" class="seg-btn' + (r.perm === 'rw' ? ' on' : '') + '" data-act="perm" data-i="' + i + '" data-v="rw">' + icon('edit') + ' 读写</button>' +
+          '</div>' +
+          '<button type="button" class="icon-btn danger" data-act="remove" data-i="' + i + '" title="移除该目录权限">' + icon('x') + '</button>' +
+        '</div>';
+      }).join('');
+
+      var empty = '<div class="empty-rules">' + icon('folder') + '<div><b>尚未添加任何目录权限</b><br>成员将无法访问任何目录，点击下方「添加目录」从服务器目录中选择。</div></div>';
+
+      var manual = '';
+      if (manualOpen) {
+        manual = '<div class="manual-box">' +
+          '<div class="manual-row">' +
+            '<input class="input" id="manualPathInput" placeholder="输入目录路径，例如 /财务部/2025年度" value="' + esc(manualVal) + '" autocomplete="off">' +
+            '<div class="seg">' +
+              '<button type="button" class="seg-btn' + (manualPerm === 'ro' ? ' on ro' : '') + '" data-mact="mperm" data-v="ro">' + icon('eye') + ' 只读</button>' +
+              '<button type="button" class="seg-btn' + (manualPerm === 'rw' ? ' on' : '') + '" data-mact="mperm" data-v="rw">' + icon('edit') + ' 读写</button>' +
+            '</div>' +
+            '<button type="button" class="btn primary" data-mact="add">添加</button>' +
+            '<button type="button" class="btn ghost" data-mact="close">取消</button>' +
+          '</div>' +
+          (manualErr ? '<div class="field-error">' + icon('alert') + '<span>' + esc(manualErr) + '</span></div>' : '<div class="field-hint">手动输入适合目录尚未创建、或批量粘贴路径的场景；仍会校验格式与重复。</div>') +
+        '</div>';
+      }
+
+      host.innerHTML = '<div class="perm-editor">' +
+        (rules.length ? rows : empty) +
+        '<div class="perm-editor-actions">' +
+          '<button type="button" class="btn tonal sm" data-act="pick">' + icon('plus') + ' 添加目录</button>' +
+          (opts.allowManual ? '<button type="button" class="btn ghost sm" data-act="manual">' + icon('edit') + ' 手动输入路径</button>' : '') +
+        '</div>' +
+        manual +
+      '</div>';
+
+      bind();
+    }
+
+    function addRules(paths, perm) {
+      paths.forEach(function (p) {
+        var found = null;
+        rules.forEach(function (r) { if (r.path === p) found = r; });
+        if (found) found.perm = perm; else rules.push({ path: p, perm: perm });
+      });
+      rules = sortRules(rules);
+      draw();
+      emit();
+    }
+
+    function submitManual() {
+      var raw = manualVal.trim();
+      if (!raw) { manualErr = '请输入目录路径'; draw(); bindManualFocus(); return; }
+      if (raw.charAt(0) !== '/') { manualErr = '路径需以 / 开头，例如 /财务部/2025年度'; draw(); bindManualFocus(); return; }
+      if (/[:@,]/.test(raw)) { manualErr = '路径不能包含 : @ , 等字符'; draw(); bindManualFocus(); return; }
+      var segs = raw.split('/').filter(function (s) { return s !== ''; });
+      if (segs.some(function (s) { return s === '.' || s === '..'; })) { manualErr = '路径不能包含 . 或 ..'; draw(); bindManualFocus(); return; }
+      var path = '/' + segs.join('/');
+      if (rules.some(function (r) { return r.path === path; })) { manualErr = '该目录已在权限列表中，可直接修改其权限级别'; draw(); bindManualFocus(); return; }
+      var exists = ALL_DIRS.some(function (d) { return d.path === path; });
+      if (!exists) { manualErr = '目录不存在：' + path + '。请检查拼写，或使用「添加目录」从目录树选择'; draw(); bindManualFocus(); return; }
+      manualErr = '';
+      addRules([path], manualPerm);
+      manualVal = '';
+    }
+
+    function bindManualFocus() {
+      var inp = host.querySelector('#manualPathInput');
+      if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+    }
+
+    function bind() {
+      host.querySelectorAll('[data-act]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var act = btn.getAttribute('data-act');
+          if (act === 'perm') {
+            var i = parseInt(btn.getAttribute('data-i'), 10);
+            rules[i].perm = btn.getAttribute('data-v');
+            draw(); emit();
+          } else if (act === 'remove') {
+            var ri = parseInt(btn.getAttribute('data-i'), 10);
+            rules.splice(ri, 1);
+            draw(); emit();
+          } else if (act === 'pick') {
+            openDirPicker(rules, function (paths, perm) { addRules(paths, perm); });
+          } else if (act === 'manual') {
+            manualOpen = true; manualErr = ''; manualVal = ''; draw(); bindManualFocus();
+          }
+        });
+      });
+      var inp = host.querySelector('#manualPathInput');
+      if (inp) {
+        inp.addEventListener('input', function () { manualVal = inp.value; });
+        inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); submitManual(); } });
+      }
+      host.querySelectorAll('[data-mact]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var mact = btn.getAttribute('data-mact');
+          if (mact === 'mperm') { manualPerm = btn.getAttribute('data-v'); draw(); bindManualFocus(); }
+          else if (mact === 'add') { submitManual(); }
+          else if (mact === 'close') { manualOpen = false; manualErr = ''; manualVal = ''; draw(); }
+        });
+      });
+    }
+
+    draw();
+  }
+
+  // ============================================================
+  // 角色与权限页
+  // ============================================================
+  function renderRoles() {
+    var view = document.getElementById('view');
+    var totalCustom = DB.roles.filter(function (r) { return !r.builtin; }).length;
+    var totalRules = DB.roles.reduce(function (n, r) { return n + r.perms.length; }, 0);
+
+    view.innerHTML =
+      '<div class="page-head">' +
+        '<div>' +
+          '<h1>角色与权限</h1>' +
+          '<p class="page-sub">为角色配置目录权限，再把角色分配给成员：权限只需配置一次，修改后对所有成员立即生效。</p>' +
+        '</div>' +
+        '<div class="head-actions">' +
+          '<button type="button" class="btn ghost" id="btnRefreshRoles">' + icon('refresh') + ' 刷新</button>' +
+          '<button type="button" class="btn primary" id="btnNewRole">' + icon('plus') + ' 新建角色</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="notice">' + icon('info') +
+        '<div><b>权限如何生效：</b>子目录默认继承上级目录的权限；为子目录单独设置的规则更具体，将优先于上级规则（可扩大或收紧）。用户拥有多个角色时，权限取并集，同一目录同时存在只读与读写时取读写。修改保存后立即生效，无需重新登录。</div>' +
+      '</div>' +
+      '<div class="role-grid">' + DB.roles.map(roleCardHTML).join('') +
+        '<button type="button" class="role-card role-card-new" id="cardNewRole">' + icon('plus') + '<span>新建角色</span></button>' +
+      '</div>' +
+      '<div class="toolbar-meta" style="margin-top:12px;text-align:left">共 ' + DB.roles.length + ' 个角色（' + totalCustom + ' 个自定义）· ' + totalRules + ' 条目录权限规则 · ' + DB.users.length + ' 位用户</div>';
+
+    $('#btnNewRole').addEventListener('click', function () { openRoleEditor(null); });
+    $('#cardNewRole').addEventListener('click', function () { openRoleEditor(null); });
+    $('#btnRefreshRoles').addEventListener('click', function () { renderRoles(); toast('已刷新角色与权限数据'); });
+
+    $$('.role-card[data-role]', view).forEach(function (card) {
+      var roleId = card.getAttribute('data-role');
+      card.addEventListener('click', function (e) {
+        var btn = e.target.closest('[data-act]');
+        if (!btn) return;
+        var act = btn.getAttribute('data-act');
+        var role = roleById(roleId);
+        if (!role) return;
+        if (act === 'edit') openRoleEditor(role);
+        else if (act === 'members') openRoleMembers(role);
+        else if (act === 'copy') copyRole(role);
+        else if (act === 'delete') deleteRole(role);
+      });
+    });
+  }
+
+  function roleCardHTML(role) {
+    var members = roleMembers(role.id);
+    var isAdmin = role.builtin === 'admin';
+    var permsHTML;
+    if (isAdmin) {
+      permsHTML = '<div class="perm-chips"><span class="pchip rw">' + icon('shield') + ' 全部目录 <span class="pchip-p">/</span> · 读写</span><span class="pchip muted">管理后台全部功能</span></div>';
+    } else if (role.perms.length) {
+      permsHTML = '<div class="perm-chips">' + sortRules(role.perms).map(function (p) { return permChip(p); }).join('') + '</div>';
+    } else {
+      permsHTML = '<div class="perm-empty">尚未配置目录权限 — 成员无法访问任何目录</div>';
+    }
+    var stack = members.slice(0, 5).map(function (u) { return avatarHTML(u.name, 24); }).join('');
+    if (members.length > 5) stack += '<span class="avatar more" style="width:24px;height:24px;font-size:10px">+' + (members.length - 5) + '</span>';
+
+    var foot = '';
+    if (isAdmin) {
+      foot = '<button type="button" class="btn ghost sm" data-act="members">' + icon('users') + ' 管理成员</button>';
+    } else {
+      foot = '<button type="button" class="btn tonal sm" data-act="edit">' + icon('edit') + ' 编辑权限</button>' +
+        '<button type="button" class="btn ghost sm" data-act="members">' + icon('users') + ' 成员</button>' +
+        (role.builtin ? '' : '<button type="button" class="btn ghost sm" data-act="copy">' + icon('copy') + ' 复制</button><button type="button" class="btn ghost sm danger" data-act="delete">' + icon('trash') + ' 删除</button>');
+    }
+
+    return '<div class="role-card' + (isAdmin ? ' admin-card' : '') + '" data-role="' + esc(role.id) + '">' +
+      '<div class="role-top">' +
+        '<div class="role-icon tone-' + role.tone + '">' + icon(isAdmin ? 'shield' : 'users') + '</div>' +
+        '<div class="role-info">' +
+          '<div class="role-name">' + esc(role.name) + (role.builtin ? ' <span class="badge sys">系统角色</span>' : '') + '</div>' +
+          '<div class="role-desc">' + esc(role.desc || '暂无描述') + '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div>' +
+        '<div class="sec-label">目录权限' + (isAdmin || !role.perms.length ? '' : '<span class="count">' + role.perms.length + ' 项</span>') + '</div>' +
+        permsHTML +
+      '</div>' +
+      '<div class="role-members">' +
+        '<div class="avatar-stack">' + stack + '</div>' +
+        '<span class="member-count">' + members.length + ' 位成员</span>' +
+        '<button type="button" class="link-btn" data-act="members">管理成员</button>' +
+      '</div>' +
+      '<div class="role-foot">' + foot + '</div>' +
+    '</div>';
+  }
+
+  function nextRoleTone() {
+    var used = DB.roles.map(function (r) { return r.tone; });
+    for (var i = 0; i < TONES.length; i++) if (used.indexOf(TONES[i]) < 0) return TONES[i];
+    return TONES[DB.roles.length % TONES.length];
+  }
+
+  // ---------- 新建 / 编辑角色抽屉 ----------
+  function openRoleEditor(role) {
+    var isNew = !role;
+    var draft = {
+      id: isNew ? ('r' + Date.now()) : role.id,
+      name: isNew ? '' : role.name,
+      desc: isNew ? '' : (role.desc || ''),
+      builtin: isNew ? null : role.builtin,
+      tone: isNew ? nextRoleTone() : role.tone,
+      perms: isNew ? [] : clone(role.perms)
+    };
+    var isSystem = !!draft.builtin;
+    var memberCount = isNew ? 0 : roleMembers(draft.id).length;
+    var initialSnap = '';
+
+    var drawer = openDrawer({
+      title: isNew ? '新建角色' : '编辑角色',
+      subtitle: isNew
+        ? '为角色命名并配置目录权限，创建后即可分配给成员。'
+        : '配置「' + esc(draft.name) + '」的目录权限与说明，保存后对 ' + memberCount + ' 位成员立即生效。',
+      width: 600,
+      body:
+        '<section class="form-section">' +
+          '<label class="field">' +
+            '<span class="field-label">角色名称</span>' +
+            '<input class="input" id="roleName" maxlength="20" placeholder="例如：财务部、项目经理、只读访客" value="' + esc(draft.name) + '"' + (isSystem ? ' readonly' : '') + ' autocomplete="off">' +
+            '<div class="field-error" id="roleNameErr" style="display:none"></div>' +
+          '</label>' +
+          (isSystem ? '<div class="field-hint" style="margin-top:-8px;margin-bottom:12px">系统角色不可重命名或删除' + (draft.builtin === 'admin' ? '；其权限固定为全部目录读写' : '；目录权限可由管理员调整') + '。</div>' : '') +
+          '<label class="field" style="margin-bottom:0">' +
+            '<span class="field-label">角色描述 <em>选填</em></span>' +
+            '<input class="input" id="roleDesc" maxlength="60" placeholder="一句话说明这个角色适用于哪些成员" value="' + esc(draft.desc) + '" autocomplete="off">' +
+          '</label>' +
+        '</section>' +
+        '<section class="form-section">' +
+          '<div class="sec-head">' +
+            '<div class="sec-title">目录权限</div>' +
+            '<div class="sec-desc">勾选目录并选择只读或读写；未配置的目录对该角色不可访问。子目录默认继承上级规则，单独设置的子目录规则优先。</div>' +
+          '</div>' +
+          '<div id="permHost"></div>' +
+        '</section>',
+      footer: '<span class="foot-status" id="roleDirty"></span>' +
+        '<button type="button" class="btn ghost" data-drawer-cancel>取消</button>' +
+        '<button type="button" class="btn primary" id="roleSave">' + (isNew ? '创建角色' : '保存') + '</button>'
+    });
+
+    var nameInput = $('#roleName', drawer.body);
+    var descInput = $('#roleDesc', drawer.body);
+    var dirtyEl = $('#roleDirty', drawer.panel);
+    var errEl = $('#roleNameErr', drawer.body);
+
+    function snap() {
+      return JSON.stringify({ n: nameInput.value.trim(), d: descInput.value.trim(), p: sortRules(draft.perms) });
+    }
+    initialSnap = snap();
+    function updateDirty() {
+      var dirty = snap() !== initialSnap;
+      dirtyEl.innerHTML = dirty ? '<span class="dot"></span> 有未保存的修改' : '';
+    }
+    function showErr(msg) {
+      errEl.style.display = msg ? 'flex' : 'none';
+      errEl.innerHTML = msg ? icon('alert') + '<span>' + esc(msg) + '</span>' : '';
+    }
+
+    mountPermEditor($('#permHost', drawer.body), draft.perms, {
+      allowManual: true,
+      onChange: function (rules) {
+        draft.perms = rules;
+        updateDirty();
+      }
+    });
+
+    nameInput.addEventListener('input', function () { showErr(''); updateDirty(); });
+    descInput.addEventListener('input', updateDirty);
+
+    $('#roleSave', drawer.panel).addEventListener('click', function () {
+      var name = nameInput.value.trim();
+      if (!name) { showErr('请输入角色名称'); nameInput.focus(); return; }
+      if (name.length < 2) { showErr('角色名称至少 2 个字符'); nameInput.focus(); return; }
+      var dup = DB.roles.some(function (r) { return r.id !== draft.id && r.name.toLowerCase() === name.toLowerCase(); });
+      if (dup) { showErr('已存在同名角色「' + name + '」，请换一个名称'); nameInput.focus(); return; }
+      showErr('');
+      draft.name = name;
+      draft.desc = descInput.value.trim();
+      if (isNew) {
+        DB.roles.push(draft);
+        toast('已创建角色「' + draft.name + '」，现在可以为其分配成员');
+      } else {
+        var target = roleById(draft.id);
+        target.name = draft.name;
+        target.desc = draft.desc;
+        target.perms = sortRules(clone(draft.perms));
+        toast('已保存，' + memberCount + ' 位成员将立即应用新权限');
+      }
+      drawer.close();
+      renderRoles();
+    });
+  }
+
+  // ---------- 复制 / 删除角色 ----------
+  function copyRole(role) {
+    var base = role.name + ' 副本';
+    var name = base;
+    var n = 2;
+    while (DB.roles.some(function (r) { return r.name === name; })) { name = base + ' ' + n; n++; }
+    var idx = DB.roles.indexOf(role);
+    DB.roles.splice(idx + 1, 0, {
+      id: 'r' + Date.now(),
+      name: name,
+      builtin: null,
+      tone: nextRoleTone(),
+      desc: role.desc,
+      perms: clone(role.perms)
+    });
+    renderRoles();
+    toast('已复制为「' + name + '」，可继续编辑权限');
+  }
+
+  function deleteRole(role) {
+    var members = roleMembers(role.id);
+    var names = members.map(function (u) { return u.name; });
+    var sole = members.filter(function (u) { return u.roleIds.filter(function (id) { return id !== role.id; }).length === 0; });
+    var soleNames = sole.map(function (u) { return u.name; });
+    var html = '确定删除角色「<b>' + esc(role.name) + '</b>」吗？';
+    if (members.length) {
+      html += '<br>该角色当前有 <b>' + members.length + ' 位成员</b>（' + esc(names.join('、')) + '）。删除后，他们将失去该角色带来的目录权限';
+      if (sole.length) html += '；其中 <b>' + esc(soleNames.join('、')) + '</b> 仅属于该角色，将自动转为「普通成员」角色';
+      html += '。';
+    } else {
+      html += '<br>该角色当前没有成员。';
+    }
+    html += '<br><span class="confirm-strong">此操作不可撤销。</span>';
+    var modal = openConfirm({
+      title: '删除角色',
+      html: html,
+      confirmText: '删除角色',
+      danger: true
+    });
+    $('#confirmOk', modal.body.parentNode).addEventListener('click', function () {
+      DB.roles = DB.roles.filter(function (r) { return r.id !== role.id; });
+      members.forEach(function (u) {
+        u.roleIds = u.roleIds.filter(function (id) { return id !== role.id; });
+        if (!u.roleIds.length) u.roleIds = ['member'];
+      });
+      modal.close();
+      renderRoles();
+      toast('已删除角色「' + role.name + '」');
+    });
+  }
+
+  // ---------- 角色成员管理 ----------
+  function openRoleMembers(role) {
+    var members = roleMembers(role.id).map(function (u) { return u.id; });
+    var qAvail = '';
+    var qMember = '';
+    var isAdminRole = role.builtin === 'admin';
+    var modal = openModal({
+      title: '管理成员 · ' + esc(role.name),
+      subtitle: isAdminRole
+        ? '系统管理员拥有全部目录读写权限与管理后台权限，至少保留一名管理员。点击用户即可调整。'
+        : '点击用户可在「可选用户」与「当前成员」之间移动；保存后成员权限立即更新。',
+      width: 688,
+      body: '<div class="member-cols">' +
+          '<div class="member-col">' +
+            '<div class="member-col-head"><span>可选用户</span><span class="muted" id="availCount"></span></div>' +
+            '<div class="search-box">' + icon('search') + '<input class="input" id="qAvail" placeholder="搜索用户名" autocomplete="off"></div>' +
+            '<div class="member-list" id="availList"></div>' +
+          '</div>' +
+          '<div class="member-col">' +
+            '<div class="member-col-head"><span>当前成员</span><span class="muted" id="memberCount"></span></div>' +
+            '<div class="search-box">' + icon('search') + '<input class="input" id="qMember" placeholder="搜索成员" autocomplete="off"></div>' +
+            '<div class="member-list" id="memberList"></div>' +
+          '</div>' +
+        '</div>',
+      footer: '<span class="foot-status" id="membersErr"></span>' +
+        '<button type="button" class="btn ghost" data-modal-cancel>取消</button>' +
+        '<button type="button" class="btn primary" id="membersSave">保存</button>'
+    });
+
+    var availList = $('#availList', modal.body);
+    var memberList = $('#memberList', modal.body);
+
+    function miniRoles(u, excludeId) {
+      return u.roleIds.filter(function (id) { return id !== excludeId; }).map(function (id) {
+        var r = roleById(id);
+        return r ? '<span class="mini-chip">' + esc(r.name) + '</span>' : '';
+      }).join('');
+    }
+    function renderLists() {
+      var avail = DB.users.filter(function (u) { return members.indexOf(u.id) < 0; });
+      var mem = DB.users.filter(function (u) { return members.indexOf(u.id) >= 0; });
+      var qa = qAvail.trim().toLowerCase();
+      var qm = qMember.trim().toLowerCase();
+      var fa = avail.filter(function (u) { return !qa || u.name.toLowerCase().indexOf(qa) >= 0; });
+      var fm = mem.filter(function (u) { return !qm || u.name.toLowerCase().indexOf(qm) >= 0; });
+
+      availList.innerHTML = fa.length ? fa.map(function (u) {
+        var other = miniRoles(u, role.id);
+        return '<div class="member-row" data-add="' + u.id + '">' + avatarHTML(u.name, 24) +
+          '<span class="m-name">' + esc(u.name) + '</span>' +
+          '<span class="m-roles">' + (other || '<span class="mini-chip" style="opacity:.65">暂无其他角色</span>') + '</span>' +
+          '<span class="m-act" title="加入角色">' + icon('plus') + '</span></div>';
+      }).join('') : '<div class="member-empty">' + (avail.length ? '没有匹配的用户' : '所有用户都已加入该角色') + '</div>';
+
+      memberList.innerHTML = fm.length ? fm.map(function (u) {
+        var other = miniRoles(u, role.id);
+        return '<div class="member-row" data-remove="' + u.id + '">' + avatarHTML(u.name, 24) +
+          '<span class="m-name">' + esc(u.name) + '</span>' +
+          '<span class="m-roles">' + (other || '<span class="mini-chip" style="opacity:.65">仅此角色</span>') + '</span>' +
+          '<span class="m-act remove" title="移出角色">' + icon('x') + '</span></div>';
+      }).join('') : '<div class="member-empty">' + (mem.length ? '没有匹配的成员' : '暂无成员，从左侧选择用户加入') + '</div>';
+
+      $('#availCount', modal.body).textContent = avail.length + ' 人';
+      $('#memberCount', modal.body).textContent = mem.length + ' 人';
+      var err = $('#membersErr', modal.panel);
+      err.textContent = '';
+    }
+
+    modal.body.addEventListener('click', function (e) {
+      var addRow = e.target.closest('[data-add]');
+      if (addRow) {
+        members.push(addRow.getAttribute('data-add'));
+        renderLists();
+        return;
+      }
+      var rmRow = e.target.closest('[data-remove]');
+      if (rmRow) {
+        members = members.filter(function (id) { return id !== rmRow.getAttribute('data-remove'); });
+        renderLists();
+      }
+    });
+    $('#qAvail', modal.body).addEventListener('input', function (e) { qAvail = e.target.value; renderLists(); });
+    $('#qMember', modal.body).addEventListener('input', function (e) { qMember = e.target.value; renderLists(); });
+
+    $('#membersSave', modal.panel).addEventListener('click', function () {
+      var errEl = $('#membersErr', modal.panel);
+      function setErr(msg) { errEl.className = 'foot-status err'; errEl.innerHTML = msg ? icon('alert') + '<span>' + esc(msg) + '</span>' : ''; }
+      if (isAdminRole && members.length === 0) { setErr('至少保留一名管理员'); return; }
+      var removed = roleMembers(role.id).filter(function (u) { return members.indexOf(u.id) < 0; });
+      for (var i = 0; i < removed.length; i++) {
+        var u = removed[i];
+        var remaining = u.roleIds.filter(function (id) { return id !== role.id; });
+        if (!remaining.length) {
+          setErr('「' + u.name + '」仅属于该角色，移出后将没有任何角色；请先在用户管理中为其分配其他角色。');
+          return;
+        }
+      }
+      DB.users.forEach(function (u) {
+        var inNow = members.indexOf(u.id) >= 0;
+        var has = u.roleIds.indexOf(role.id) >= 0;
+        if (inNow && !has) u.roleIds.push(role.id);
+        if (!inNow && has) u.roleIds = u.roleIds.filter(function (id) { return id !== role.id; });
+      });
+      modal.close();
+      renderRoles();
+      toast('已保存，「' + role.name + '」现有 ' + members.length + ' 位成员');
+    });
+
+    renderLists();
+  }
+
+  // ============================================================
+  // 用户管理页
+  // ============================================================
+  function renderUsers() {
+    var view = document.getElementById('view');
+    var q = state.userQuery.trim().toLowerCase();
+    var list = DB.users.filter(function (u) {
+      if (!q) return true;
+      if (u.name.toLowerCase().indexOf(q) >= 0) return true;
+      return u.roleIds.some(function (id) { var r = roleById(id); return r && r.name.toLowerCase().indexOf(q) >= 0; });
+    });
+
+    view.innerHTML =
+      '<div class="page-head">' +
+        '<div>' +
+          '<h1>用户管理</h1>' +
+          '<p class="page-sub">创建账号并分配角色。用户的有效权限 = 所有角色的权限并集 + 个人附加权限，保存后立即生效。</p>' +
+        '</div>' +
+        '<div class="head-actions">' +
+          '<button type="button" class="btn ghost" id="btnRefreshUsers">' + icon('refresh') + ' 刷新</button>' +
+          '<button type="button" class="btn primary" id="btnNewUser">' + icon('plus') + ' 新建用户</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="card">' +
+        '<div class="table-toolbar">' +
+          '<div class="search-box">' + icon('search') + '<input class="input" id="userSearch" placeholder="搜索用户名或角色" value="' + esc(state.userQuery) + '" autocomplete="off"></div>' +
+          '<div class="toolbar-meta">共 ' + DB.users.length + ' 位用户 · ' + DB.roles.length + ' 个角色</div>' +
+        '</div>' +
+        '<table class="users">' +
+          '<thead><tr><th style="width:170px">用户</th><th style="width:270px">角色</th><th>目录权限（有效）</th><th style="width:158px;text-align:right">操作</th></tr></thead>' +
+          '<tbody id="usersTbody">' +
+            (list.length ? list.map(userRowHTML).join('') : '<tr><td colspan="4"><div class="empty-cell">没有匹配的用户，试试其他关键词</div></td></tr>') +
+          '</tbody>' +
+        '</table>' +
+      '</div>' +
+      '<div class="toolbar-meta" style="margin-top:12px;text-align:left">提示：用户至少保留一个角色；删除用户后账号立即失效且不可恢复，个人附加权限随账号一并清除。</div>';
+
+    var search = $('#userSearch');
+    search.addEventListener('input', function (e) {
+      state.userQuery = e.target.value;
+      renderUsers();
+      var ni = $('#userSearch');
+      if (ni) { ni.focus(); ni.setSelectionRange(ni.value.length, ni.value.length); }
+    });
+    $('#btnNewUser').addEventListener('click', openNewUser);
+    $('#btnRefreshUsers').addEventListener('click', function () { renderUsers(); toast('已刷新用户列表'); });
+
+    $('#usersTbody').addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-uact]');
+      if (!btn) return;
+      var tr = btn.closest('tr');
+      var user = userById(tr.getAttribute('data-user'));
+      if (!user) return;
+      var act = btn.getAttribute('data-uact');
+      if (act === 'edit') openUserEditor(user);
+      else if (act === 'delete') deleteUser(user);
+    });
+  }
+
+  function userRowHTML(u) {
+    var eff = userEffective(u);
+    var roles = u.roleIds.map(roleById).filter(Boolean);
+    var roleChips = roles.map(function (r) {
+      return '<span class="role-chip tone-' + r.tone + '" title="' + esc(r.desc || '') + '">' +
+        (r.builtin === 'admin' ? icon('shield') : '') + esc(r.name) + '</span>';
+    }).join('') || '<span class="pchip muted">未分配角色</span>';
+
+    var directCount = (u.directPerms || []).length;
+    var srcBits = [];
+    if (eff.admin) srcBits.push('系统管理员角色');
+    else {
+      if (roles.length) srcBits.push('来自 ' + roles.length + ' 个角色');
+      if (directCount) srcBits.push('个人附加 ' + directCount + ' 项');
+    }
+    var isSelf = u.id === CURRENT_USER.id;
+    var isLastAdmin = u.roleIds.some(function (id) { var r = roleById(id); return r && r.builtin === 'admin'; }) &&
+      DB.users.filter(function (x) { return x.roleIds.indexOf('admin') >= 0; }).length <= 1;
+    var delDisabled = isSelf || isLastAdmin;
+    var delTitle = isSelf ? '不能删除当前登录的账号' : (isLastAdmin ? '至少保留一名管理员' : '删除用户');
+
+    return '<tr data-user="' + esc(u.id) + '">' +
+      '<td><div class="user-cell">' + avatarHTML(u.name, 30) + '<span>' + esc(u.name) + '</span>' +
+        (isSelf ? '<span class="me-tag">当前账号</span>' : '') + '</div></td>' +
+      '<td><div class="cell-chips">' + roleChips + '</div></td>' +
+      '<td>' +
+        '<div class="perm-cell-main">' + effectiveChipsHTML(eff, 2) + '</div>' +
+        '<div class="perm-cell-src">' + esc(srcBits.join(' + ') || '—') + '</div>' +
+      '</td>' +
+      '<td class="td-actions">' +
+        '<button type="button" class="btn ghost sm" data-uact="edit">' + icon('edit') + ' 编辑</button>' +
+        '<button type="button" class="btn ghost sm danger" data-uact="delete"' + (delDisabled ? ' disabled title="' + delTitle + '"' : '') + '>' + icon('trash') + ' 删除</button>' +
+      '</td>' +
+    '</tr>';
+  }
+
+  function deleteUser(user) {
+    var modal = openConfirm({
+      title: '删除用户',
+      html: '确定删除用户「<b>' + esc(user.name) + '</b>」吗？<br>删除后该账号将无法登录、所有会话立即失效，且<span class="confirm-strong">不可恢复</span>；其个人附加权限将一并清除。',
+      confirmText: '删除用户',
+      danger: true
+    });
+    $('#confirmOk', modal.wrap).addEventListener('click', function () {
+      DB.users = DB.users.filter(function (u) { return u.id !== user.id; });
+      modal.close();
+      renderUsers();
+      toast('已删除用户「' + user.name + '」');
+    });
+  }
+
+  // ---------- 角色勾选卡片 ----------
+  function roleCheckCardsHTML(selectedIds) {
+    return DB.roles.map(function (r) {
+      var checked = selectedIds.indexOf(r.id) >= 0;
+      var permsHTML;
+      if (r.builtin === 'admin') {
+        permsHTML = '<span class="pchip rw">' + icon('shield') + ' 全部目录 · 读写</span><span class="pchip muted">管理后台</span>';
+      } else if (r.perms.length) {
+        permsHTML = sortRules(r.perms).map(function (p) { return permChip(p); }).join('');
+      } else {
+        permsHTML = '<span class="pchip muted">未配置目录权限</span>';
+      }
+      return '<label class="role-check' + (checked ? ' checked' : '') + '" data-role-id="' + esc(r.id) + '">' +
+        '<input type="checkbox" data-role-check="' + esc(r.id) + '"' + (checked ? ' checked' : '') + '>' +
+        '<div class="role-check-body">' +
+          '<div class="role-check-title"><span class="role-dot tone-' + r.tone + '"></span>' + esc(r.name) +
+            (r.builtin ? ' <span class="badge sys">系统角色</span>' : '') + '</div>' +
+          '<div class="role-check-desc">' + esc(r.desc || '') + '</div>' +
+          '<div class="role-check-perms">' + permsHTML + '</div>' +
+        '</div>' +
+      '</label>';
+    }).join('');
+  }
+
+  function testerHTML(prefix) {
+    return '<div class="tester">' +
+        '<span class="tester-label">' + icon('search') + ' 验证目录权限</span>' +
+        '<select class="input" id="' + prefix + 'Tester">' + dirOptionsHTML() + '</select>' +
+      '</div>' +
+      '<div class="tester-result" id="' + prefix + 'TesterResult"></div>';
+  }
+  function renderTester(eff, selectEl, resultEl) {
+    var path = selectEl.value || '/财务部';
+    var html;
+    if (eff.admin) {
+      html = '<span class="access-badge rw">' + icon('lock') + ' 可读写</span><span>系统管理员角色拥有全部目录的读写权限</span>';
+    } else {
+      var hit = evalDir(eff.rules, path);
+      if (!hit) {
+        html = '<span class="access-badge none">不可访问</span><span class="muted">未命中任何权限规则，该目录对此用户不可见</span>';
+      } else {
+        html = '<span class="access-badge ' + hit.rule.perm + '">' + (hit.rule.perm === 'rw' ? '可读写' : '只读') + '</span>' +
+          '<span>命中规则 <code>' + esc(hit.rule.path) + '</code>（' + esc(hit.rule.sources.join('、')) + '）' + (hit.inherited ? '，子目录继承' : '，精确匹配') + '</span>';
+      }
+    }
+    resultEl.innerHTML = html;
+  }
+
+  // ---------- 新建用户 ----------
+  function openNewUser() {
+    var selected = ['member'];
+    var modal = openModal({
+      title: '新建用户',
+      subtitle: '创建账号并分配角色；保存后用户可立即登录。个人附加权限可在创建后按需补充。',
+      width: 580,
+      body:
+        '<div class="form-grid">' +
+          '<div class="field">' +
+            '<span class="field-label">用户名</span>' +
+            '<input class="input" id="newUsername" placeholder="例如：李娜" autocomplete="off" maxlength="32">' +
+            '<div class="field-error" id="newUserErr" style="display:none"></div>' +
+          '</div>' +
+          '<div class="field">' +
+            '<span class="field-label">初始密码</span>' +
+            '<input class="input" id="newPassword" type="password" placeholder="至少 4 位" autocomplete="new-password">' +
+            '<div class="field-error" id="newPwdErr" style="display:none"></div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="form-section">' +
+          '<div class="sec-head"><div class="sec-title">分配角色</div><div class="sec-desc">可多选，用户的有效权限为所选角色的并集；至少保留一个角色。</div></div>' +
+          '<div class="role-checks" id="newRoleChecks">' + roleCheckCardsHTML(selected) + '</div>' +
+          '<div class="field-error" id="newRoleErrBox" style="display:none"></div>' +
+        '</div>' +
+        '<div class="form-section">' +
+          '<div class="preview-card">' +
+            '<div class="preview-title">' + icon('user') + ' 该用户预计获得的目录权限</div>' +
+            '<div class="perm-chips" id="newPreviewChips"></div>' +
+          '</div>' +
+        '</div>',
+      footer: '<button type="button" class="btn ghost" data-modal-cancel>取消</button><button type="button" class="btn primary" id="newUserCreate">创建用户</button>'
+    });
+
+    var checks = $('#newRoleChecks', modal.body);
+    function refreshPreview() {
+      var eff = userEffective({ roleIds: selected, directPerms: [] });
+      $('#newPreviewChips', modal.body).innerHTML = effectiveChipsHTML(eff);
+    }
+    checks.addEventListener('change', function (e) {
+      var cb = e.target.closest('[data-role-check]');
+      if (!cb) return;
+      var id = cb.getAttribute('data-role-check');
+      if (cb.checked) { if (selected.indexOf(id) < 0) selected.push(id); }
+      else selected = selected.filter(function (x) { return x !== id; });
+      cb.closest('.role-check').classList.toggle('checked', cb.checked);
+      $('#newRoleErrBox', modal.body).style.display = 'none';
+      refreshPreview();
+    });
+
+    $('#newUserCreate', modal.body.parentNode).addEventListener('click', function () {
+      var nameEl = $('#newUsername', modal.body);
+      var pwdEl = $('#newPassword', modal.body);
+      var eU = $('#newUserErr', modal.body);
+      var eP = $('#newPwdErr', modal.body);
+      var eR = $('#newRoleErrBox', modal.body);
+      function setErr(el, msg) {
+        el.style.display = msg ? 'flex' : 'none';
+        el.innerHTML = msg ? icon('alert') + '<span>' + esc(msg) + '</span>' : '';
+      }
+      var name = nameEl.value.trim();
+      var pwd = pwdEl.value;
+      var ok = true;
+      if (!name) { setErr(eU, '请输入用户名'); ok = false; }
+      else if (name.length < 2) { setErr(eU, '用户名至少 2 个字符'); ok = false; }
+      else if (/[:@]/.test(name)) { setErr(eU, '用户名不能包含 : 或 @'); ok = false; }
+      else if (DB.users.some(function (u) { return u.name.toLowerCase() === name.toLowerCase(); })) { setErr(eU, '用户名已存在'); ok = false; }
+      else setErr(eU, '');
+      if (!pwd) { setErr(eP, '请输入初始密码'); ok = false; }
+      else if (pwd.length < 4) { setErr(eP, '密码至少 4 位'); ok = false; }
+      else setErr(eP, '');
+      if (!selected.length) { setErr(eR, '请至少为该用户分配一个角色'); ok = false; } else setErr(eR, '');
+      if (!ok) return;
+
+      DB.users.push({
+        id: 'u' + Date.now(),
+        name: name,
+        roleIds: sortSelectedRoles(selected),
+        directPerms: []
+      });
+      modal.close();
+      renderUsers();
+      toast('已创建用户「' + name + '」并分配 ' + selected.length + ' 个角色');
+    });
+    refreshPreview();
+    setTimeout(function () { var el = $('#newUsername', modal.body); if (el) el.focus(); }, 30);
+  }
+  function sortSelectedRoles(ids) {
+    var order = DB.roles.map(function (r) { return r.id; });
+    return ids.slice().sort(function (a, b) { return order.indexOf(a) - order.indexOf(b); });
+  }
+
+  // ---------- 编辑用户抽屉 ----------
+  function openUserEditor(user) {
+    var isSelf = user.id === CURRENT_USER.id;
+    var draft = {
+      id: user.id,
+      name: user.name,
+      roleIds: clone(user.roleIds),
+      directPerms: clone(user.directPerms || [])
+    };
+    var initialSnap = '';
+    var advOpen = draft.directPerms.length > 0;
+
+    var drawer = openDrawer({
+      title: '编辑用户',
+      subtitle: '调整「' + esc(user.name) + '」的角色与附加权限；保存后立即生效，无需用户重新登录。',
+      width: 620,
+      body:
+        '<section class="form-section">' +
+          '<div class="sec-head"><div class="sec-title">账号信息</div></div>' +
+          '<div class="form-grid">' +
+            '<label class="field"><span class="field-label">用户名</span><input class="input" value="' + esc(user.name) + '" readonly></label>' +
+            '<div class="field">' +
+              '<span class="field-label">重置密码 <em>留空不修改</em></span>' +
+              '<input class="input" type="password" id="userPwd" placeholder="输入新密码（至少 4 位）" autocomplete="new-password">' +
+              '<div class="field-error" id="userPwdErr" style="display:none"></div>' +
+            '</div>' +
+          '</div>' +
+        '</section>' +
+        '<section class="form-section">' +
+          '<div class="sec-head"><div class="sec-title">分配角色</div><div class="sec-desc">可分配多个角色，权限取并集；至少保留一个角色。权限调整优先通过角色完成，便于批量管理。</div></div>' +
+          '<div class="role-checks" id="userRoleChecks">' + roleCheckCardsHTML(draft.roleIds) + '</div>' +
+          '<div class="field-error" id="userRoleErr" style="display:none"></div>' +
+        '</section>' +
+        '<section class="form-section">' +
+          '<div class="sec-head"><div class="sec-title">有效权限预览</div><div class="sec-desc">根据当前勾选实时计算（尚未保存），用于确认合并结果是否符合预期。</div></div>' +
+          '<div class="preview-card" id="userPreview"></div>' +
+        '</section>' +
+        '<section class="form-section">' +
+          '<button type="button" class="adv-toggle' + (advOpen ? ' open' : '') + '" id="advToggle">' +
+            icon('chevron-right', 'chev') + ' 个人附加权限 <span class="adv-note">叠加在角色权限之上，仅用于例外授权</span>' +
+          '</button>' +
+          '<div class="adv-box" id="advBox" style="' + (advOpen ? '' : 'display:none') + '">' +
+            '<div class="sec-desc" style="margin:8px 0 10px">通常无需配置：请优先通过角色统一授权。个人附加权限会在角色权限之外额外授予该用户，仅用于临时或例外场景。</div>' +
+            '<div id="directPermHost"></div>' +
+          '</div>' +
+        '</section>',
+      footer: '<span class="foot-status" id="userDirty"></span>' +
+        '<button type="button" class="btn ghost" data-drawer-cancel>取消</button>' +
+        '<button type="button" class="btn primary" id="userSave">保存</button>'
+    });
+
+    var dirtyEl = $('#userDirty', drawer.panel);
+    var pwdInput = $('#userPwd', drawer.body);
+
+    function snap() {
+      return JSON.stringify({
+        r: sortSelectedRoles(draft.roleIds),
+        d: sortRules(draft.directPerms),
+        p: pwdInput.value
+      });
+    }
+    initialSnap = snap();
+    function updateDirty() {
+      dirtyEl.innerHTML = snap() !== initialSnap ? '<span class="dot"></span> 有未保存的修改' : '';
+    }
+
+    function refreshPreview() {
+      var eff = userEffective(draft);
+      var host = $('#userPreview', drawer.body);
+      host.innerHTML =
+        '<div class="preview-title">' + icon('check') + ' 合并后的目录权限</div>' +
+        '<div class="perm-chips">' + effectiveChipsHTML(eff) + '</div>' +
+        previewSourcesHTML(draft, eff) +
+        testerHTML('user') +
+        '<div class="preview-rule-note">规则：多个角色权限取并集；同一目录同时为只读与读写时取读写；更具体的子目录规则优先于上级目录。</div>';
+      var sel = $('#userTester', host);
+      var res = $('#userTesterResult', host);
+      var preferred = '/财务部';
+      if (Array.prototype.some.call(sel.options, function (o) { return o.value === preferred; })) sel.value = preferred;
+      sel.addEventListener('change', function () { renderTester(eff, sel, res); });
+      renderTester(eff, sel, res);
+    }
+
+    function showErr(el, msg) {
+      el.style.display = msg ? 'flex' : 'none';
+      el.innerHTML = msg ? icon('alert') + '<span>' + esc(msg) + '</span>' : '';
+    }
+
+    $('#userRoleChecks', drawer.body).addEventListener('change', function (e) {
+      var cb = e.target.closest('[data-role-check]');
+      if (!cb) return;
+      var id = cb.getAttribute('data-role-check');
+      if (cb.checked) { if (draft.roleIds.indexOf(id) < 0) draft.roleIds.push(id); }
+      else draft.roleIds = draft.roleIds.filter(function (x) { return x !== id; });
+      cb.closest('.role-check').classList.toggle('checked', cb.checked);
+      showErr($('#userRoleErr', drawer.body), '');
+      refreshPreview();
+      updateDirty();
+    });
+    pwdInput.addEventListener('input', function () {
+      showErr($('#userPwdErr', drawer.body), '');
+      updateDirty();
+    });
+
+    var advToggle = $('#advToggle', drawer.body);
+    var advBox = $('#advBox', drawer.body);
+    advToggle.addEventListener('click', function () {
+      if (advBox.style.display === 'none') { advBox.style.display = ''; advToggle.classList.add('open'); }
+      else { advBox.style.display = 'none'; advToggle.classList.remove('open'); }
+    });
+
+    mountPermEditor($('#directPermHost', drawer.body), draft.directPerms, {
+      allowManual: true,
+      onChange: function (rules) {
+        draft.directPerms = rules;
+        refreshPreview();
+        updateDirty();
+      }
+    });
+
+    refreshPreview();
+
+    $('#userSave', drawer.panel).addEventListener('click', function () {
+      var roleErr = $('#userRoleErr', drawer.body);
+      var pwdErr = $('#userPwdErr', drawer.body);
+      var ok = true;
+      if (!draft.roleIds.length) { showErr(roleErr, '请至少为该用户分配一个角色'); ok = false; }
+      else if (user.roleIds.indexOf('admin') >= 0 && draft.roleIds.indexOf('admin') < 0) {
+        var admins = DB.users.filter(function (x) { return x.roleIds.indexOf('admin') >= 0; });
+        if (admins.length <= 1) {
+          showErr(roleErr, '至少保留一名管理员，不能移除最后一位管理员的「系统管理员」角色');
+          ok = false;
+        } else showErr(roleErr, '');
+      } else showErr(roleErr, '');
+      var pwd = pwdInput.value;
+      if (pwd && pwd.length < 4) { showErr(pwdErr, '密码至少 4 位'); ok = false; } else showErr(pwdErr, '');
+      if (!ok) return;
+
+      user.roleIds = sortSelectedRoles(draft.roleIds);
+      user.directPerms = sortRules(clone(draft.directPerms));
+      drawer.close();
+      renderUsers();
+      toast('已保存，「' + user.name + '」的新权限立即生效' + (pwd ? '，密码已重置' : ''));
+    });
+  }
+
+  // ============================================================
+  // 侧栏与路由
+  // ============================================================
+  var NAV = [
+    { label: '工作台', items: [
+      { key: 'overview', text: '概览', icon: 'grid' },
+      { key: 'files', text: '文件', icon: 'folder' }
+    ] },
+    { label: '管理', items: [
+      { key: 'roles', text: '角色与权限', icon: 'shield', badge: '新' },
+      { key: 'users', text: '用户管理', icon: 'users' },
+      { key: 'logs', text: '操作日志', icon: 'list' }
+    ] },
+    { label: '共享与治理', items: [
+      { key: 'shares', text: '共享链接', icon: 'link' },
+      { key: 'recycle', text: '回收站', icon: 'trash' },
+      { key: 'quotas', text: '容量配额', icon: 'chart' },
+      { key: 'devices', text: '设备与安全', icon: 'device' },
+      { key: 'changes', text: '变更日志', icon: 'history' }
+    ] }
+  ];
+
+  function renderNav() {
+    var nav = document.getElementById('nav');
+    nav.innerHTML = NAV.map(function (g) {
+      return '<div class="nav-label">' + g.label + '</div>' + g.items.map(function (it) {
+        return '<button type="button" class="nav-item' + (state.page === it.key ? ' active' : '') + '" data-nav="' + it.key + '">' +
+          icon(it.icon) + '<span>' + it.text + '</span>' + (it.badge ? '<span class="nav-badge">' + it.badge + '</span>' : '') + '</button>';
+      }).join('');
+    }).join('');
+    nav.querySelectorAll('[data-nav]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var key = b.getAttribute('data-nav');
+        if (key === 'roles' || key === 'users') {
+          state.page = key;
+          renderNav();
+          renderPage();
+        } else {
+          toast('此页面不在本次原型演示范围，重点演示角色与权限、用户管理', 'info');
+        }
+      });
+    });
+  }
+
+  function renderPage() {
+    if (state.page === 'users') renderUsers();
+    else renderRoles();
+  }
+
+  document.getElementById('sideAvatar').innerHTML = avatarHTML('张伟', 30);
+  renderNav();
+  renderPage();
+})();
+</script>
+</body>
+</html>

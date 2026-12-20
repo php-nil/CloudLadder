@@ -123,7 +123,7 @@ async function main() {
   await flush('after login');
 
   // 3. pages
-  for (const [hash, name] of [['#/', '03-files'], ['#/users', '04-users'], ['#/logs', '05-logs'], ['#/overview', '06-overview']]) {
+  for (const [hash, name] of [['#/', '03-files'], ['#/roles', '03b-roles'], ['#/users', '04-users'], ['#/logs', '05-logs'], ['#/overview', '06-overview']]) {
     await goto(BASE + '/.cld/web/' + hash, 2000);
     console.log(`\n===== ${hash} url=`, await evaluate('location.href'));
     console.log((await evaluate('document.body.innerText')).slice(0, 700));

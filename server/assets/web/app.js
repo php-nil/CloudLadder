@@ -163,12 +163,22 @@
     });
   }
 
+  // 注册 rbac.js 提供的自定义渲染器：embed 选项 `renderers` 会被内核作为内联渲染器映射处理
+  function rbacRenderers() {
+    var r = window.CldRbac && window.CldRbac.renderer;
+    if (!r) return undefined;
+    var map = {};
+    map[r.type || 'cld:rbac'] = r;
+    return map;
+  }
+
   function renderLogin(root) {
     return fetch(CLD_BASE + '/web/pages/login.json', { cache: 'no-cache' })
       .then(function (r) { return r.json(); })
       .then(function (schema) {
         return BuddingSDK.embed(root, schema, {
           helpers: helpers,
+          renderers: rbacRenderers(),
           actions: {
             afterLogin: function () { boot('login'); }
           },
@@ -197,7 +207,7 @@
       name: 'shares',
       title: '共享链接',
       icon: 'mdi-link-variant',
-      meta: { order: 5 },
+      meta: { order: 6 },
       schema: CLD_BASE + '/web/pages/shares.json'
     };
     var recycleRoute = {
@@ -205,7 +215,7 @@
       name: 'recycle',
       title: '回收站',
       icon: 'mdi-delete-restore',
-      meta: { order: 6 },
+      meta: { order: 7 },
       schema: CLD_BASE + '/web/pages/recycle.json'
     };
     var devicesRoute = {
@@ -213,7 +223,7 @@
       name: 'devices',
       title: '设备与安全',
       icon: 'mdi-shield-key-outline',
-      meta: { order: 7 },
+      meta: { order: 8 },
       schema: CLD_BASE + '/web/pages/devices.json'
     };
 
@@ -230,11 +240,19 @@
         },
         filesRoute,
         {
+          path: '/roles',
+          name: 'roles',
+          title: '角色与权限',
+          icon: 'mdi-shield-outline',
+          meta: { order: 3 },
+          schema: CLD_BASE + '/web/pages/roles.json'
+        },
+        {
           path: '/users',
           name: 'users',
-          title: '用户与权限',
+          title: '用户管理',
           icon: 'mdi-account-outline',
-          meta: { order: 3 },
+          meta: { order: 4 },
           schema: CLD_BASE + '/web/pages/admin-users.json'
         },
         {
@@ -242,7 +260,7 @@
           name: 'logs',
           title: '操作日志',
           icon: 'mdi-format-list-bulleted',
-          meta: { order: 4 },
+          meta: { order: 5 },
           schema: CLD_BASE + '/web/pages/admin-logs.json'
         },
         sharesRoute,
@@ -252,7 +270,7 @@
           name: 'quotas',
           title: '容量配额',
           icon: 'mdi-chart-donut',
-          meta: { order: 6 },
+          meta: { order: 9 },
           schema: CLD_BASE + '/web/pages/quotas.json'
         },
         devicesRoute,
@@ -261,7 +279,7 @@
           name: 'changes',
           title: '变更日志',
           icon: 'mdi-history',
-          meta: { order: 9 },
+          meta: { order: 10 },
           schema: CLD_BASE + '/web/pages/changes.json'
         }
       ];
@@ -306,6 +324,7 @@
       routerMode: 'hash',
       documentTitle: '{title} · 文件共享',
       helpers: helpers,
+      renderers: rbacRenderers(),
       actions: {
         afterLogout: function () { boot('logout'); },
         // 整页跳转（如 /.cld/web/versions.html）：绕开 hash 路由，直接改浏览器地址

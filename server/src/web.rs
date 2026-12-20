@@ -16,6 +16,8 @@ use hyper::StatusCode;
 
 const WEB_INDEX_HTML: &str = include_str!("../assets/web/index.html");
 const WEB_APP_JS: &str = include_str!("../assets/web/app.js");
+const WEB_RBAC_JS: &str = include_str!("../assets/web/rbac.js");
+const WEB_RBAC_CSS: &str = include_str!("../assets/web/rbac.css");
 const WEB_BUDDING_JS: &[u8] = include_bytes!("../assets/web/budding.js");
 const WEB_BUDDING_CSS: &[u8] = include_bytes!("../assets/web/budding.css");
 const WEB_ICONS_CSS: &[u8] = include_bytes!("../assets/web/budding-icons.css");
@@ -25,6 +27,7 @@ const WEB_PAGE_LOGIN: &str = include_str!("../assets/web/pages/login.json");
 const WEB_PAGE_FILES: &str = include_str!("../assets/web/pages/files.json");
 const WEB_PAGE_OVERVIEW: &str = include_str!("../assets/web/pages/admin-overview.json");
 const WEB_PAGE_USERS: &str = include_str!("../assets/web/pages/admin-users.json");
+const WEB_PAGE_ROLES: &str = include_str!("../assets/web/pages/roles.json");
 const WEB_PAGE_LOGS: &str = include_str!("../assets/web/pages/admin-logs.json");
 const WEB_PAGE_RECYCLE: &str = include_str!("../assets/web/pages/recycle.json");
 const WEB_PAGE_SHARES: &str = include_str!("../assets/web/pages/shares.json");
@@ -74,6 +77,20 @@ pub fn handle_web(
             head_only,
             res,
         ),
+        "rbac.js" => write_bytes(
+            WEB_RBAC_JS.as_bytes(),
+            "application/javascript; charset=utf-8",
+            "no-cache",
+            head_only,
+            res,
+        ),
+        "rbac.css" => write_bytes(
+            WEB_RBAC_CSS.as_bytes(),
+            "text/css; charset=utf-8",
+            "no-cache",
+            head_only,
+            res,
+        ),
         "budding.js" => write_bytes(
             WEB_BUDDING_JS,
             "application/javascript; charset=utf-8",
@@ -113,6 +130,7 @@ pub fn handle_web(
         "pages/files.json" => text(WEB_PAGE_FILES, "application/json; charset=utf-8", "no-cache", res),
         "pages/admin-overview.json" => text(WEB_PAGE_OVERVIEW, "application/json; charset=utf-8", "no-cache", res),
         "pages/admin-users.json" => text(WEB_PAGE_USERS, "application/json; charset=utf-8", "no-cache", res),
+        "pages/roles.json" => text(WEB_PAGE_ROLES, "application/json; charset=utf-8", "no-cache", res),
         "pages/admin-logs.json" => text(WEB_PAGE_LOGS, "application/json; charset=utf-8", "no-cache", res),
         "pages/recycle.json" => text(WEB_PAGE_RECYCLE, "application/json; charset=utf-8", "no-cache", res),
         "pages/shares.json" => text(WEB_PAGE_SHARES, "application/json; charset=utf-8", "no-cache", res),

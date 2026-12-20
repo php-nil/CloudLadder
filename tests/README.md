@@ -15,6 +15,8 @@
 
 ## 常用命令（在仓库根目录执行）
 
+> 服务端 Rust 集成测试位于 `server/tests/`（当前 `rbac_api.rs`：角色/权限 API 与 WebDAV 热生效端到端），随 `cd server && cargo test --release` 自动运行。
+
 ```powershell
 # 安装器隔离验证（先执行 bash scripts/build.sh）
 pwsh -NoProfile -File tests/test-installer.ps1

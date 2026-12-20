@@ -1,0 +1,17 @@
+{
+  "type": "page",
+  "id": "rolesPage",
+  "props": {
+    "title": "角色与权限",
+    "subtitle": "角色定义目录访问权限，用户可同时拥有多个角色，有效权限按路径取最宽",
+    "maxWidth": 1400
+  },
+  "body": [
+    {
+      "type": "cld:rbac",
+      "props": {
+        "view": "roles"
+      }
+    }
+  ]
+}
