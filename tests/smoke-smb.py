@@ -19,6 +19,11 @@ from impacket import smb3structs
 from impacket.smb3structs import SMB2_DIALECT_21
 from impacket.smbconnection import SMBConnection
 
+# 非 UTF-8 控制台（如 Windows cp1252 runner）下打印中文会 UnicodeEncodeError
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
 RESULTS = []
 
 

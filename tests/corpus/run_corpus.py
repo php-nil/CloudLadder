@@ -22,6 +22,11 @@ import time
 import traceback
 from pathlib import Path
 
+# 非 UTF-8 控制台（如 Windows cp1252 runner）下打印中文会 UnicodeEncodeError
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parents[1]
 GATEWAY_DIR = REPO / "gateways" / "smb"

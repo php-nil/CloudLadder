@@ -72,6 +72,19 @@ async function go(hash) { await send('Page.navigate', { url: BASE + '/.cld/web/'
 async function clickText(text, scope = 'document') {
   return ev(`(() => { const root = ${scope === 'overlay' ? "(document.querySelector('.bud-layer-shell.v-overlay--active') || [...document.querySelectorAll('.v-overlay--active')].pop() || document.body)" : 'document'}; const els = [...root.querySelectorAll('button, a')].filter(e => e.offsetParent !== null && e.innerText.trim() === ${JSON.stringify(text)}); if (!els.length) return 'missing:${text}'; els[els.length - 1].click(); return 'ok'; })()`);
 }
+// 轮询执行 fillBody 直到返回 true（对话框渲染在 CI 机器上可能明显慢于本地，固定 sleep 不可靠）。
+async function withDialog(fillBody, tag = 'dialog', timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const ok = await ev(fillBody).catch(() => false);
+    if (ok === true) return true;
+    await sleep(300);
+  }
+  console.log(`WARN ${tag}: 等待对话框输入超时`);
+  return false;
+}
+// 活动弹层定位（不带 document.body 兜底，未打开时返回 null 便于轮询）
+const ACTIVE_OVERLAY = `(document.querySelector('.bud-layer-shell.v-overlay--active') || [...document.querySelectorAll('.v-overlay--active')].pop() || null)`;
 async function clickRowBtn(rowText, btnText) {
   return ev(`(() => { const rows = [...document.querySelectorAll('tr')].filter(r => r.offsetParent !== null && r.innerText.includes(${JSON.stringify(rowText)})); if (!rows.length) return 'no-row:${rowText}'; const b = [...rows[rows.length - 1].querySelectorAll('button,a')].find(e => e.innerText.trim() === ${JSON.stringify(btnText)}); if (!b) return 'no-btn:${btnText}'; b.click(); return 'ok'; })()`);
 }
@@ -98,16 +111,22 @@ async function main() {
   // ---------- create user via dialog ----------
   await go('#/users');
   check('users page open', (await clickText('新建用户')) === 'ok');
-  await sleep(700);
-  await ev(`(() => {
+  const fillUser = `(() => {
     const setv = ${SETVAL};
-    const dlg = document.querySelector('.bud-layer-shell.v-overlay--active') || [...document.querySelectorAll('.v-overlay--active')].pop() || document.body;
+    const dlg = ${ACTIVE_OVERLAY};
+    if (!dlg) return false;
     const inputs = [...dlg.querySelectorAll('input')].filter(i => i.offsetParent !== null);
+    const u = inputs.find(i => i.type === 'text');
+    const p = inputs.find(i => i.type === 'password');
+    if (!u || !p) return false;
+    setv(u, 'bob');
+    setv(p, 'bob123');
     const ta = [...dlg.querySelectorAll('textarea')].find(t => t.offsetParent !== null);
-    setv(inputs.find(i => i.type === 'text'), 'bob');
-    setv(inputs.find(i => i.type === 'password'), 'bob123');
     if (ta) setv(ta, '/docs:ro\\n/newdir:rw');
-  })()`);
+    return true;
+  })()`;
+  const dialogFilled = await withDialog(fillUser, 'create-user');
+  check('create-user dialog filled', dialogFilled);
   await shot('f01-user-dialog');
   console.log('overlay text:', (await overlayText()).replace(/\n+/g, ' | ').slice(0, 200));
   console.log('click 创建:', await clickText('创建', 'overlay'));
@@ -120,8 +139,16 @@ async function main() {
 
   // ---------- edit user dialog opens prefilled ----------
   await clickRowBtn('bob', '编辑');
-  await sleep(1300);
-  const editVals = await ev(`(() => { const dlg = document.querySelector('.bud-layer-shell.v-overlay--active') || [...document.querySelectorAll('.v-overlay--active')].pop() || document.body; const inputs=[...dlg.querySelectorAll('input')].filter(i=>i.offsetParent!==null); const ta=[...dlg.querySelectorAll('textarea')].find(t=>t.offsetParent!==null); return JSON.stringify({u: inputs.map(i=>i.value), ta: ta ? ta.value : null}); })()`);
+  const readEdit = `(() => { const dlg = ${ACTIVE_OVERLAY}; if (!dlg) return null; const inputs=[...dlg.querySelectorAll('input')].filter(i=>i.offsetParent!==null); const ta=[...dlg.querySelectorAll('textarea')].find(t=>t.offsetParent!==null); return JSON.stringify({u: inputs.map(i=>i.value), ta: ta ? ta.value : null}); })()`;
+  let editVals = '';
+  {
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+      editVals = await ev(readEdit).catch(() => '');
+      if (editVals) break;
+      await sleep(300);
+    }
+  }
   console.log('edit prefill:', editVals);
   check('edit dialog prefilled', editVals.includes('bob') && editVals.includes('/docs:ro'));
   await shot('f03-user-edit');
@@ -146,8 +173,16 @@ async function main() {
 
   // ---------- files: rename ----------
   console.log('click rename:', await clickRowBtn('upload_src.txt', '重命名'));
-  await sleep(1300);
-  await ev(`(() => { const setv = ${SETVAL}; const dlg = document.querySelector('.bud-layer-shell.v-overlay--active') || [...document.querySelectorAll('.v-overlay--active')].pop() || document.body; const inp = [...dlg.querySelectorAll('input')].filter(i=>i.offsetParent!==null)[0]; setv(inp, 'renamed.txt'); })()`);
+  const fillRename = `(() => {
+    const setv = ${SETVAL};
+    const dlg = ${ACTIVE_OVERLAY};
+    if (!dlg) return false;
+    const inp = [...dlg.querySelectorAll('input')].filter(i => i.offsetParent !== null)[0];
+    if (!inp) return false;
+    setv(inp, 'renamed.txt');
+    return true;
+  })()`;
+  check('rename dialog filled', await withDialog(fillRename, 'rename'));
   await shot('f05-rename-dialog');
   console.log('submit rename:', await clickText('保存', 'overlay'));
   await sleep(1500);

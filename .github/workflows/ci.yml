@@ -183,6 +183,8 @@ jobs:
   smb-protocol:
     name: SMB 双路与 HTTP/2 冒烟
     runs-on: windows-latest
+    env:
+      PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@v4
 
