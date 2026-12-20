@@ -24,7 +24,7 @@ async function main() {
   const body = await ev('document.body.innerText');
   console.log('url:', url);
   console.log('body:', body.slice(0, 500).replace(/\n+/g, ' | '));
-  const ok = (url.endsWith('/') || url.includes('/.cld/web/')) && body.includes('用户与权限') && body.includes('操作日志') && !body.includes('登录后在线管理文件');
+  const ok = (url.endsWith('/') || url.includes('/.cld/web/')) && body.includes('角色与权限') && body.includes('用户管理') && body.includes('操作日志') && !body.includes('登录后在线管理文件');
   console.log(ok ? 'PASS auto-login web UI via local proxy' : 'FAIL auto-login');
   console.log('events:', events.length ? events.join('\n') : '(none)');
   fs.writeFileSync(path.join(OUT, 'client-home.png'), Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));

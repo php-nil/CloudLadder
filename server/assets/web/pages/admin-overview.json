@@ -45,8 +45,13 @@
             },
             {
               "type": "button",
-              "props": { "text": "用户与权限", "variant": "tonal", "color": "primary", "prependIcon": "mdi-account-outline" },
+              "props": { "text": "用户管理", "variant": "tonal", "color": "primary", "prependIcon": "mdi-account-outline" },
               "onEvent": { "click": { "actions": [ { "type": "navigate", "props": { "path": "/users" } } ] } }
+            },
+            {
+              "type": "button",
+              "props": { "text": "角色与权限", "variant": "tonal", "color": "primary", "prependIcon": "mdi-shield-outline" },
+              "onEvent": { "click": { "actions": [ { "type": "navigate", "props": { "path": "/roles" } } ] } }
             },
             {
               "type": "button",
