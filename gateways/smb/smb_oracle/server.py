@@ -1,9 +1,12 @@
 """SMB2 → HTTP 翻译层（SMB 网关核心，gateways/smb）。
 
 基于 impacket 的 SMBSERVER 骨架：NEGOTIATE / SESSION_SETUP(NTLMv2) / TREE_CONNECT
-等传输与会话命令沿用 impacket；所有文件语义命令被 hook 成对 share-server 公开
+等传输与会话命令沿用 impacket；所有文件语义命令被 hook 成对 cld-server 公开
 HTTP 契约（WebDAV + 既有端点）的调用。翻译不了的地方调用 GapLog 记缺口，不偷偷
 假装支持（strict 模式下直接返回错误）。
+
+本组件已冻结为测试 oracle；产品化的零安装 SMB 访问由服务端内嵌网关
+server/src/smb/ 提供。
 """
 
 from __future__ import annotations
@@ -880,7 +883,7 @@ def make_config(share_name: str, share_path_dummy: str) -> configparser.ConfigPa
     cfg.set("IPC$", "path", "")
     sec = share_name.upper()
     cfg.add_section(sec)
-    cfg.set(sec, "comment", "share-server SMB gateway")
+    cfg.set(sec, "comment", "cld-server SMB gateway")
     cfg.set(sec, "read only", "no")
     cfg.set(sec, "share type", "0")
     cfg.set(sec, "path", share_path_dummy)

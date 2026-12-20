@@ -1,6 +1,6 @@
-# 安装与部署指南（MVP / M1） — Windows 客户端与用户权限
+# 安装与部署指南（v0.2） — Windows 客户端与用户权限
 
-> 所属主文档：[安装与部署指南（MVP / M1）](../install-deploy.md)；本文档覆盖 §4–§5。
+> 所属主文档：[安装与部署指南（v0.2）](../install-deploy.md)；本文档覆盖 §4–§5。
 > 返回主文档导航：[`../install-deploy.md`](../install-deploy.md)
 
 ---
@@ -11,7 +11,7 @@
 
 | 文件 | 说明 |
 | --- | --- |
-| `dist/CloudLadder-Setup.exe` | 安装程序（约 2.7 MB）。内嵌 `cld.exe`（gzip）与 WinFsp MSI（gzip）；**不包含 rclone**；同时充当卸载程序 |
+| `dist/CloudLadder-Setup.exe` | 安装程序（约 2.5 MiB）。内嵌 `cld.exe`（gzip）与 WinFsp MSI（gzip）；**不包含 rclone**；同时充当卸载程序 |
 | `dist/cld.exe` | 客户端主程序（如需手工部署/调试可直接使用） |
 | `dist/cld-server.exe` | 服务端主程序 |
 
@@ -27,9 +27,9 @@
    - 若未安装 WinFsp，静默安装内嵌的 WinFsp MSI（已安装则跳过）；
    - 写入当前用户开机自启动：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `CloudLadder` = `"C:\Program Files\CloudLadder\cld.exe" --autostart`（并删除旧版 `ShareClient` 值）；
    - 复制自身为 `C:\Program Files\CloudLadder\Uninstall.exe`，并注册「应用和功能」卸载项（`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\CloudLadder`）；
-   - 创建**桌面快捷方式「通云梯」**与开始菜单「通云梯」文件夹（`通云梯` / `卸载 通云梯`）：桌面图标点击即运行 `cld.exe --setup` 打开本地控制台，可修改账号密码、更换服务端地址、重新绑定盘符；快捷方式图标取自 `cld.exe` 内嵌 Logo；
+   - 创建**桌面快捷方式「通云梯」**与开始菜单「通云梯」文件夹（`通云梯` / `卸载 通云梯`）：桌面图标点击即运行 `cld.exe --setup` 打开本地控制台，可修改账号密码、更换服务端地址、重新选择挂载方式；快捷方式图标取自 `cld.exe` 内嵌 Logo；
    - 启动 `cld.exe --setup`，弹出提示框后自动打开浏览器进入本地控制台。
-3. 点击提示框「确定」，在浏览器中完成首次配置（见 4.3）。安装完成后桌面会出现「通云梯」图标，以后随时双击它都能回到本地控制台修改账号密码或重新绑定盘符。
+3. 点击提示框「确定」，在浏览器中完成首次配置（见 4.3）。安装完成后桌面会出现「通云梯」图标，以后随时双击它都能回到本地控制台修改账号密码或重新选择挂载方式。
 
 > 静默安装（批量部署/脚本）：`CloudLadder-Setup.exe --silent`，不弹任何提示框，退出码 0 表示成功；未安装 WinFsp 时仍需管理员权限。
 
@@ -42,13 +42,14 @@
 | 服务端地址 | `http://192.168.1.10:5000` | 必须以 `http://` 开头；不要带尾部 `/`（会自动去掉） |
 | 用户名 | `zhangsan` | 服务端 Web「用户管理」中创建的账号 |
 | 密码 | `******` | 该账号密码；保存前客户端会先调用服务端 `/.cld/api/login` 校验 |
-| 挂载为 Windows 盘符 | 勾选 | 不勾选则只提供本地免登录 Web 代理 |
-| 盘符 | `X:` | 单个字母加冒号，且未被占用 |
+| 挂载方式 | `挂载到目录`（推荐） | 三选一：`不挂载`（仅本地免登录 Web 代理）/ `挂载到目录`（默认 `C:\CloudLadder`）/ `挂载为盘符` |
+| 挂载目录 | `C:\CloudLadder` | 仅目录模式：本地盘绝对路径；由 WinFsp 创建并在卸载时移除（不能指向已有非空目录，已存在的空目录会先移除再挂载，父目录自动创建，需 NTFS） |
+| 盘符 | `X:` | 仅盘符模式：单个字母加冒号，且未被占用 |
 
 点击「保存并连接」后：
 
 - 密码使用 Windows DPAPI（当前用户范围）加密保存到 `%LOCALAPPDATA%\cld\config.json`（`password_enc` 字段）；
-- 控制台提示已保存；约 1~2 秒内盘符挂载完成（`/local/api/status` 中 `mounted: true`）；
+- 控制台提示已保存；约 1~2 秒内按所选方式完成挂载（`/local/api/status` 中 `mounted: true`，`mount_target` 为实际挂载点）；
 - 浏览器跳转到 `http://127.0.0.1:8678/`，直接进入服务端 Web（无需再次登录；本地代理自动为每个请求注入 Basic 认证）。
 
 ### 4.4 客户端行为与数据位置
@@ -57,15 +58,17 @@
 | --- | --- |
 | 本地控制台与代理 | 仅监听 `127.0.0.1:8678`；被占用时端口自动顺延（以 `config.json` 中 `port` 为准；控制台 `/local/api/status` 会返回实际端口） |
 | 免登录 Web 代理 | 访问 `http://127.0.0.1:端口/` 会转发到服务端，并注入当前账号的 Basic 认证头；服务端下发的 Cookie 原样透传 |
-| 盘符挂载 | 客户端自有 WinFsp 文件系统（`FileSystemName = CldFS`，卷标 `通云梯`），通过标准 WebDAV 读写服务端；**不再依赖 rclone** |
+| 挂载方式 | 不挂载 / 挂载到目录（默认推荐，如 `C:\CloudLadder`）/ 挂载为盘符（如 `X:`）；目录模式优先于盘符，目录由 WinFsp 创建并在卸载时移除 |
+| 挂载实现 | 客户端自有 WinFsp 文件系统（`FileSystemName = CldFS`，卷标 `通云梯`），通过标准 WebDAV 读写服务端；**不再依赖 rclone** |
+| 缓存 | PROPFIND（stat/列目录）走约 1s TTL 缓存，整文件 GET 走约 2s TTL 的 LRU 缓存（单文件上限 64 MiB、总量 256 MiB）；本客户端 PUT/MKCOL/DELETE/MOVE 成功后立即失效相关条目 |
 | 挂载管理 | 守护线程每 2 秒检查挂载线程状态；挂载线程异常退出会自动重试（间隔 5 秒）；失败原因显示在控制台并写入 `client.log` |
-| 网络中断 | 服务端暂时不可达时盘符仍在，文件操作返回 I/O 错误；服务端恢复后无需重新挂载即可继续使用 |
-| 开机自启 | `HKCU\...\Run\CloudLadder` → `"C:\Program Files\CloudLadder\cld.exe" --autostart`，登录后自动恢复代理与盘符 |
-| 桌面快捷方式 | `%USERPROFILE%\Desktop\通云梯.lnk` → `cld.exe --setup`，图标 `cld.exe,0`；点击打开本地控制台（修改账号密码、更换服务端地址、重新绑定盘符） |
+| 网络中断 | 服务端暂时不可达时挂载点仍在，文件操作返回 I/O 错误；服务端恢复后无需重新挂载即可继续使用 |
+| 开机自启 | `HKCU\...\Run\CloudLadder` → `"C:\Program Files\CloudLadder\cld.exe" --autostart`，登录后自动恢复代理与挂载 |
+| 桌面快捷方式 | `%USERPROFILE%\Desktop\通云梯.lnk` → `cld.exe --setup`，图标 `cld.exe,0`；点击打开本地控制台（修改账号密码、更换服务端地址、重新选择挂载方式） |
 | 开始菜单 | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\通云梯\`：`通云梯.lnk`（同桌面）、`卸载 通云梯.lnk`（→ `Uninstall.exe`） |
 | 卸载程序 | `C:\Program Files\CloudLadder\Uninstall.exe`（安装程序自身副本；文件名或 `--uninstall` 参数触发卸载流程） |
 | 应用和功能卸载项 | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\CloudLadder`：`DisplayName` 通云梯 (CloudLadder)、`DisplayIcon` `cld.exe,0`、`UninstallString` `"...\Uninstall.exe"`、`QuietUninstallString` `"...\Uninstall.exe" --uninstall --yes` |
-| 配置文件 | `%LOCALAPPDATA%\cld\config.json`（`server` / `username` / `password_enc` / `port` / `mount_enabled` / `drive`） |
+| 配置文件 | `%LOCALAPPDATA%\cld\config.json`（`server` / `username` / `password_enc` / `port` / `mount_enabled` / `mount_dir` / `drive`） |
 | 日志 | `%LOCALAPPDATA%\cld\client.log` |
 | 控制台接口 | `GET /local/api/status`；`POST /local/api/config`；`POST /local/api/remount`；`POST /local/api/unmount` |
 
@@ -77,12 +80,12 @@ cld.exe --autostart   开机自启动（静默运行）
 cld.exe --setup       打开本地控制台；已有实例在运行时唤起其控制台页面
 ```
 
-调试/测试环境变量：`SHARE_CLIENT_NO_BROWSER=1` 禁止自动打开浏览器；`LOCALAPPDATA` 指向自定义目录可隔离配置目录（用于多实例/自动化测试）。
+调试/测试环境变量：`CLD_NO_BROWSER=1` 禁止自动打开浏览器；`LOCALAPPDATA` 指向自定义目录可隔离配置目录（用于多实例/自动化测试）。
 
 ### 4.5 升级
 
 1. 运行新版 `CloudLadder-Setup.exe`（需要管理员）。
-2. 安装程序会结束旧进程、覆盖 `C:\Program Files\CloudLadder\cld.exe` 与 `Uninstall.exe`、刷新卸载项版本号、重建桌面与开始菜单快捷方式、清理旧 rclone 遗留，保留 `%LOCALAPPDATA%\cld\config.json`（账号、密码密文、盘符配置不丢）。
+2. 安装程序会结束旧进程、覆盖 `C:\Program Files\CloudLadder\cld.exe` 与 `Uninstall.exe`、刷新卸载项版本号、重建桌面与开始菜单快捷方式、清理旧 rclone 遗留，保留 `%LOCALAPPDATA%\cld\config.json`（账号、密码密文、挂载配置不丢）。
 3. WinFsp 已安装时自动跳过；如需升级 WinFsp，请先在「应用和功能」中卸载旧版再运行安装程序。
 4. 从更早的版本（无桌面快捷方式 / 无卸载程序）升级：直接运行新版 `CloudLadder-Setup.exe` 即可补齐快捷方式、`Uninstall.exe` 与卸载注册项。
 

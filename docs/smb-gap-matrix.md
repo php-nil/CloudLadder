@@ -4,7 +4,9 @@
 >
 > 日期：2026-12-19。配套文档：`docs/smb-oracle-shim.md`（验证工具 smb-oracle）、`docs/webdav-extension-protocol-design.md`（扩展契约草稿，暂缓）、`docs/multi-client-mvp-plan.md`（功能优先路线）。
 >
-> 用途：回答“**为了做到与 SMB 近似的体验，SMB 的每个语义在现有服务端 HTTP 契约上缺什么**”。每条缺口都有稳定 ID；`gateways/smb`（SMB 网关，原 smb-oracle）在翻译不了的地方会写同名 `gap` 记录（`gaps.jsonl`），回放语料 `tests/corpus/cases.py` 断言其中的关键条目。等服务端把对应功能做出来（M2）或协议固化时，按此表逐项关闭。
+> 用途：回答“**为了做到与 SMB 近似的体验，SMB 的每个语义在现有服务端 HTTP 契约上缺什么**”。每条缺口都有稳定 ID；`gateways/smb`（SMB 网关，原 smb-oracle）在翻译不了的地方会写同名 `gap` 记录（`gaps.jsonl`），回放语料 `tests/corpus/cases.py` 断言其中的关键条目。
+>
+> 现状（2026-12-20）：M2 功能（回收站/版本/共享/分块上传/配额/设备/变更日志）与 RBAC 已实现；`gateways/smb` 已冻结为测试 oracle，本表继续作为缺口证据与内嵌网关（`server/src/smb/`）的对照基线（见 `docs/smb-oracle-shim.md` §0、§9）。
 
 ## 0. 读表说明
 

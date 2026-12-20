@@ -1,4 +1,4 @@
-//! 盘符挂载管理：用内嵌的 WinFsp 文件系统（crate::fs）把服务端标准 WebDAV 挂载为 Windows 盘符。
+//! 挂载管理：用内嵌的 WinFsp 文件系统（crate::fs）把服务端标准 WebDAV 挂载为 Windows 盘符或目录挂载点。
 //!
 //! 每个挂载跑在独立的文件系统线程里（自带 tokio runtime，供 WinFsp 同步回调 block_on 网络请求），
 //! 挂载管理器负责启动、失败重试、清理旧 rclone 遗留与停止。

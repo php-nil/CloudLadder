@@ -1,14 +1,16 @@
 # M2 服务端新功能（#1–#6 已实现）
 
-> 日期：2026-12-19。范围：仅服务端 + 内置 Web 页面；客户端（Windows 盘符 / SMB 网关）未改。
+> 日期：2026-12-19。范围：仅服务端 + 内置 Web 页面；客户端（Windows 客户端 / SMB 网关）未改。
 > 地基与数据目录/保留策略见 `docs/m2-foundation.md`；本文件记录已落地的接口与行为，便于验证与后续契约固化。
+> 后续注记（2026-12-20）：schema 已升至 **v4**（新增 RBAC 表 `roles` / `role_perms` / `user_roles`、Web 新增「角色与权限」页并重做「用户管理」页），见 `docs/admin-role-permission-design.md` §11；服务端测试现为 99 单元 + 1 集成（`server/tests/rbac_api.rs`）。
 
 ## 1. 存储与数据目录
 
-- SQLite `PRAGMA user_version = 3`：在 v2 的 `versions` / `recycle` / `shares` / `upload_sessions` / `upload_chunks` / `quotas` / `devices` / `changes` 之上新增 **`file_owners`**（`path` PK、`owner`、`size`、`updated_at`）作为用量/归属索引；启动时 `FileService::index_existing_files()` 扫描共享目录补齐存量文件（owner 留空），并清理已不存在记录。
-- `<data-dir>/` 下实际使用三个子目录：
-  - `versions/`：历史版本内容（文件每次被覆盖前快照）；
-  - `recycle/`：回收站载荷（删除改为移入此处，目录整体移动）；
+- SQLite `PRAGMA user_version = 3`（2026-12-20 起为 v4 新增角色表，见 `docs/admin-role-permission-design.md` §11；v5 新增 `objects` / `blob_refs` 版本内容对象库，见 `docs/nas-expansion-feasibility.md` §6）：在 v2 的 `versions` / `recycle` / `shares` / `upload_sessions` / `upload_chunks` / `quotas` / `devices` / `changes` 之上新增 **`file_owners`**（`path` PK、`owner`、`size`、`updated_at`）作为用量/归属索引；启动时 `FileService::index_existing_files()` 扫描共享目录补齐存量文件（owner 留空），并清理已不存在记录。
+- `<data-dir>/` 下实际使用的子目录（2026-12-20 起 schema v5 对象库，见 `docs/nas-expansion-feasibility.md` §6）：
+  - `objects/`：历史版本内容对象库（CAS，`objects/<sha 前 2 位>/<sha256>`，相同内容只存一份；`versions.blob_id` 新行存 sha256；引用计数 `objects`/`blob_refs`；零引用宽限 24 小时后清理）；
+  - `versions/`：旧格式历史版本 blob（`v_<uuid>`；启动维护时迁移入 `objects/`，迁移后仅作兼容残留）；
+  - `recycle/`：回收站载荷（删除改为移入此处，目录整体移动；暂未并入对象库）；
   - `uploads/`：分块上传会话临时分片（`<session>/<idx>.part`）。
 - `[retention]` 四项策略在写入/删除时即时裁剪，并在服务启动后由后台 `startup_maintenance()` 清理过期版本、过期回收站、过期上传会话与过期登录会话。
 - `data-dir` 隔离自检不变：数据目录与共享目录不得互相包含，启动时拒绝。
@@ -100,10 +102,10 @@
 
 - 新增 JSON 页面（Budding）：`pages/recycle.json`（回收站）、`pages/shares.json`（共享链接）、`pages/devices.json`（设备与安全）、`pages/quotas.json`（容量配额，仅管理员）、`pages/changes.json`（变更日志，仅管理员）。
 - 新增静态页：`/.cld/web/versions.html`（历史版本查看/恢复，文件列表行操作「历史版本」进入）、`/.cld/web/upload.html`（分块上传/续传会话管理，文件列表工具栏「大文件上传」进入）。
-- `app.js` 路由：普通用户新增 `/shares`、`/recycle`、`/devices`；管理员额外 `/quotas`、`/changes`。新增 helper `absUrl` 与自定义动作 `openPage`（整页跳转）、`createDevice`（生成设备令牌弹窗）。
+- `app.js` 路由：普通用户新增 `/shares`、`/recycle`、`/devices`；管理员额外 `/quotas`、`/changes`（以及 RBAC 的 `/roles`、`/users`，见 `docs/admin-role-permission-design.md` §11）。新增 helper `absUrl` 与自定义动作 `openPage`（整页跳转）、`createDevice`（生成设备令牌弹窗）。
 
 ## 4. 验证
 
-- `cargo test --release --manifest-path server/Cargo.toml`：79 项全过。
+- `cargo test --release --manifest-path server/Cargo.toml`：79 项全过（2026-12-19 时的数量；当前为 99 单元 + 1 集成 `rbac_api`）。
 - 真实 HTTP 端到端冒烟（独立数据目录，release `dist/cld-server.exe`）：登录、版本与回滚、回收站删除/恢复/冲突 409/彻底删除、共享只读/读写/提取码/次数/撤销/路径穿越、分块上传（断点、缺片、错长、空文件、配额 507）、配额（目录/用户、保留原文件）、设备令牌（Bearer/Basic/吊销）、会话互踢、变更日志与增量游标/权限过滤、数据目录布局，全部通过。
 - 未做：浏览器自动化点击（本机无 Chrome/Edge）；前端页面通过静态审查（字段与接口逐项核对、Budding 表达式/动作语义核对）。

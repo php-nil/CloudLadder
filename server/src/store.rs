@@ -125,6 +125,25 @@ pub struct RecycleRow {
     pub meta: String,
 }
 
+/// 内容对象（`data-dir/objects/<sha 前 2 位>/<sha256>`）的元数据与引用计数。
+#[derive(Debug, Clone, Serialize)]
+pub struct ObjectRow {
+    pub sha256: String,
+    pub size: i64,
+    pub refcount: i64,
+    pub created_at: i64,
+    /// 引用归零的时间（Unix 秒）；重新被引用时清空。延迟清理按它计算宽限期。
+    pub unlinked_at: Option<i64>,
+}
+
+/// 版本历史在对象库中的引用 kind。
+pub const BLOB_REF_VERSION: &str = "version";
+
+/// 是否为 64 位小写十六进制 SHA-256（对象库 blob 名；旧格式 `v_<uuid>` 返回 false）。
+pub fn looks_like_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ShareRow {
     pub token: String,
@@ -209,8 +228,9 @@ pub struct Store {
 /// 当前数据库结构版本（写入 `PRAGMA user_version`）。
 /// 1 = 基线（users/perms/sessions/logs/meta）；2 = M2 功能表（版本/回收站/共享/上传会话/配额/设备/变更日志）；
 /// 3 = 文件归属索引 file_owners（配额用量统计与用户维度归属）；
-/// 4 = 角色与权限（roles/role_perms/user_roles；存量用户按 is_admin 映射到内置角色）。
-pub const SCHEMA_VERSION: i64 = 4;
+/// 4 = 角色与权限（roles/role_perms/user_roles；存量用户按 is_admin 映射到内置角色）；
+/// 5 = 历史版本内容对象库（objects/blob_refs；版本 blob 去重与引用计数，`versions.blob_id` 改存 sha256）。
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// M2 功能表。所有表在 v2 一次性建好，各功能按需接入；表结构稳定后再单独演进。
 const M2_SCHEMA: &str = r#"
@@ -351,6 +371,28 @@ CREATE TABLE IF NOT EXISTS user_roles (
 CREATE INDEX IF NOT EXISTS idx_user_roles_role ON user_roles(role_id);
 "#;
 
+/// v5：历史版本内容对象库（CAS）。
+/// - `objects`：内容对象元数据 + 引用计数 + 归零时间（延迟清理宽限期）；
+/// - `blob_refs`：引用关系（当前 `kind='version'`，`ref_id=versions.id`）。
+/// 文件本体位于 `data-dir/objects/<sha 前 2 位>/<sha256>`，由 `FileService` 落盘与对账。
+const M5_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS objects (
+    sha256 TEXT PRIMARY KEY,
+    size INTEGER NOT NULL DEFAULT 0,
+    refcount INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    unlinked_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_objects_unlinked ON objects(refcount, unlinked_at);
+CREATE TABLE IF NOT EXISTS blob_refs (
+    kind TEXT NOT NULL,
+    ref_id TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    PRIMARY KEY(kind, ref_id)
+);
+CREATE INDEX IF NOT EXISTS idx_blob_refs_sha ON blob_refs(sha256);
+"#;
+
 /// 内置系统角色说明（初始数据）。
 pub const BUILTIN_ROLE_ADMIN: &str = "admin";
 pub const BUILTIN_ROLE_MEMBER: &str = "member";
@@ -380,6 +422,20 @@ fn migrate(conn: &Connection) -> Result<()> {
         }
         if version < 4 {
             migrate_v4(&tx)?;
+        }
+        if version < 5 {
+            tx.execute_batch(M5_SCHEMA)?;
+            // 正常 v3+ 库必带 versions 表；仅在极简/人工模拟库缺表时跳过（避免建索引失败）。
+            let has_versions: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'versions'",
+                [],
+                |r| r.get(0),
+            )?;
+            if has_versions > 0 {
+                tx.execute_batch(
+                    "CREATE INDEX IF NOT EXISTS idx_versions_blob ON versions(blob_id);",
+                )?;
+            }
         }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
@@ -1350,6 +1406,10 @@ impl Store {
             params![path, version, blob_id, size, mtime, sha256, created_by, now, note],
         )?;
         let id = tx.last_insert_rowid();
+        // 新格式（schema v5）：`blob_id` 直接是对象 sha256，同事务登记引用计数。
+        if looks_like_sha256(blob_id) {
+            Self::ref_add_tx(&tx, BLOB_REF_VERSION, &id.to_string(), blob_id, size, now)?;
+        }
         tx.commit()?;
         Ok(VersionRow {
             id,
@@ -1426,9 +1486,13 @@ impl Store {
                 kept += 1;
             }
         }
+        let now = now_ts();
+        let tx = conn.unchecked_transaction()?;
         for r in &removed {
-            conn.execute("DELETE FROM versions WHERE id = ?1", params![r.id])?;
+            Self::ref_release_tx(&tx, BLOB_REF_VERSION, &r.id.to_string(), now)?;
+            tx.execute("DELETE FROM versions WHERE id = ?1", params![r.id])?;
         }
+        tx.commit()?;
         Ok(removed)
     }
 
@@ -1447,6 +1511,186 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(n)
+    }
+
+    // ---------- 内容对象库（CAS，schema v5） ----------
+    // 对象文件本体位于 `data-dir/objects/<sha 前 2 位>/<sha256>`；这里只维护元数据与引用计数。
+
+    /// 同一事务内加一条引用（对象不存在则建行；同一 `(kind, ref_id)` 重复加只记一次）。
+    fn ref_add_tx(
+        tx: &Connection,
+        kind: &str,
+        ref_id: &str,
+        sha256: &str,
+        size: i64,
+        now: i64,
+    ) -> Result<()> {
+        tx.execute(
+            "INSERT INTO objects(sha256, size, refcount, created_at) VALUES(?1, ?2, 0, ?3)
+             ON CONFLICT(sha256) DO UPDATE SET size = excluded.size",
+            params![sha256, size, now],
+        )?;
+        let inserted = tx.execute(
+            "INSERT OR IGNORE INTO blob_refs(kind, ref_id, sha256) VALUES(?1, ?2, ?3)",
+            params![kind, ref_id, sha256],
+        )?;
+        if inserted > 0 {
+            tx.execute(
+                "UPDATE objects SET refcount = refcount + 1, unlinked_at = NULL WHERE sha256 = ?1",
+                params![sha256],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// 同一事务内移除一条引用；计数归零时记录 `unlinked_at`（延迟清理宽限期起点）。
+    fn ref_release_tx(tx: &Connection, kind: &str, ref_id: &str, now: i64) -> Result<Option<String>> {
+        let sha: Option<String> = tx
+            .query_row(
+                "SELECT sha256 FROM blob_refs WHERE kind = ?1 AND ref_id = ?2",
+                params![kind, ref_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(sha) = sha else { return Ok(None) };
+        tx.execute(
+            "DELETE FROM blob_refs WHERE kind = ?1 AND ref_id = ?2",
+            params![kind, ref_id],
+        )?;
+        tx.execute(
+            "UPDATE objects SET refcount = MAX(refcount - 1, 0),
+                    unlinked_at = CASE WHEN refcount <= 1 THEN ?2 ELSE unlinked_at END
+             WHERE sha256 = ?1",
+            params![sha, now],
+        )?;
+        Ok(Some(sha))
+    }
+
+    /// 迁移用：把旧格式版本行（`blob_id = v_<uuid>`）改为引用对象库的 `sha256`。
+    /// 幂等：重复调用不会重复计数（引用主键唯一）。
+    pub fn adopt_version_object(&self, version_id: i64, sha256: &str) -> Result<()> {
+        let conn = self.lock();
+        let tx = conn.unchecked_transaction()?;
+        let size: i64 = tx.query_row(
+            "SELECT size FROM versions WHERE id = ?1",
+            params![version_id],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "UPDATE versions SET blob_id = ?1, sha256 = ?2 WHERE id = ?3",
+            params![sha256, sha256, version_id],
+        )?;
+        Self::ref_add_tx(&tx, BLOB_REF_VERSION, &version_id.to_string(), sha256, size, now_ts())?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 尚未迁移到对象库的旧版本行（`blob_id` 不是 64 位 sha256）。
+    pub fn list_legacy_versions(&self) -> Result<Vec<VersionRow>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, path, version, blob_id, size, mtime, COALESCE(sha256, ''), created_by, created_at, note
+             FROM versions ORDER BY id",
+        )?;
+        let rows = stmt
+            .query_map([], map_version_row)?
+            .filter_map(|r| r.ok())
+            .filter(|r: &VersionRow| !looks_like_sha256(&r.blob_id))
+            .collect();
+        Ok(rows)
+    }
+
+    #[allow(dead_code)]
+    pub fn get_object(&self, sha256: &str) -> Result<Option<ObjectRow>> {
+        let conn = self.lock();
+        let row = conn
+            .query_row(
+                "SELECT sha256, size, refcount, created_at, unlinked_at FROM objects WHERE sha256 = ?1",
+                params![sha256],
+                map_object_row,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn list_objects(&self) -> Result<Vec<ObjectRow>> {
+        let conn = self.lock();
+        let mut stmt = conn
+            .prepare("SELECT sha256, size, refcount, created_at, unlinked_at FROM objects ORDER BY sha256")?;
+        let rows = stmt
+            .query_map([], map_object_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// 删除从未被引用（或已归零）的对象行（版本写入失败回滚时用）；返回是否删除。
+    pub fn drop_object_if_unreferenced(&self, sha256: &str) -> Result<bool> {
+        let conn = self.lock();
+        let n = conn.execute(
+            "DELETE FROM objects WHERE sha256 = ?1 AND refcount <= 0",
+            params![sha256],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// 删除引用归零且已过宽限期的对象行，返回其 sha256（调用方负责删除对象文件）。
+    pub fn sweep_unlinked_objects(&self, cutoff_ts: i64) -> Result<Vec<String>> {
+        let conn = self.lock();
+        let tx = conn.unchecked_transaction()?;
+        let shas: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT sha256 FROM objects
+                 WHERE refcount <= 0 AND unlinked_at IS NOT NULL AND unlinked_at <= ?1",
+            )?;
+            let rows = stmt
+                .query_map(params![cutoff_ts], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        for sha in &shas {
+            tx.execute("DELETE FROM objects WHERE sha256 = ?1", params![sha])?;
+            tx.execute("DELETE FROM blob_refs WHERE sha256 = ?1", params![sha])?;
+        }
+        tx.commit()?;
+        Ok(shas)
+    }
+
+    /// 以 `versions` 为事实源重建 `blob_refs` 与 `objects.refcount`（启动对账，幂等）。
+    /// 为缺少元数据行的对象补行；归零对象保留原 `unlinked_at`，新归零的记当前时间。
+    pub fn reconcile_blob_refs(&self) -> Result<()> {
+        let conn = self.lock();
+        let now = now_ts();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM blob_refs", [])?;
+        tx.execute(
+            "INSERT INTO blob_refs(kind, ref_id, sha256)
+             SELECT 'version', CAST(id AS TEXT), blob_id FROM versions
+             WHERE length(blob_id) = 64 AND blob_id NOT GLOB '*[^0-9a-f]*'",
+            [],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO objects(sha256, size, refcount, created_at)
+             SELECT blob_id, MAX(size), 0, ?1 FROM versions
+             WHERE length(blob_id) = 64 AND blob_id NOT GLOB '*[^0-9a-f]*'
+             GROUP BY blob_id",
+            params![now],
+        )?;
+        tx.execute(
+            "UPDATE objects SET size = COALESCE(
+                 (SELECT MAX(v.size) FROM versions v WHERE v.blob_id = objects.sha256), size)",
+            [],
+        )?;
+        tx.execute(
+            "UPDATE objects SET refcount = (SELECT COUNT(*) FROM blob_refs r WHERE r.sha256 = objects.sha256)",
+            [],
+        )?;
+        tx.execute("UPDATE objects SET unlinked_at = NULL WHERE refcount > 0", [])?;
+        tx.execute(
+            "UPDATE objects SET unlinked_at = ?1 WHERE refcount <= 0 AND unlinked_at IS NULL",
+            params![now],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     // ---------- recycle ----------
@@ -2043,6 +2287,16 @@ fn map_version_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<VersionRow> {
     })
 }
 
+fn map_object_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ObjectRow> {
+    Ok(ObjectRow {
+        sha256: r.get(0)?,
+        size: r.get(1)?,
+        refcount: r.get(2)?,
+        created_at: r.get(3)?,
+        unlinked_at: r.get(4)?,
+    })
+}
+
 fn map_recycle_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RecycleRow> {
     Ok(RecycleRow {
         id: r.get(0)?,
@@ -2534,7 +2788,7 @@ mod tests {
             .unwrap();
         }
         let store = Store::open(&db).unwrap();
-        assert_eq!(store.schema_version(), 4);
+        assert_eq!(store.schema_version(), SCHEMA_VERSION);
         let roles = store.list_roles().unwrap();
         assert_eq!(roles.len(), 2);
         let admin_role = roles.iter().find(|r| r.builtin_key.as_deref() == Some("admin")).unwrap();
@@ -2756,6 +3010,66 @@ mod tests {
             .unwrap();
         assert_eq!(u.perms, vec![perm("/p", "ro")]);
         assert_eq!(store.effective_perms(u.id).unwrap().rules[0].sources, vec!["direct".to_string()]);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn version_objects_refcount_reconcile_and_adopt() {
+        let dir = std::env::temp_dir().join(format!("cld-store-objects-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("t.db")).unwrap();
+        let sha = "a".repeat(64);
+        let sha2 = "b".repeat(64);
+        let v1 = store.insert_version("/a", &sha, 10, 0, &sha, "alice", "").unwrap();
+        let _v2 = store.insert_version("/a", &sha, 10, 0, &sha, "bob", "").unwrap();
+        let other = store.insert_version("/b", &sha, 10, 0, &sha, "carol", "").unwrap();
+        assert_eq!(store.get_object(&sha).unwrap().unwrap().refcount, 3);
+        assert!(store.get_object(&sha).unwrap().unwrap().unlinked_at.is_none());
+
+        // 裁剪 /a 只留最新一份：v1 释放引用，计数 3 -> 2
+        let removed = store.prune_versions("/a", 1, None).unwrap();
+        assert_eq!(removed.iter().map(|r| r.id).collect::<Vec<_>>(), vec![v1.id]);
+        assert_eq!(store.get_object(&sha).unwrap().unwrap().refcount, 2);
+        // 裁剪 /b 全部：计数 2 -> 1，仍被 /a 最新版引用
+        let removed_b = store.prune_versions("/b", 0, None).unwrap();
+        assert_eq!(removed_b.len(), 1);
+        assert_eq!(removed_b[0].id, other.id);
+        let obj = store.get_object(&sha).unwrap().unwrap();
+        assert_eq!(obj.refcount, 1);
+        assert!(obj.unlinked_at.is_none());
+        // 裁剪 /a 最新一份：计数归零并记录 unlinked_at
+        let _ = store.prune_versions("/a", 0, None).unwrap();
+        let obj = store.get_object(&sha).unwrap().unwrap();
+        assert_eq!(obj.refcount, 0);
+        assert!(obj.unlinked_at.is_some());
+        // 宽限期内不清理；过期后返回待删对象并删除元数据
+        assert!(store.sweep_unlinked_objects(0).unwrap().is_empty());
+        let swept = store.sweep_unlinked_objects(now_ts() + 10).unwrap();
+        assert_eq!(swept, vec![sha.clone()]);
+        assert!(store.get_object(&sha).unwrap().is_none());
+
+        // 幂等插引：同一版本重复 adopt 不会重复计数
+        let legacy = store.insert_version("/legacy", "v_legacy", 7, 0, "", "alice", "").unwrap();
+        assert_eq!(store.list_legacy_versions().unwrap().len(), 1);
+        assert!(store.get_object("v_legacy").unwrap().is_none(), "旧 blob_id 不建对象引用");
+        store.adopt_version_object(legacy.id, &sha2).unwrap();
+        store.adopt_version_object(legacy.id, &sha2).unwrap();
+        assert!(store.list_legacy_versions().unwrap().is_empty());
+        assert_eq!(store.get_object(&sha2).unwrap().unwrap().refcount, 1);
+        let row = store.get_version("/legacy", 1).unwrap().unwrap();
+        assert_eq!(row.blob_id, sha2);
+        assert_eq!(row.sha256, sha2);
+
+        // 对账：人为改坏 refcount 后按 versions 表重建
+        {
+            let conn = store.lock();
+            conn.execute("UPDATE objects SET refcount = 99 WHERE sha256 = ?1", params![sha2])
+                .unwrap();
+        }
+        store.reconcile_blob_refs().unwrap();
+        assert_eq!(store.get_object(&sha2).unwrap().unwrap().refcount, 1);
+
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }

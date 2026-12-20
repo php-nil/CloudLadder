@@ -14,7 +14,7 @@ pub const ERROR_CODE_HEADER: &str = "x-dufs-error-code";
 /// back as 403/4xx). Clients can tell them apart through
 /// [`ERROR_CODE_HEADER`].
 ///
-/// Error codes are intended for the dufs web UI and HTTP API clients. They are
+/// Error codes are intended for the built-in Web UI and HTTP API clients. They are
 /// **not applicable to WebDAV responses**, which report errors through DAV XML
 /// error bodies as defined by RFC 4918.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

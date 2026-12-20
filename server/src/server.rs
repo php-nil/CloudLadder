@@ -681,7 +681,7 @@ impl Server {
                     json_error(res, StatusCode::NOT_FOUND, "not found");
                 }
             }
-            // 预留扩展控制面：本轮只占位，不实现业务
+            // 扩展控制面预留：当前统一返回 404（不实现业务）
             routes::SEG_EXT => {
                 json_error(res, StatusCode::NOT_FOUND, "扩展接口未实现");
             }

@@ -11,12 +11,12 @@
 
 - **不是客户端**：不装在用户机器上，不进客户端安装包；与 `clients/` 是并列的接入形态（零安装 SMB vs WinFsp 盘符客户端）。
 - **不是业务实现方**：网关只做协议翻译，不裁决权限/回收站/版本/配额等业务语义——这些只在 `server/` 实现一次，网关只调用服务端**公开**的 HTTP 接口，不引用 `server/` 内部实现、不直接读写服务端数据目录。
-- **不是测试工具**：`tools/` 已移除；验证/回放脚本按职责归位——回放执行器在 `tests/corpus/run_corpus.py`，服务端 HTTP/2 冒烟在 `tests/h2_check.py`，缺口证据与矩阵在 `docs/smb-gap-matrix.md`。
-- **当前定位（2026-12-19 第三轮架构审查决策）**：SMB 网关**冻结为测试 oracle**——不随 `scripts/build.sh` 构建、不进主产品安装包、不再新增功能或修复产品级问题；只保留语料回放（`tests/corpus/`）与 HTTP/2 冒烟所需的既有能力。产品化 SMB 接入只走服务端内嵌网关（`server/src/smb/`，Rust 原生，config `[smb]` 开关）；内嵌网关稳定后评估是否删除本目录。
+- **测试 oracle（冻结）**：`tools/` 已移除；2026-12-19 第三轮架构审查决策将 SMB 网关冻结为测试 oracle——不随 `scripts/build.sh` 构建、不进主产品安装包、不再新增功能或修复产品级问题，只服务语料回放（`tests/corpus/run_corpus.py`）与兼容验证；缺口证据与矩阵在 `docs/smb-gap-matrix.md`，服务端 HTTP/2 冒烟在 `tests/h2_check.py`。
+- **产品化 SMB 接入在服务端内嵌网关**：`server/src/smb/`（Rust 原生 SMB2 功能验证级子集，config `[smb]` 默认关闭，见 `docs/smb-oracle-shim.md` §0）；内嵌网关稳定后评估是否删除本目录。
 
-## 演进方向（未实现）
+## 现状与演进（内嵌网关已落地）
 
-后续考虑把 SMB 网关收进 `server/` 作为**可选开关**（例如服务端启动参数启用），不启用时零影响。当前保持独立目录/独立依赖，是为了先满足“只走公开契约、可独立验证、不把 SMB2 翻译与 impacket 生态绑进 Rust 服务端”；若将来内嵌，需一并评估多用户身份映射、SMB3 传输安全与依赖/许可，以及启动/打包方式。
+2026-12-19 起服务端已内嵌 SMB 网关（`server/src/smb/`，Rust 原生，独立 SMB 账号 `map-to` 映射服务端用户，文件语义统一经 `FileService`）；本目录 Python 网关随之冻结为测试 oracle。内嵌网关稳定后评估删除本目录；仍待补齐的产品化事项（传输安全、并发语义、端口约束等）见 `docs/smb-oracle-shim.md` §9。
 
 ## 约定
 

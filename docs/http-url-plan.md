@@ -1,6 +1,6 @@
 # HTTP 服务 URL 路径清单与统一规划
 
-> 日期：2026-12-19。状态：**定稿 v4（待实施，未改代码）**。方案版本：v4——保留根定为 `/.cld/`；**直接切换，不保留任何旧前缀别名、`Deprecation` 头或 `legacy_prefixes` 开关**，旧 `__*__` 路径实施后直接 404（见 §4.4、§5）。
+> 日期：2026-12-19。状态：**定稿 v4（已实施，2026-12-19；见下方实施进展注记）**。方案版本：v4——保留根定为 `/.cld/`；**直接切换，不保留任何旧前缀别名、`Deprecation` 头或 `legacy_prefixes` 开关**，旧 `__*__` 路径实施后直接 404（见 §4.4、§5）。
 > 范围：`cld-server`（通云梯服务端）对外的全部 HTTP URL——保留命名空间、内置 Web、JSON API、公开分享、健康检查、用户文件空间（WebDAV）；客户端本地代理 `/local/*` 仅登记不规划。
 > 依据：`server/src/{server.rs,api.rs,m2_api.rs,share.rs,web.rs,dav.rs,session.rs}`、`server/assets/web/**`、`clients/windows-winfsp/src/proxy.rs`。§2 清单按**实施前实现**（旧 `__` 前缀）记录，迁移映射见 §4.6。
 

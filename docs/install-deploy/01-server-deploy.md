@@ -1,6 +1,6 @@
-# 安装与部署指南（MVP / M1） — 服务端部署
+# 安装与部署指南（v0.2） — 服务端部署
 
-> 所属主文档：[安装与部署指南（MVP / M1）](../install-deploy.md)；本文档覆盖 §1–§3。
+> 所属主文档：[安装与部署指南（v0.2）](../install-deploy.md)；本文档覆盖 §1–§3。
 > 返回主文档导航：[`../install-deploy.md`](../install-deploy.md)
 
 ---
@@ -29,12 +29,14 @@
 
 | 组件 | 运行位置 | 默认端口 | 说明 |
 | --- | --- | --- | --- |
-| `cld-server.exe` | 服务器 / 一台常开 PC | TCP `5000`（可改） | 唯一服务端，所有业务规则都在这里 |
-| `cld.exe` | 每台 Windows 客户端 | 仅本机 `127.0.0.1:8678`（被占用自动顺延） | 盘符挂载 + 本地免登录 Web 代理 + 本地控制台 |
+| `cld-server.exe` | 服务器 / 一台常开 PC | TCP `5000`（可改）；可选 SMB `445`（`[smb]`，默认关闭） | 唯一服务端，所有业务规则都在这里 |
+| `cld.exe` | 每台 Windows 客户端 | 仅本机 `127.0.0.1:8678`（被占用自动顺延） | 盘符/目录挂载 + 本地免登录 Web 代理 + 本地控制台 |
+| `cld-cli.exe` | 任意用户机器（Windows / macOS / Linux） | — | 命令行客户端，只消费公开 WebDAV + `/.cld/api`，支持 `http://` / `https://` |
 | `CloudLadder-Setup.exe` | 客户端安装时 | — | 内嵌 `cld.exe` 与 WinFsp MSI，不再需要 `rclone.exe` |
 
-- 客户端与服务器之间只使用标准 HTTP/WebDAV；客户端**不保存**任何业务规则，权限全部由服务端判定。
+- 客户端与服务器之间只使用公开 HTTP 接口（标准 WebDAV + `/.cld/api`）；客户端**不保存**任何业务规则，权限全部由服务端判定。
 - 同一台机器可以既跑服务端又跑客户端（把服务端地址填成本机 `http://127.0.0.1:5000`），仅用于测试或单机使用。
+- 可选内嵌 SMB 网关（`server/src/smb/`，config `[smb]`，默认关闭）：功能验证级（SMB 2.0.2/2.1 + NTLMv2，无签名/加密/oplock/租约），独立 SMB 账号 `map-to` 映射服务端用户；Windows 上 445 通常被 LanmanServer 占用，生产建议 Linux 主机/旁路部署，勿暴露到不可信网络（见 `docs/smb-oracle-shim.md` §0）。
 
 ---
 
@@ -51,7 +53,7 @@
 
 - 操作系统：Windows 10 / 11 x64。
 - 盘符挂载依赖 [WinFsp](https://winfsp.dev/) 2.2+（安装程序内嵌 `winfsp-2.2.26323.msi`，已安装则跳过；首次安装需要管理员权限）。
-- 客户端到服务端网络可达（默认 TCP 5000）。**当前客户端本地代理只支持 `http://` 服务端地址**，请在内网或 VPN 中部署，不要直接把明文 HTTP 暴露到公网。
+- 客户端到服务端网络可达（默认 TCP 5000）。**`cld.exe` 本地代理与登录校验只支持 `http://` 服务端地址**（`cld-cli` 支持 `https://`），请在内网或 VPN 中部署，不要直接把明文 HTTP 暴露到公网。
 
 ---
 
@@ -68,6 +70,7 @@ D:\ShareService\                 ← 程序与数据（不对外共享）
 ├─ cld-server.exe
 ├─ config.toml
 ├─ cld-server.db               ← 运行时自动生成
+├─ cld-data\                   ← M2 数据目录（回收站/历史版本/上传分片），默认生成
 ├─ cld-server.log              ← 如配置了 log-file
 └─ （可选）cld-server.db-wal / cld-server.db-shm
 
@@ -111,9 +114,9 @@ log-file = "cld-server.log"
 
 - 配置优先级：`-c/--config <file>` 或环境变量 `DUFS_CONFIG` > 程序同目录的 `config.toml` > 默认值 / 命令行参数；命令行参数与 `DUFS_*` 环境变量会覆盖配置文件同名项。
 - `config.toml` 中的相对路径（`serve-path`、`db`、`data-dir`、`log-file`、`tls-cert`、`tls-key`）一律相对 **`config.toml` 所在目录**解析，不受启动时工作目录影响（适合计划任务 / 服务）。
-- **数据目录**：`data-dir` 默认是数据库同级的 `cld-data`（启动时自动创建 `versions/`、`recycle/`、`uploads/` 子目录，供 M2 的版本/回收站/分块上传使用）。与 `db`/日志/配置一样，它必须位于共享目录之外；共享目录也不能位于 `data-dir` 内，否则启动直接报错退出。
-- 首次启动时数据库为空，才会创建 `admin` 账号并打印初始密码；之后修改 `admin-password` 不会改已有账号密码，请登录 Web 管理端修改。
-- 本版本服务端已默认放开上传/删除/归档/哈希等操作开关，**访问控制完全由 SQLite 中「用户 + 目录权限」决定**（`/dir:ro`、`/dir:rw`；管理员为 `/:rw`）。
+- **数据目录**：`data-dir` 默认是数据库同级的 `cld-data`（启动时自动创建 `versions/`、`recycle/`、`uploads/`、`objects/` 子目录，供 M2 的版本/回收站/分块上传与 schema v5 历史版本对象库使用）。与 `db`/日志/配置一样，它必须位于共享目录之外；共享目录也不能位于 `data-dir` 内，否则启动直接报错退出。
+- 首次启动时数据库为空，才会创建 `admin` 账号（属于内置「系统管理员」角色）并打印初始密码；之后修改 `admin-password` 不会改已有账号密码，请登录 Web 管理端修改。
+- 本版本服务端已默认放开上传/删除/归档/哈希等操作开关，**访问控制完全由 SQLite 中的角色与目录权限（RBAC）决定**：管理员为 `/:rw`；普通用户按所属角色目录规则与个人附加权限取并集（同路径 `rw > ro`，子路径规则覆盖祖先；未命中即无权）。另可在 `config.toml` 中可选启用内嵌 SMB 网关（`[smb]`，默认关闭），字段见 `config.toml.example`。
 - 服务端内置 TLS 能力（`tls-cert` / `tls-key`），但当前 Windows 客户端只接受 `http://` 服务端地址；在客户端支持 HTTPS 之前，请保持内网 HTTP 或通过 VPN 加密通道访问。
 
 ### 3.3 首次启动与初始化

@@ -1,11 +1,13 @@
 # SMB 网关（gateways/smb，原 smb-oracle）
 
-把 Windows 风格 SMB2 请求逐条翻译成 share-server 现有公开 HTTP 契约（标准 WebDAV），让 Windows/macOS/Linux 桌面直接用系统 SMB 访问（资源管理器 / Office / `net use`），**无需安装 ShareClient**。
+> 命名注记：本目录原称 `smb-oracle`（`tools/smb-oracle`）；历史名称 ShareClient / share-server 对应现在的 `cld.exe` / `cld-server`。
+
+把 Windows 风格 SMB2 请求逐条翻译成 cld-server 现有公开 HTTP 契约（标准 WebDAV），让 Windows/macOS/Linux 桌面直接用系统 SMB 访问（资源管理器 / Office / `net use`），**无需安装 `cld` 客户端**。
 
 - **独立于 `server/`**：只调用服务端公开 HTTP 接口，不引用服务端内部实现；业务语义（权限、回收站、版本、配额）仍只在服务端裁决。
 - **翻译不了的语义不假装支持**：降级或返回真实错误码，并写 `gaps.jsonl` 缺口证据（gap id 定义见 `docs/smb-gap-matrix.md`）。
-- **当前是功能验证级实现**：可作为内网/受信环境的轻量零安装接入验证；产品化门槛（多用户身份映射、SMB3 传输安全、445 部署约束、打开表/锁与整文件回写限制等）见 `docs/smb-oracle-shim.md` §7，**不要直接暴露到不可信网络**。
-- **定位与代码结构（2026-12-19 冻结为测试 oracle）**：不随主产品构建、**不再加功能、不修产品级 bug**；只保留语料回放（`tests/corpus/run_corpus.py`）与兼容验证用途。产品化 SMB 接入走服务端内嵌网关（`server/src/smb/`）；`smb_oracle/server.py` 维持现状，不按 `transport` / `state` / `translate` 拆分。
+- **功能验证级实现（历史定位）**：只适合内网/受信环境的轻量零安装接入验证；产品化门槛（多用户身份映射、SMB3 传输安全、445 部署约束、打开表/锁与整文件回写限制等）见 `docs/smb-oracle-shim.md` §7、§9，**不要直接暴露到不可信网络**。
+- **定位与代码结构（2026-12-19 冻结为测试 oracle）**：不随主产品构建、**不再加功能、不修产品级 bug**；只保留语料回放（`tests/corpus/run_corpus.py`）与兼容验证用途。产品化 SMB 接入走服务端内嵌网关（`server/src/smb/`，config `[smb]` 默认关闭，见 `docs/smb-oracle-shim.md` §0）；`smb_oracle/server.py` 维持现状，不按 `transport` / `state` / `translate` 拆分。
 
 相关文档：`docs/smb-oracle-shim.md`（设计/运行/限制）、`docs/smb-gap-matrix.md`（缺口矩阵）、`tests/corpus/`（回放语料与执行器）。
 
@@ -20,19 +22,19 @@ python -m venv .venv
 
 # 1) 启动测试用 cld-server（另一个终端，在仓库根目录）
 #    共享目录与数据库/日志不要放在同一目录树内（服务端启动保护）
-dist\cld-server.exe C:\dev\dufs\tmpshare\oracle\root -b 127.0.0.1 -p 5011 `
-  --db C:\dev\dufs\tmpshare\oracle\db\cld-server.db `
+dist\cld-server.exe tmpshare\oracle\root -b 127.0.0.1 -p 5011 `
+  --db tmpshare\oracle\db\cld-server.db `
   --admin-password admin123
 
 # 2) 自动回放 12 条回放语料（在仓库根目录；推荐先跑）
 gateways\smb\.venv\Scripts\python.exe tests\corpus\run_corpus.py --upstream http://127.0.0.1:5011 `
-  --gap-log C:\dev\dufs\tmpshare\oracle\gaps.jsonl --report C:\dev\dufs\tmpshare\oracle\report.json
+  --gap-log tmpshare\oracle\gaps.jsonl --report tmpshare\oracle\report.json
 # 预期最后一行：=== 12/12 passed ===
 
 # 3) 或者启动常驻 SMB 网关，用 impacket 客户端 / 资源管理器手工验证（在 gateways/smb 下）
 .venv\Scripts\python.exe -m smb_oracle --listen-host 127.0.0.1 --port 1445 `
   --share share --user admin --password admin123 `
-  --upstream http://127.0.0.1:5011 --gap-log C:\dev\dufs\tmpshare\oracle\gaps.jsonl
+  --upstream http://127.0.0.1:5011 --gap-log ..\..\tmpshare\oracle\gaps.jsonl
 
 # 另一个终端：impacket 客户端连（与 run_corpus.py 同一套 SMB2 实现）
 gateways\smb\.venv\Scripts\python.exe -c "from impacket.smbconnection import SMBConnection; c=SMBConnection('SHAREORACLE','127.0.0.1',sess_port=1445); c.login('admin','admin123'); print([(f.get_longname(), f.get_filesize()) for f in c.listPath('share','/*')]); c.close()"

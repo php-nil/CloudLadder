@@ -119,6 +119,7 @@
 | 架构与设计 | M2 地基设计 | `docs/m2-foundation.md` | 数据目录、schema v2→v3、保留策略、共享文件服务层 |
 | 架构与设计 | M2 功能汇总 | `docs/m2-features.md` | M2 #1–#6 已实现接口与行为汇总 |
 | 架构与设计 | 角色与目录权限（RBAC） | `docs/admin-role-permission-design.md` | 后台角色/多角色并集/个人附加权限与可视化目录授权设计（已实施，含原型 `docs/prototypes/`） |
+| 架构与设计 | 类 NAS 扩展可行性评估 | `docs/nas-expansion-feasibility.md` | 类 NAS 扩展可行性、数据层抗压/是否分库判断与全文索引选型；Web 继续 Budding、版本存储 CAS 对象库已落地（schema v5） |
 | 架构与设计 | WebDAV 协议扩充草案 | `docs/webdav-extension-protocol-design.md`（子文档 `docs/webdav-extension-protocol-design/`） | 索引 + 6 篇子文档；**已暂缓**的契约草稿，仅作扩展面参考 |
 | 客户端 | WinFsp 开源调研 | `docs/winfsp-oss-research.md`（子文档 `docs/winfsp-oss-research/`） | 索引 + 3 篇子文档；选型结论（§9）仅适用于 `clients/windows-winfsp/` |
 | 客户端 | 客户端边界与约定 | `clients/README.md` | 多客户端边界、目录自包含、新增客户端流程 |

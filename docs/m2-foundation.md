@@ -2,6 +2,8 @@
 
 > 日期：2026-12-19。范围：只做地基，不实现具体 M2 功能；用户可感知行为保持不变（除整文件写入改为原子落盘外）。
 > **进展更新（2026-12-19）**：M2-#1 回收站+版本 → #2 共享链接 → #3 分块上传 → #4 配额 → #5 设备凭据 → #6 变更日志已全部实现，schema 升级到 **v3**（新增 `file_owners` 归属/用量索引；`SCHEMA_VERSION = 3`）。接口与行为汇总见 `docs/m2-features.md`。
+>
+> **后续（2026-12-20）**：schema 升至 **v4** —— 新增 RBAC 表 `roles` / `role_perms` / `user_roles`（存量用户按 `is_admin` 归入内置 admin/member 角色），见 `docs/admin-role-permission-design.md` §11；`store.rs` 的 `SCHEMA_VERSION` 现为 4。
 
 ## 1. 数据目录（`data-dir`）
 
@@ -9,6 +11,7 @@
 - 默认值：数据库文件同级目录的 `cld-data`（`cld-server.db` → `cld-data/`；配置在 `config.toml` 时即配置目录）。
 - `config.toml` 中相对路径按配置文件所在目录解析（与 `db` / `log-file` 一致）。
 - 启动时自动创建：`<data-dir>/`、`versions/`、`recycle/`、`uploads/`（当前为空壳目录）。
+  - 后续注记（2026-12-20，schema v5）：另建 `objects/` 历史版本内容对象库；历史版本内容改存 `objects/<sha 前 2 位>/<sha256>`（CAS 去重 + 引用计数），旧 `versions/v_*` 启动时迁移，见 `docs/nas-expansion-feasibility.md` §6。
 - 隔离自检（`data_layout::check_data_dir_isolated`，与既有 db/log/config 检查一起在启动早期执行）：
   - 数据目录在共享目录内 → 拒绝启动（否则回收站/版本可被 Web/WebDAV 下载）；
   - 共享目录在数据目录内 → 拒绝启动；
@@ -31,7 +34,7 @@
 
 ## 3. 数据库 schema v2 → v3（`server/src/store.rs`）
 
-- 版本管理：`PRAGMA user_version`，当前 `SCHEMA_VERSION = 3`。`Store::open()` 先 `CREATE IF NOT EXISTS` 基线表，再 `migrate()`：`< 2` 建 M2 表、`< 3` 建 `file_owners`（`path` PK、`owner`、`size`、`updated_at` 及 owner 索引），均在事务内并更新 `user_version`；`> SCHEMA_VERSION` 直接报错拒绝启动。迁移幂等，老库数据不动。
+- 版本管理：`PRAGMA user_version`，当前 `SCHEMA_VERSION = 3`（后续 2026-12-20 已升至 5：v4 角色表，v5 `objects`/`blob_refs` 对象库）。`Store::open()` 先 `CREATE IF NOT EXISTS` 基线表，再 `migrate()`：`< 2` 建 M2 表、`< 3` 建 `file_owners`（`path` PK、`owner`、`size`、`updated_at` 及 owner 索引），均在事务内并更新 `user_version`；`> SCHEMA_VERSION` 直接报错拒绝启动。迁移幂等，老库数据不动。
 - M2 功能表（一次建好，各功能逐步接入）：
 
 | 表 | 用途 | 关键字段 |
@@ -59,7 +62,7 @@
 | 整文件写入（原子） | `begin_write()` → `StagedWrite::{write_all, copy_from, finish, abort}` | `dav.rs::handle_upload`（`upload_offset = None`，即 PUT） | `api.rs::api_upload`（multipart 每个文件） |
 | 删除 | `remove_entry(path, is_dir)` | `dav.rs::handle_delete` | `api.rs` `POST files/delete` |
 | 移动/改名 | `rename_entry(from, to)` | `dav.rs::handle_move` | `api.rs` `POST files/rename` |
-| 建目录 | `create_dir(path)` | `dav.rs::handle_mkcol` | 仍用 `tokio::fs::create_dir`（保留 409 AlreadyExists 语义） |
+| 建目录 | `create_dir(path)` | `dav.rs::handle_mkcol` | `api.rs::api_mkdir`（2026-12-19 起改用 `FileService::create_dir`，保留存在即 409 并写 `mkdir` 变更日志） |
 
 - 原子写入细节：临时文件建在目标同目录（保证同卷改名），名为 `.cld-tmp-<uuid>`；`finish()` 刷新关闭句柄后 `rename` 覆盖目标（失败则清理临时文件、原目标不变）；`abort()` 显式清理，`Drop` 兜底清理。`PATCH` 断点续传（seek/append）仍直接写目标文件，保持续传语义。
 - 保留前缀 `.cld-tmp-`：`server.rs::resolve_path` 与 `api.rs::norm_rel` 拒绝包含该前缀的路径；`listing.rs`（WebDAV 列目录）与 `api.rs::api_list_files` 过滤该前缀条目。

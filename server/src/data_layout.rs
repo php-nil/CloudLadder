@@ -14,6 +14,8 @@ pub const DEFAULT_DATA_DIR_NAME: &str = "cld-data";
 pub const VERSIONS_SUBDIR: &str = "versions";
 pub const RECYCLE_SUBDIR: &str = "recycle";
 pub const UPLOADS_SUBDIR: &str = "uploads";
+/// 历史版本内容对象库（schema v5，CAS）：`objects/<sha 前 2 位>/<sha256>`。
+pub const OBJECTS_SUBDIR: &str = "objects";
 
 /// 解析生效的数据目录：显式 `data-dir` 优先，否则取数据库所在目录下的 `cld-data`。
 pub fn effective_data_dir(args: &Args) -> PathBuf {
@@ -59,13 +61,14 @@ pub fn canonical_lenient(path: &Path) -> PathBuf {
 }
 
 /// 创建数据目录及 M2 子目录（versions / recycle / uploads）。
-/// 子目录当前为空壳，M2-#1 起由版本与回收站功能实际写入。
+/// 子目录由 FileService 按需写入（历史版本 / 回收站 / 分块上传分片）。
 pub fn init_data_dirs(dir: &Path) -> Result<()> {
     let dirs = [
         dir.to_path_buf(),
         dir.join(VERSIONS_SUBDIR),
         dir.join(RECYCLE_SUBDIR),
         dir.join(UPLOADS_SUBDIR),
+        dir.join(OBJECTS_SUBDIR),
     ];
     for d in dirs {
         std::fs::create_dir_all(&d)

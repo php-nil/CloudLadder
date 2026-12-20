@@ -1,4 +1,4 @@
-"""WebDAV / HTTP 客户端：smb-oracle 只用公开的 HTTP 契约访问 share-server。
+"""WebDAV / HTTP 客户端：smb 网关（原 smb-oracle）只经公开 HTTP 契约访问 cld-server。
 
 不引用 server/ 的任何内部实现，也不读服务端磁盘。路径均为相对共享根的
 POSIX 风格相对路径（``''`` 表示共享根）。

@@ -1,8 +1,8 @@
-# 安装与部署指南（MVP / M1）
+# 安装与部署指南（v0.2）
 
-> 适用版本：2026-12-19 构建的 `cld-server.exe`、`cld.exe`、`CloudLadder-Setup.exe`（客户端 0.1.0）。
-> 本文覆盖：单服务端部署、Windows 客户端安装与首次配置、升级/卸载、备份、验收清单、排查与已知限制。
-> 架构主线见 `docs/multi-client-mvp-plan.md`；客户端技术选型见 `docs/winfsp-oss-research.md`。
+> 适用版本：v0.2.1（2026-12-20）构建的 `cld-server.exe`、`cld.exe`、`cld-cli.exe`、`CloudLadder-Setup.exe`。
+> 本文覆盖：单服务端部署、Windows 客户端安装与首次配置、升级/卸载、备份、验收清单、排查与已知限制；含 M2 服务端功能、RBAC 与客户端目录挂载/缓存说明。
+> 架构主线见 `docs/multi-client-mvp-plan.md`；客户端技术选型见 `docs/winfsp-oss-research.md`；RBAC 见 `docs/admin-role-permission-design.md`。
 
 ---
 

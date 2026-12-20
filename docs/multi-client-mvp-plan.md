@@ -51,7 +51,7 @@ dufs/
 ```
 
 - 迁移已完成：`client/` → `clients/windows-winfsp/`；`installer/` → `clients/windows-winfsp/installer/`；`vendor/`（WinFsp MSI、rclone 过渡包）→ `clients/windows-winfsp/vendor/`；`scripts/build.sh` 与 `scripts/prepare_payload.py` 已同步路径。
-- 2026-12-19 调整：`tools/smb-oracle/` 迁为 `gateways/smb/`（可选协议网关，与 `clients/` 并列的接入形态）；回放执行器移到 `tests/corpus/run_corpus.py`，`h2_check.py` 移到 `scripts/`，`tools/` 移除。
+- 2026-12-19 调整：`tools/smb-oracle/` 迁为 `gateways/smb/`（可选协议网关，与 `clients/` 并列的接入形态）；回放执行器移到 `tests/corpus/run_corpus.py`，`h2_check.py` 移到 `tests/`，`tools/` 移除。
 - 以后新增客户端（如 `clients/web/`、`clients/cli/`）直接建并列目录即可，不改服务端、不改其它客户端。
 - 客户端之间不共享 Rust crate：跨端契约是 HTTP 接口 + 文档 + 各自端到端测试，避免把多语言/多依赖的客户端重新绑成一棵树。
 
@@ -76,7 +76,7 @@ dufs/
 
 > 地基已完成（2026-12-19，详见 `docs/m2-foundation.md`）：`data-dir` 数据目录（默认数据库同级 `cld-data`，与共享目录互不包含的启动自检）；SQLite schema v3（v2 建好 `versions` / `recycle` / `shares` / `upload_sessions` / `upload_chunks` / `quotas` / `devices` / `changes` 表，v3 增 `file_owners` 归属/用量索引）；`[retention]` 保留策略；共享文件服务层（`file_service.rs`）统一两个入口的原子写入、删除、移动、建目录、版本/回收站/配额/变更。
 >
-> **#1–#6 功能已全部实现（2026-12-19，服务端 + Web 页面）**，接口与行为见 `docs/m2-features.md`；客户端（Windows 盘符 / SMB 网关）接入仍按 M3。
+> **#1–#6 功能已全部实现（2026-12-19，服务端 + Web 页面）**，接口与行为见 `docs/m2-features.md`；随后落地后台角色与目录权限 RBAC（2026-12-20，schema v4，见 `docs/admin-role-permission-design.md` §11）。客户端（Windows 客户端 / SMB 网关）接入仍按 M3。
 
 默认优先级（按“用户可感知价值 ÷ 实现成本”排，可随时调整）：
 
@@ -93,20 +93,20 @@ dufs/
 
 ### M3 客户端增强（按需，不阻塞）
 
-- `windows-winfsp` 接入 M2 能力：托盘/控制台入口（历史版本、回收站、分享、配额）、增量刷新替代轮询、缓存与写回优化、大文件续传。
+- `windows-winfsp`：已完成目录挂载点（默认 `C:\CloudLadder`）与 PROPFIND/GET 短 TTL 缓存（`src/cache.rs`，2026-12-19，M3 起步）；待办为接入 M2 功能界面（托盘/控制台入口：历史版本、回收站、分享、配额）、增量刷新替代轮询、大文件续传。
 - 其它客户端（`clients/web/` 独立部署、桌面壳等）只在有真实需求时新增目录。
 - **`clients/cli/` 已新增（2026-12-19，MVP）**：跨平台命令行客户端 `cld-cli`（Rust 独立 crate，Windows/macOS/Linux），只消费公开 WebDAV + `/.cld/api`：设备令牌登录、文件操作、分块上传与续传、历史版本/回收站/共享链接/用量/设备/变更日志命令，以及基于 `changes` 游标的 `sync pull` 单向增量拉取同步。补齐自动化/同步场景并作为 M2 接口的第二个真实消费者；说明见 `clients/cli/README.md`，端到端冒烟 `tests/smoke-cli.ps1`（78 项）。
 
-### 可选接入形态：SMB 网关 smb-oracle（`gateways/smb/`，2026-12-19）
+### 可选接入形态：SMB 网关（`gateways/smb/` + 内嵌 `server/src/smb/`，2026-12-19）
 
 不改变上面的路线；既是“SMB 近似体验”的验证尺子，也是**客户端零安装**的可选部署形态（系统自带 SMB 直接访问，无需装通云梯客户端）：
 
-- `gateways/smb/`（原 `tools/smb-oracle/`）：基于 impacket 的 SMB2 → 公开 HTTP 契约翻译层，翻不动的语义记成带稳定 ID 的缺口证据；**独立于 `server/`，只走公开 HTTP，不依赖服务端内部；业务语义仍只在服务端裁决**。当前为功能验证级，产品化门槛与“后续作为 server 可选开关”的演进见 `docs/smb-oracle-shim.md` §9、`gateways/README.md`。设计见 `docs/smb-oracle-shim.md`。
+- `gateways/smb/`（原 `tools/smb-oracle/`）：基于 impacket 的 SMB2 → 公开 HTTP 契约翻译层，翻不动的语义记成带稳定 ID 的缺口证据；**独立于 `server/`，只走公开 HTTP，不依赖服务端内部；业务语义仍只在服务端裁决**。已冻结为测试 oracle（只服务语料回放与兼容验证，见 `gateways/README.md`）。设计见 `docs/smb-oracle-shim.md`。
 - `docs/smb-gap-matrix.md`：SMB2 命令 / InfoType / Class ↔ 现有 HTTP 契约 ↔ 降级处理 ↔ gap ID ↔ 对应 M2 功能或扩展项的完整缺口矩阵（G-LEASE、G-DURABLE、G-OPEN-SHARE、G-PARTIAL-WRITE、G-LOCK-LOCAL、G-ACL、G-QUOTA、G-CHANGE-NOTIFY、G-DIR-PATTERN、G-ADS 等）。
 - `tests/corpus/` + `tests/corpus/run_corpus.py`：12 条 Windows 常见操作（Office 打开保存、`~$` 锁文件、重命名冲突、拖拽复制、delete-pending、属性/截断、2MiB 分块写、两客户端共享模式、目录通配枚举、字节范围锁、目录增删、ADS）回放与断言。
 - 同轮修复：`server/src/server.rs` 仅在 HTTP/1.1 下为 `Microsoft-WebDAV-MiniRedir` 注入 `Connection: close`（HTTP/2 下该头非法）；HTTP/2 冒烟脚本在 `tests/h2_check.py`。
 - 结果用途：M2 的功能优先级与协议固化直接按矩阵逐项关闭缺口；同一语料可对真实 Windows/Samba 共享做差分回放。
-- 后续（用户方向，未实现）：SMB 网关可考虑收进 `server/` 作为可选开关（默认关闭），使用前需补齐多用户身份映射、SMB3 传输安全、并发语义与依赖/端口约束。
+- 内嵌网关（2026-12-19 已落地）：`server/src/smb/`（Rust 原生 SMB2 功能验证级子集），config `[smb]` 默认关闭；独立 SMB 账号 `map-to` 映射服务端用户，文件语义统一经 `FileService`（版本/回收站/配额/变更日志自动生效）；Python 网关随之冻结为测试 oracle。仍待补齐的产品化事项（传输安全、并发语义、端口约束等）见 `docs/smb-oracle-shim.md` §9。
 
 ## 4. 对前序结论的修订
 

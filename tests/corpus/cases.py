@@ -1,8 +1,8 @@
-"""Windows 常见文件操作在 smb-oracle 上的回放语料。
+"""Windows 常见文件操作在 SMB 网关（gateways/smb，原 smb-oracle）上的回放语料。
 
 每条 `case_*` 函数用 impacket 的 SMB2 客户端发出真实的 SMB2 请求序列（等价于
 Windows 资源管理器 / Office 的对应操作），由 gateways/smb 的 SMB 网关翻译到
-share-server 的公开 HTTP 契约，再用 WebDAV 读回服务端真实状态做断言。
+cld-server 的公开 HTTP 契约，再用 WebDAV 读回服务端真实状态做断言。
 
 用例只依赖 Ctx（runner 注入）与公开的 HTTP 契约，不触碰服务端内部实现。
 """
