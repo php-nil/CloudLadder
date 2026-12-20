@@ -6,7 +6,7 @@ use std::{
 
 use chrono::{Local, SecondsFormat};
 
-use crate::{auth::get_auth_user, server::Request, utils::decode_uri};
+use crate::{auth_digest::get_auth_user, server::Request, utils::decode_uri};
 
 pub const DEFAULT_LOG_FORMAT: &str =
     r#"$time_iso8601 $log_level - $remote_addr "$request" $status"#;

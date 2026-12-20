@@ -1,6 +1,6 @@
 //! 本地 HTTP 服务：`/local` 控制台 + 其余请求反向代理到服务端（自动注入 Basic 认证，浏览器免登录）。
 
-use crate::config::{normalize_server, save_config, winfsp_installed, Config};
+use crate::config::{normalize_mount_dir, normalize_server, save_config, winfsp_installed, Config};
 use crate::mount::MountCmd;
 use crate::App;
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
@@ -107,6 +107,8 @@ fn status_json(app: &Arc<App>) -> Response<ResBody> {
             "port": app.port,
             "mount_enabled": c.mount_enabled,
             "drive": c.drive,
+            "mount_dir": c.mount_dir,
+            "mount_target": c.mount_target(),
             "mounted": mounted,
             "winfsp": winfsp,
             "mount_error": mount_error,
@@ -152,6 +154,12 @@ async fn handle_config(req: Request<Incoming>, app: &Arc<App>) -> Response<ResBo
         .unwrap_or("")
         .trim()
         .to_uppercase();
+    let mount_dir_raw = v
+        .get("mount_dir")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
 
     if server.is_empty() || !server.starts_with("http://") {
         return bad("服务端地址需以 http:// 开头，例如 http://192.168.1.10:5000（当前版本本地代理暂不支持 https）");
@@ -162,6 +170,15 @@ async fn handle_config(req: Request<Incoming>, app: &Arc<App>) -> Response<ResBo
     if username.contains(':') || username.contains('@') {
         return bad("用户名不能包含冒号或 @ 符号");
     }
+    // 挂载方式：mount_dir 非空 = 目录模式（优先），否则盘符模式
+    let mount_dir = if mount_dir_raw.is_empty() {
+        String::new()
+    } else {
+        match normalize_mount_dir(&mount_dir_raw) {
+            Ok(p) => p,
+            Err(e) => return bad(&e),
+        }
+    };
     let d0 = drive_raw.trim_end_matches('\\').to_string();
     let drive_norm = if d0.len() == 1 && d0.chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false) {
         format!("{d0}:")
@@ -169,7 +186,7 @@ async fn handle_config(req: Request<Incoming>, app: &Arc<App>) -> Response<ResBo
         d0
     };
     let drive = if drive_norm.is_empty() { "X:".to_string() } else { drive_norm };
-    if mount_enabled {
+    if mount_enabled && mount_dir.is_empty() {
         let ok = drive.len() == 2
             && drive.ends_with(':')
             && drive.chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false);
@@ -226,6 +243,7 @@ async fn handle_config(req: Request<Incoming>, app: &Arc<App>) -> Response<ResBo
         port,
         mount_enabled,
         drive,
+        mount_dir,
     };
     cfg.set_password(&password);
     if let Err(e) = save_config(&cfg) {

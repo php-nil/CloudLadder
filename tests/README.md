@@ -7,9 +7,11 @@
 | `corpus/` | SMB 回放语料 | Python + `gateways/smb/.venv`（impacket） | `cases.py` 用例 + `run_corpus.py` 执行器：经 SMB 网关回放 12 条 Windows 场景并断言服务端状态，见 `corpus/README.md` |
 | `ui/` | Web UI 冒烟 | Node 22+、Chrome/Chromium/Edge、运行中的服务端 | CDP 直连（无 npm 依赖）：`ui_test.mjs`、`ui_test_flows.mjs`、`ui_probe.mjs`、`ui_proxy_test.mjs`，见 `ui/README.md` |
 | `h2_check.py` | HTTP/2 冒烟 | Python + `h2` | h2c prior-knowledge 带 `Microsoft-WebDAV-MiniRedir` UA 发 PROPFIND，验证 `Connection: close` 仅 HTTP/1.1 注入 |
-| `smoke-client.ps1` | 挂载盘冒烟 | PowerShell 7+、已挂载盘符的 Windows 客户端 | WinFsp 挂载盘 21 项读写/目录冒烟，在已挂载的盘符上运行 |
+| `smoke-client.ps1` | 挂载冒烟 | PowerShell 7+、已挂载的 Windows 客户端 | WinFsp 挂载 21 项读写/目录冒烟；支持盘符（`-DriveLetter S`）与目录挂载（`-MountDir C:\CloudLadder`） |
 | `test-installer.ps1` | 安装器隔离验证 | PowerShell 7+、已构建的 `dist/CloudLadder-Setup.exe` | 31 项：安装/快捷方式/卸载程序/注册项/保留与清除配置卸载（隔离目录 + 测试注册表子键） |
 | `smoke-cli.ps1` | CLI 端到端冒烟 | PowerShell 7+、已构建的 `dist/cld-server.exe` 与 `dist/cld-cli.exe` | 78 项：启动隔离服务端，覆盖登录/设备令牌、文件操作、分块续传、版本/回收站/共享、用量设备、变更日志、`sync pull` 全量/增量/预演/清理、退出吊销 |
+| `smoke-smb.py` | 内嵌 SMB 网关冒烟 | Python + `gateways/smb/.venv`（impacket）、以 `[smb] enabled=true` 启动的 `dist/cld-server.exe` | 10 项：NTLMv2 登录、列目录、写入/读回/覆盖、建目录、子目录写入、改名、删除文件与空目录，直连内嵌 SMB 端口 |
+| `ci-mount-smoke.ps1` | 挂载端到端编排 | PowerShell 7+、已构建的 `dist/cld-server.exe` 与 `dist/cld.exe`、WinFsp | 编排脚本：自动起隔离服务端与客户端（隔离 LOCALAPPDATA），经 `/local/api` 配置账号并等待挂载，依次跑 `smoke-client.ps1`（21 项）与 `ui_proxy_test.mjs`（无浏览器时跳过），结束卸载并清理；CI 挂载冒烟与本地复用同一入口 |
 
 ## 常用命令（在仓库根目录执行）
 
@@ -17,11 +19,16 @@
 # 安装器隔离验证（先执行 bash scripts/build.sh）
 pwsh -NoProfile -File tests/test-installer.ps1
 
-# 客户端挂载盘冒烟（先完成客户端配置并挂载盘符）
+# 客户端挂载冒烟（先完成客户端配置并挂载；目录挂载用 -MountDir）
 pwsh -NoProfile -File tests/smoke-client.ps1 -DriveLetter S
+pwsh -NoProfile -File tests/smoke-client.ps1 -MountDir C:\CloudLadder
 
 # CLI 客户端端到端冒烟（自启隔离服务端，无需预先启动；先构建 dist/cld-server.exe 与 dist/cld-cli.exe）
 pwsh -NoProfile -File tests/smoke-cli.ps1
+
+# 客户端挂载端到端编排（自启服务端与客户端、自动配置挂载；CI 与本地共用）
+pwsh -NoProfile -File tests/ci-mount-smoke.ps1            # 含本地代理 UI 冒烟（需 Chrome/Edge）
+pwsh -NoProfile -File tests/ci-mount-smoke.ps1 -SkipUiProxy  # 无浏览器环境
 
 # Web UI 冒烟（先启动服务端，默认 http://127.0.0.1:5055，admin）
 node tests/ui/ui_test.mjs
@@ -32,6 +39,9 @@ gateways\smb\.venv\Scripts\python.exe tests\h2_check.py http://127.0.0.1:5011 ad
 
 # SMB 回放语料（先启动测试服务端）
 gateways\smb\.venv\Scripts\python.exe tests\corpus\run_corpus.py --upstream http://127.0.0.1:5011
+
+# 内嵌 SMB 网关冒烟（先以 [smb] enabled=true 启动 dist/cld-server.exe，端口/账号/共享名按配置传参）
+gateways\smb\.venv\Scripts\python.exe tests\smoke-smb.py --host 127.0.0.1 --port 1445 --user smbshare --password smoke123 --share share
 ```
 
 ## 约定

@@ -94,7 +94,7 @@
 ```bash
 # 1) 启动测试用 cld-server（示例，端口 5011；详见 docs/install-deploy.md）
 dist/cld-server.exe <共享目录> -b 127.0.0.1 -p 5011 --db <db> \
-  --admin-password admin123 -A --allow-upload --allow-delete
+  --admin-password admin123
 
 # 2) 回放语料（会启动进程内 SMB 网关翻译层，12 条 Windows 场景用例）
 #    在仓库根目录：

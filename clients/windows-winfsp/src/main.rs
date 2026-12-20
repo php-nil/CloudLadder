@@ -2,6 +2,8 @@
 
 mod config;
 #[cfg(windows)]
+mod cache;
+#[cfg(windows)]
 mod fs;
 mod mount;
 mod proxy;

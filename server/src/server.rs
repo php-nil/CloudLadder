@@ -1,6 +1,7 @@
 #![allow(clippy::too_many_arguments)]
 
-use crate::auth::{www_authenticate, AccessPaths, AccessPerm};
+use crate::auth::{AccessPaths, AccessPerm};
+use crate::auth_digest::www_authenticate;
 use crate::dav::{
     check_preconditions_for_meta, parse_upload_offset, set_webdav_headers, status_not_found,
 };
@@ -10,10 +11,7 @@ use crate::fs_path::FsPathResolution;
 use crate::http_utils::{body_full, drain_or_close_body};
 use crate::routes;
 use crate::store::Store;
-use crate::utils::{
-    contains_ntfs_stream_syntax, decode_uri, encode_uri, get_file_name, is_valid_new_component,
-    uses_windows_short_name,
-};
+use crate::utils::{decode_uri, encode_uri, get_file_name, uses_windows_short_name};
 use crate::Args;
 
 use anyhow::{anyhow, Result};
@@ -431,9 +429,7 @@ impl Server {
             None => (true, false, false, 0),
         };
 
-        let allow_upload = self.args.allow_upload;
-        let allow_delete = self.args.allow_delete;
-        let allow_archive = self.args.allow_archive;
+        // 细粒度权限由 SQLite 规则裁决，dufs 的 allow_* 操作开关已移除。
 
         if self.guard_root_contained(path).await {
             status_not_found(&mut res);
@@ -444,10 +440,6 @@ impl Server {
             Method::GET | Method::HEAD => {
                 if is_dir {
                     if has_query_flag(&query_params, "zip") {
-                        if !allow_archive {
-                            DufsErrorCode::ArchiveDisabled.respond(&mut res);
-                            return Ok(res);
-                        }
                         self.handle_zip_dir(path, head_only, user.clone(), access_paths, &mut res)
                             .await?;
                     } else if wants_html(headers) {
@@ -475,11 +467,7 @@ impl Server {
                     if access_paths.perm().indexonly() {
                         DufsErrorCode::Forbidden.respond(&mut res);
                     } else if has_query_flag(&query_params, "hash") {
-                        if self.args.allow_hash {
-                            self.handle_hash_file(path, head_only, &mut res).await?;
-                        } else {
-                            DufsErrorCode::HashDisabled.respond(&mut res);
-                        }
+                        self.handle_hash_file(path, head_only, &mut res).await?;
                     } else {
                         self.handle_send_file(path, headers, head_only, &mut res)
                             .await?;
@@ -494,10 +482,6 @@ impl Server {
             Method::PUT => {
                 if is_dir {
                     DufsErrorCode::IsADirectory.respond(&mut res);
-                } else if !allow_upload {
-                    DufsErrorCode::UploadDisabled.respond(&mut res);
-                } else if !allow_delete && size > 0 {
-                    DufsErrorCode::DeleteDisabled.respond(&mut res);
                 } else if check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
                     let body = body
                         .take()
@@ -508,8 +492,6 @@ impl Server {
             Method::PATCH => {
                 if is_miss {
                     status_not_found(&mut res);
-                } else if !allow_upload {
-                    DufsErrorCode::UploadDisabled.respond(&mut res);
                 } else {
                     let offset = match parse_upload_offset(headers, size) {
                         Ok(v) => v,
@@ -521,10 +503,6 @@ impl Server {
                     };
                     match offset {
                         Some(offset) => {
-                            if offset < size && !allow_delete {
-                                DufsErrorCode::DeleteDisabled.respond(&mut res);
-                                return Ok(res);
-                            }
                             if !check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
                                 return Ok(res);
                             }
@@ -541,9 +519,7 @@ impl Server {
                 }
             }
             Method::DELETE => {
-                if !allow_delete {
-                    DufsErrorCode::DeleteDisabled.respond(&mut res);
-                } else if !is_miss {
+                if !is_miss {
                     if is_dir && Self::has_restricted_descendant(&access_paths) {
                         DufsErrorCode::ReadonlyDescendant.respond(&mut res);
                     } else if check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
@@ -597,29 +573,21 @@ impl Server {
                     }
                 }
                 "MKCOL" => {
-                    if !allow_upload {
-                        DufsErrorCode::UploadDisabled.respond(&mut res);
-                    } else if !is_miss {
+                    if !is_miss {
                         DufsErrorCode::AlreadyExists.respond(&mut res);
                     } else if check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
                         self.handle_mkcol(path, &mut res).await?;
                     }
                 }
                 "COPY" => {
-                    if !allow_upload {
-                        DufsErrorCode::UploadDisabled.respond(&mut res);
-                    } else if is_miss {
+                    if is_miss {
                         status_not_found(&mut res);
                     } else if check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
                         self.handle_copy(path, &req, &mut res).await?
                     }
                 }
                 "MOVE" => {
-                    if !allow_upload {
-                        DufsErrorCode::UploadDisabled.respond(&mut res);
-                    } else if !allow_delete {
-                        DufsErrorCode::DeleteDisabled.respond(&mut res);
-                    } else if is_miss {
+                    if is_miss {
                         status_not_found(&mut res);
                     } else if is_dir && Self::has_restricted_descendant(&access_paths) {
                         DufsErrorCode::ReadonlyDescendant.respond(&mut res);
@@ -873,10 +841,10 @@ impl Server {
                 if is_temp_file_name(&segment) {
                     return None;
                 }
-                if cfg!(windows) && (segment.contains('\\') || !is_valid_new_component(&segment)) {
-                    return None;
-                }
-                if contains_ntfs_stream_syntax(&segment) {
+                // 与 fs_path::is_valid_request_component 同一规则：NTFS 数据流 +
+                // Windows 合法分量；此处额外拒绝反斜杠（Windows 路径分隔符别名）。
+                if segment.contains('\\') || !crate::fs_path::is_valid_request_component(&segment)
+                {
                     return None;
                 }
                 parts.push(segment.into_owned());

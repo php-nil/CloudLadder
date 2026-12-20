@@ -2,11 +2,14 @@
 //! 用标准 WebDAV 对接 share-server，实现资源管理器可用的基本文件操作：
 //! 列目录 / 读 / 写 / 建目录 / 改名 / 删除 / 卷信息。
 //!
-//! 说明（M1 取舍）：
+//! 说明（M1 取舍 + M3 缓存）：
 //! - 文件内容在打开时整体载入内存，写入先落在内存缓冲，关闭（cleanup）时整文件 PUT 写回；
-//! - 不做目录/元数据缓存、不做增量刷新、不实现 WinFsp 的 Flush（避免卷 Flush 传入空上下文的问题）；
+//! - PROPFIND（stat/list）走 TTL 元数据缓存，整文件 GET 走 LRU 内容缓存（见 cache.rs），
+//!   本客户端变更（PUT/MKCOL/DELETE/MOVE）成功后立即失效相关条目；
+//! - 不做增量刷新、不实现 WinFsp 的 Flush（避免卷 Flush 传入空上下文的问题）；
 //! - 所有网络调用在 WinFsp 回调线程内通过专用 tokio runtime 同步等待，HTTP 超时 120s。
 
+use crate::cache::{ContentCache, MetaCache};
 use crate::config::Config;
 use crate::log_line;
 use crate::webdav::{DavClient, DavEntry};
@@ -156,6 +159,10 @@ pub struct FsCore {
     dav: DavClient,
     rt: tokio::runtime::Handle,
     security: SecurityDescriptor,
+    /// PROPFIND 结果 TTL 缓存（stat/list）
+    meta: Mutex<MetaCache>,
+    /// 整文件 GET 结果 LRU 缓存
+    content: Mutex<ContentCache>,
 }
 
 impl FsCore {
@@ -165,13 +172,27 @@ impl FsCore {
             "O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;WD)"
         ))
         .map_err(|e| format!("初始化安全描述符失败：{e}"))?;
-        Ok(Self { dav, rt, security })
+        Ok(Self {
+            dav,
+            rt,
+            security,
+            meta: Mutex::new(MetaCache::new(
+                crate::cache::META_TTL,
+                crate::cache::META_TTL,
+            )),
+            content: Mutex::new(ContentCache::new(
+                crate::cache::CONTENT_TTL,
+                crate::cache::CONTENT_FILE_MAX,
+                crate::cache::CONTENT_TOTAL_MAX,
+            )),
+        })
     }
 
     fn block<F: Future>(&self, fut: F) -> F::Output {
         self.rt.block_on(fut)
     }
 
+    /// stat（带 TTL 缓存）。缓存失效策略见 `cache.rs` 模块注释。
     fn stat(&self, vpath: &str) -> Result<DavEntry, NTSTATUS> {
         if vpath == "/" {
             return Ok(DavEntry {
@@ -181,7 +202,71 @@ impl FsCore {
                 mtime: Some(SystemTime::now()),
             });
         }
-        self.block(self.dav.stat(vpath))
+        if let Some(e) = self.meta.lock().unwrap().stat_get(vpath) {
+            return Ok(e);
+        }
+        let e = self.block(self.dav.stat(vpath))?;
+        self.meta.lock().unwrap().stat_put(vpath, e.clone());
+        Ok(e)
+    }
+
+    /// 列目录（带 TTL 缓存）。
+    fn list(&self, dir_vpath: &str) -> Result<Vec<DavEntry>, NTSTATUS> {
+        if let Some(v) = self.meta.lock().unwrap().list_get(dir_vpath) {
+            return Ok(v);
+        }
+        let v = self.block(self.dav.list(dir_vpath))?;
+        self.meta.lock().unwrap().list_put(dir_vpath, v.clone());
+        Ok(v)
+    }
+
+    // ---- 变更包装（成功后失效相关缓存条目） ----
+
+    fn dav_put(&self, vpath: &str, data: &[u8]) -> Result<(), NTSTATUS> {
+        let r = self.block(self.dav.put(vpath, data));
+        if r.is_ok() {
+            self.meta.lock().unwrap().invalidate(vpath);
+            self.content.lock().unwrap().invalidate(vpath);
+        }
+        r
+    }
+
+    fn dav_mkcol(&self, vpath: &str) -> Result<(), NTSTATUS> {
+        let r = self.block(self.dav.mkcol(vpath));
+        if r.is_ok() {
+            self.meta.lock().unwrap().invalidate(vpath);
+        }
+        r
+    }
+
+    fn dav_delete(&self, vpath: &str) -> Result<(), NTSTATUS> {
+        let r = self.block(self.dav.delete(vpath));
+        if r.is_ok() {
+            self.meta.lock().unwrap().invalidate(vpath);
+            self.content.lock().unwrap().invalidate(vpath);
+        }
+        r
+    }
+
+    fn dav_mv(&self, from: &str, to: &str, overwrite: bool) -> Result<(), NTSTATUS> {
+        let r = self.block(self.dav.mv(from, to, overwrite));
+        if r.is_ok() {
+            self.meta.lock().unwrap().invalidate(from);
+            self.meta.lock().unwrap().invalidate(to);
+            self.content.lock().unwrap().invalidate(from);
+            self.content.lock().unwrap().invalidate(to);
+        }
+        r
+    }
+
+    /// 读取整文件内容（带 LRU 缓存；超过单文件上限的内容不缓存）。
+    fn get(&self, vpath: &str) -> Result<Vec<u8>, NTSTATUS> {
+        if let Some(data) = self.content.lock().unwrap().get(vpath) {
+            return Ok(data);
+        }
+        let data = self.block(self.dav.get(vpath))?;
+        self.content.lock().unwrap().put(vpath, data.clone());
+        Ok(data)
     }
 
     /// 先按精确路径查找；404 时列父目录做大小写不敏感匹配（Windows 语义）。
@@ -191,7 +276,7 @@ impl FsCore {
             Err(STATUS_OBJECT_NAME_NOT_FOUND) if vpath != "/" => {
                 let parent = parent_of(vpath);
                 let want = basename_of(vpath).to_lowercase();
-                let children = self.block(self.dav.list(parent))?;
+                let children = self.list(parent)?;
                 match children
                     .into_iter()
                     .find(|e| e.name.to_lowercase() == want)
@@ -299,7 +384,7 @@ impl FileSystemInterface for ShareFs {
                 .is(CreateOptions::FILE_DIRECTORY_FILE);
 
             let (info, content) = if is_dir {
-                self.core.block(self.core.dav.mkcol(&vpath))?;
+                self.core.dav_mkcol(&vpath)?;
                 let entry = DavEntry {
                     name: basename_of(&vpath).to_string(),
                     is_dir: true,
@@ -309,7 +394,7 @@ impl FileSystemInterface for ShareFs {
                 (entry_to_info(&entry, &vpath), None)
             } else {
                 let empty: Vec<u8> = Vec::new();
-                self.core.block(self.core.dav.put(&vpath, &empty))?;
+                self.core.dav_put(&vpath, &empty)?;
                 let entry = DavEntry {
                     name: basename_of(&vpath).to_string(),
                     is_dir: false,
@@ -355,7 +440,7 @@ impl FileSystemInterface for ShareFs {
             let content = if entry.is_dir {
                 None
             } else {
-                Some(self.core.block(self.core.dav.get(&vpath))?)
+                Some(self.core.get(&vpath)?)
             };
             let handle = Arc::new(FileHandle {
                 is_dir: entry.is_dir,
@@ -424,7 +509,7 @@ impl FileSystemInterface for ShareFs {
                 }
                 if file_context.is_dir {
                     // 仅允许删除空目录（服务端 DELETE 对目录是递归删除，不能误删）
-                    match self.core.block(self.core.dav.list(&path)) {
+                    match self.core.list(&path) {
                         Ok(children) if !children.is_empty() => return,
                         Ok(_) => {}
                         Err(e) => {
@@ -433,7 +518,7 @@ impl FileSystemInterface for ShareFs {
                         }
                     }
                 }
-                match self.core.block(self.core.dav.delete(&path)) {
+                match self.core.dav_delete(&path) {
                     Ok(()) => {
                         inner.content = None;
                         inner.dirty = false;
@@ -451,7 +536,7 @@ impl FileSystemInterface for ShareFs {
 
             if inner.dirty {
                 if let Some(data) = inner.content.clone() {
-                    match self.core.block(self.core.dav.put(&path, &data)) {
+                    match self.core.dav_put(&path, &data) {
                         Ok(()) => {
                             inner.dirty = false;
                         }
@@ -657,7 +742,7 @@ impl FileSystemInterface for ShareFs {
                 Err(STATUS_OBJECT_NAME_NOT_FOUND) => {}
                 Err(e) => return Err(e),
             }
-            self.core.block(self.core.dav.mv(&old, &new, replace_if_exists))?;
+            self.core.dav_mv(&old, &new, replace_if_exists)?;
             {
                 let mut inner = file_context.inner.lock().unwrap();
                 if inner.path == old {
@@ -705,7 +790,7 @@ impl FileSystemInterface for ShareFs {
                 return Err(STATUS_NOT_A_DIRECTORY);
             }
             let path = file_context.current_path();
-            let mut children = self.core.block(self.core.dav.list(&path))?;
+            let mut children = self.core.list(&path)?;
             children.sort_by(|a, b| {
                 a.name
                     .to_lowercase()
@@ -764,7 +849,7 @@ impl FileSystemInterface for ShareFs {
                 return Err(STATUS_OBJECT_NAME_INVALID);
             }
             let path = file_context.current_path();
-            let children = self.core.block(self.core.dav.list(&path))?;
+            let children = self.core.list(&path)?;
             let want = name.to_lowercase();
             match children.into_iter().find(|e| e.name.to_lowercase() == want) {
                 Some(e) => Ok(entry_to_info(&e, &join_vpath(&path, &e.name))),
@@ -791,7 +876,7 @@ impl FileSystemInterface for ShareFs {
                 return Err(STATUS_ACCESS_DENIED);
             }
             if file_context.is_dir {
-                let children = self.core.block(self.core.dav.list(&vpath))?;
+                let children = self.core.list(&vpath)?;
                 if !children.is_empty() {
                     return Err(STATUS_DIRECTORY_NOT_EMPTY);
                 }
@@ -824,7 +909,8 @@ fn write_at(content: &mut Vec<u8>, offset: u64, buffer: &[u8]) -> usize {
 // ---------------------------------------------------------------------------
 
 /// 初始化 WinFsp、创建并启动文件系统（在调用线程启动 dispatcher 后立即返回）。
-pub fn start_filesystem(core: Arc<FsCore>, drive: &str) -> Result<FileSystem, String> {
+/// `mountpoint` 为盘符（如 `S:`）或目录挂载点（如 `C:\CloudLadder`，须已存在且为空）。
+pub fn start_filesystem(core: Arc<FsCore>, mountpoint: &str) -> Result<FileSystem, String> {
     winfsp_wrs::init().map_err(|e| format!("加载 WinFsp 失败（请确认已安装 WinFsp）：{e}"))?;
 
     let mut vp = VolumeParams::default();
@@ -848,12 +934,12 @@ pub fn start_filesystem(core: Arc<FsCore>, drive: &str) -> Result<FileSystem, St
         volume_params: vp,
         ..Default::default()
     };
-    let mountpoint =
-        U16CString::from_str(drive).map_err(|_| format!("盘符格式无效：{drive}"))?;
-    let fs = FileSystem::start(params, Some(mountpoint.as_ucstr()), ShareFs { core })
+    let mountpoint_u16 =
+        U16CString::from_str(mountpoint).map_err(|_| format!("挂载点格式无效：{mountpoint}"))?;
+    let fs = FileSystem::start(params, Some(mountpoint_u16.as_ucstr()), ShareFs { core })
         .map_err(|st| {
             format!(
-                "启动 WinFsp 文件系统失败（NTSTATUS=0x{:08X}，盘符 {drive} 可能已被占用或权限不足）",
+                "启动 WinFsp 文件系统失败（NTSTATUS=0x{:08X}；挂载点 {mountpoint} 可能已被占用或权限不足；目录挂载要求：父目录存在、挂载点目录由 WinFsp 创建（不能预先存在）、位于 NTFS 分区）",
                 st as u32
             )
         })?;

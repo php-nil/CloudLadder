@@ -23,6 +23,7 @@ use std::time::Duration;
 
 use crate::auth::AuthHandle;
 use crate::http_logger::HttpLogger;
+use crate::smb::SmbSettings;
 
 use self::settings::{
     deserialize_access_control, deserialize_bind_addrs, deserialize_duration, deserialize_log_http,
@@ -98,6 +99,23 @@ pub struct AdvancedSettings {
     #[serde(rename = "edit-max-size")]
     #[allow(dead_code)]
     legacy_edit_max_size: Option<serde::de::IgnoredAny>,
+    // 操作开关（allow-all/allow-upload/allow-delete/allow-archive/allow-hash）已随
+    // SQLite 细粒度权限接管而失效；旧配置文件中仍可出现，加载时忽略。
+    #[serde(rename = "allow-all")]
+    #[allow(dead_code)]
+    legacy_allow_all: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "allow-upload")]
+    #[allow(dead_code)]
+    legacy_allow_upload: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "allow-delete")]
+    #[allow(dead_code)]
+    legacy_allow_delete: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "allow-archive")]
+    #[allow(dead_code)]
+    legacy_allow_archive: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "allow-hash")]
+    #[allow(dead_code)]
+    legacy_allow_hash: Option<serde::de::IgnoredAny>,
 }
 
 #[derive(Debug, Deserialize, SmartDefault, PartialEq)]
@@ -125,12 +143,7 @@ pub struct Args {
     #[serde(deserialize_with = "deserialize_access_control")]
     pub auth: AuthHandle,
     pub tokengen_secret: Option<String>,
-    pub allow_all: bool,
-    pub allow_upload: bool,
-    pub allow_delete: bool,
     pub external_symlinks: bool,
-    pub allow_archive: bool,
-    pub allow_hash: bool,
     pub enable_cors: bool,
     #[serde(deserialize_with = "deserialize_log_http")]
     #[serde(rename = "log-format")]
@@ -149,6 +162,9 @@ pub struct Args {
     /// M2 回收站与历史版本保留策略。
     #[serde(default)]
     pub retention: RetentionSettings,
+    /// 可选 SMB 网关（默认关闭；启用后需配置独立 SMB 账号）。
+    #[serde(default)]
+    pub smb: SmbSettings,
     #[serde(rename = "admin-password")]
     pub admin_password: Option<String>,
     /// Path of the configuration file that was actually loaded (for diagnostics).

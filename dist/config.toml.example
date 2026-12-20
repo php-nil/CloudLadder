@@ -27,6 +27,23 @@ db = "cld-server.db"
 # trash-retain-days = 30        # 回收站保留天数（0 = 永久保留）
 # trash-max-bytes = "5g"        # 回收站容量上限（0 = 不限制）
 
+# 可选：内嵌 SMB 网关（默认关闭）。启用后 Windows/macOS/Linux 可用系统 SMB 零安装接入。
+# 功能验证级：SMB 2.0.2/2.1、NTLMv2 认证、无签名/加密、无 oplock/租约；
+# 权限/配额/回收站/版本按 map-to 映射的服务端用户裁决。
+# 注意：Windows 上 445 通常被系统 LanmanServer 占用（监听失败会拒绝启动），
+# 生产部署建议放在 Linux 主机/容器或独立旁路主机；不要暴露到不可信网络。
+# [smb]
+# enabled = false
+# listen = "0.0.0.0"
+# port = 445
+# share = "share"
+# 账号独立于 Web 账号（服务端密码是 sha512-crypt，推不出 NTLM 所需 NT hash），
+# 每个账号必须映射到一个已存在的服务端用户（map-to 缺省 = user 同名）。
+# [[smb.accounts]]
+# user = "smbshare"
+# password = "change-me"
+# map-to = "admin"
+
 # 首次启动且数据库中没有用户时创建的管理员 admin 的密码（登录后请尽快修改）
 admin-password = "admin123"
 

@@ -9,9 +9,11 @@
 - **核心定位**：基于 [dufs](https://github.com/sigoden/dufs) v0.47 fork 的 Windows 团队文件共享方案。
   - **服务端只有一个**（`server/`，所有业务功能与协议的唯一定义/实现方）：标准 WebDAV + `/.cld/api` JSON API + 内置 Budding Web（`/.cld/web`）+ SQLite 账号/权限/会话/日志 + M2 能力（回收站、历史版本、公开分享链接 `/.cld/share/<token>`、分块上传、配额、设备凭据/会话、变更日志）。
   - **客户端可以有多个**（`clients/<name>/`）：当前有 `clients/windows-winfsp/`（本地免登录网页代理 + 自有 WinFsp 文件系统盘符挂载，不依赖 rclone）与 `clients/cli/`（跨平台命令行 `cld-cli`：文件/版本/回收站/分享/分块续传/增量拉取同步，仅走公开 WebDAV + `/.cld/api`）。
-  - **可选零安装接入**：`gateways/smb/`（SMB2 → 服务端公开 HTTP 的独立网关，Python + impacket，当前为功能验证级）。
+  - **可选零安装接入（两路 SMB）**：
+    - **服务端内嵌 SMB 网关**（`server/src/smb/`，Rust 自研 SMB2 功能验证级子集）：config `[smb]` 开关**默认关闭**；NTLMv2 独立账号（`[[smb.accounts]]`，`map-to` 映射服务端用户）；文件语义统一经 `FileService` 裁决。
+    - **独立 Python 网关** `gateways/smb/`（impacket：SMB2 → 服务端公开 HTTP，功能验证级）：适合旁路主机部署；与内嵌网关互为替代，不重复建设产品化能力。
 - **技术栈**：
-  - 服务端：Rust（MSVC 工具链；tokio + hyper + rusqlite 内嵌 SQLite + arc-swap 热更新鉴权）；前端为内嵌静态资源的 Budding Web（原生 JS/HTML/JSON 页面定义）。
+  - 服务端：Rust（MSVC 工具链；tokio + hyper + rusqlite 内嵌 SQLite + arc-swap 热更新鉴权）；内嵌 SMB2 子集（`src/smb/`：协议/NTLMv2/目录信息自研，md4 + md5 crate）；前端为内嵌静态资源的 Budding Web（原生 JS/HTML/JSON 页面定义）。
   - 客户端与安装器：Rust（`winfsp_wrs` 绑定 + 系统 WinFsp 官方 MSI；安装器同一 exe 兼任卸载程序，`rc.exe` 嵌入图标）。
   - 网关与脚本：Python 3（SMB 网关 impacket 0.13.1；HTTP/2 冒烟；构建/资源脚本）、Bash、PowerShell 7+、Node 22+（CDP UI 测试，无 npm 依赖）。
 - **当前路线**：**先功能后协议**，见 `docs/multi-client-mvp-plan.md`。M1（自有 WinFsp 文件系统客户端 + 标准 WebDAV 挂载）与 M2（服务端 6 项功能 + Web 页面）已落地；下一步是 Windows 客户端接入 M2 能力（M3）。`docs/webdav-extension-protocol-design.md` 为暂缓的协议草稿，不是当前施工依据。
@@ -20,7 +22,7 @@
 
 | 路径 | 类型 | 说明 |
 | --- | --- | --- |
-| `server/` | 子项目（唯一服务端） | dufs fork：`src/{server,routes,dav,listing,archive,api,m2_api,share,web,session,store,auth,file_service,fs_path,data_layout,...}.rs`、`assets/web/` 内置 Web、`config.toml.example`；构建产物 `cld-server.exe` |
+| `server/` | 子项目（唯一服务端） | dufs fork：`src/{server,routes,dav,listing,archive,api,m2_api,share,web,session,store,auth,file_service,fs_path,data_layout,smb/*,...}.rs`、`assets/web/` 内置 Web、`config.toml.example`；构建产物 `cld-server.exe` |
 | `clients/` | 多客户端根目录 | 一个子目录 = 一个可独立依赖/构建/发布的客户端；边界与新增约定见 `clients/README.md` |
 | `clients/windows-winfsp/` | 子项目（Windows 客户端） | `cld.exe`：本地代理/控制台（`/local/*`）+ 自有 WinFsp 文件系统；`installer/` 为 `CloudLadder-Setup.exe`，`vendor/` 放官方 WinFsp MSI |
 | `clients/cli/` | 子项目（跨平台命令行客户端） | `cld-cli`：Rust 独立 crate，设备令牌鉴权、分块续传 `put`、`sync pull` 基于 `changes` 游标增量拉取；见 `clients/cli/README.md` |
@@ -29,7 +31,7 @@
 | `assets/brand/` | 品牌资源 | 通云梯 Logo：`logo.svg` / `logo-lockup.svg` / `app.ico` / PNG 预览 |
 | `docs/` | 全局文档（L2） | 路线、架构、协议、功能、安装部署与变更记录；超限主文档拆为同名目录（原文件为导航索引） |
 | `scripts/` | 构建与资源脚本 | `build.sh` 一键构建、`prepare_payload.py` 安装包负载、`make_icon.py` 图标生成（**不放测试脚本**） |
-| `tests/` | 测试目录 | 所有测试脚本与测试产物：`corpus/`（SMB 回放）、`ui/`（Web CDP 冒烟）、`h2_check.py`、`smoke-client.ps1`、`test-installer.ps1`、`smoke-cli.ps1`；见 `tests/README.md` |
+| `tests/` | 测试目录 | 所有测试脚本与测试产物：`corpus/`（SMB 回放）、`ui/`（Web CDP 冒烟）、`h2_check.py`、`smoke-client.ps1`、`ci-mount-smoke.ps1`、`test-installer.ps1`、`smoke-cli.ps1`、`smoke-smb.py`；见 `tests/README.md` |
 | `dist/` | 构建输出（gitignore） | `cld-server.exe`、`cld.exe`、`CloudLadder-Setup.exe`、`config.toml.example`、`payload/`；**不要提交** |
 | `tmpshare/` | 本地临时目录（gitignore） | 本地调试/测试临时文件与共享根示例；不属于交付物 |
 | `.workbuddy/` | 工作区记忆（gitignore） | 项目本地日志与长期记忆，不属于产品代码 |
@@ -48,9 +50,11 @@
 - **CLI 端到端冒烟**（需先构建 `dist/cld-server.exe` 与 `dist/cld-cli.exe`）：`pwsh -NoProfile -File tests/smoke-cli.ps1`
 - **安装器隔离验证**（需先构建 `dist/CloudLadder-Setup.exe`）：`pwsh -NoProfile -File tests/test-installer.ps1`
 - **客户端挂载盘冒烟**（需已挂载盘符）：`pwsh -NoProfile -File tests/smoke-client.ps1 -DriveLetter S`
+- **客户端挂载端到端编排**（自启服务端与客户端、自动配置挂载；CI 与本地共用）：`pwsh -NoProfile -File tests/ci-mount-smoke.ps1`（无浏览器加 `-SkipUiProxy`）
 - **HTTP/2 冒烟**：`gateways/smb/.venv/Scripts/python.exe tests/h2_check.py http://127.0.0.1:5011 admin admin123`
 - **Web UI 冒烟**（需先启动服务端 + Chrome/Edge，Node 22+）：`node tests/ui/ui_test.mjs`、`node tests/ui/ui_test_flows.mjs`
 - **SMB 回放语料**（需先启动测试服务端并建好 `gateways/smb/.venv`）：`gateways/smb/.venv/Scripts/python.exe tests/corpus/run_corpus.py --upstream http://127.0.0.1:5011`
+- **内嵌 SMB 网关冒烟**（需先构建 `dist/cld-server.exe` 并以 `[smb] enabled=true` 配置启动）：`gateways/smb/.venv/Scripts/python.exe tests/smoke-smb.py --host 127.0.0.1 --port <smb端口> --user <账号> --password <密码> --share <共享名>`
 - **重新生成 Logo 位图**（需 Chromium）：`python scripts/make_icon.py`
 
 ## 四、开发与交付约定
@@ -71,13 +75,13 @@
 
 ### 4.3 测试规范
 
-- **目录隔离**：所有测试脚本统一存放于根目录 `tests/`（`test-installer.ps1`、`smoke-client.ps1`、`smoke-cli.ps1`、`h2_check.py`、`corpus/`、`ui/`）；新增脚本须在 `tests/README.md` 登记。`scripts/` 只放构建与资源脚本。
+- **目录隔离**：所有测试脚本统一存放于根目录 `tests/`（`test-installer.ps1`、`smoke-client.ps1`、`ci-mount-smoke.ps1`、`smoke-cli.ps1`、`smoke-smb.py`、`h2_check.py`、`corpus/`、`ui/`）；新增脚本须在 `tests/README.md` 登记。`scripts/` 只放构建与资源脚本。
 - **零污染原则**：严禁在业务源码目录中生成测试日志、临时文件或中间产物；测试产物统一写入 `tmpshare/`（gitignore）或系统临时目录，任务结束前清理。
 - **回归必补**：新增功能、核心逻辑变更或 Bug 修复，**必须**补充对应的单元测试或回归测试用例，且确保全部测试通过后再交付。
 
 ### 4.4 项目硬性约定
 
-- **归属边界**：服务端只有一个且是功能/协议的唯一实现方；客户端放 `clients/<name>/`（自包含、互不依赖，能用标准 WebDAV 就不碰私有接口）；网关放 `gateways/<name>/` 且只走公开 HTTP 契约，业务语义（权限/回收站/版本/配额等）只在 `server/` 裁决。
+- **归属边界**：服务端只有一个且是功能/协议的唯一实现方；客户端放 `clients/<name>/`（自包含、互不依赖，能用标准 WebDAV 就不碰私有接口）；网关放 `gateways/<name>/` 且只走公开 HTTP 契约，业务语义（权限/回收站/版本/配额等）只在 `server/` 裁决。**例外**：服务端可内嵌协议网关（当前仅 SMB，`server/src/smb/`），须 config 开关默认关闭、独立鉴权账号，且文件变更必须经 `FileService`，不得绕过。
 - **URL 单一事实源**：服务端路由与对外 URL 拼装统一走 `server/src/routes.rs`（`public_url` 统一带 `path_prefix`），禁止再在业务代码散落 `/.cld/...` 字面量；现行 URL 规则见 `docs/http-url-plan.md`（旧 `__*__` 前缀与 `dufs_sid` 已移除、无兼容别名）。
 - **路径解析单一入口**：WebDAV 与 `/.cld/api/files/*` 共用 `server/src/fs_path.rs`（精确目录项、Windows 大小写回退、拒绝 8.3 短名/NTFS 流/非法名、符号链接越界防护），禁止再新增字面拼接路径。
 - **文件变更单一出口**：写入/删除/移动/建目录/版本快照/回收站/配额/归属/变更日志统一经 `server/src/file_service.rs`（`StagedWrite` 原子落盘，临时文件前缀 `.cld-tmp-` 保留），WebDAV 与 API 不得各自实现。
@@ -118,7 +122,7 @@
 | 客户端 | WinFsp 开源调研 | `docs/winfsp-oss-research.md`（子文档 `docs/winfsp-oss-research/`） | 索引 + 3 篇子文档；选型结论（§9）仅适用于 `clients/windows-winfsp/` |
 | 客户端 | 客户端边界与约定 | `clients/README.md` | 多客户端边界、目录自包含、新增客户端流程 |
 | 客户端 | 命令行客户端说明 | `clients/cli/README.md` | `cld-cli` 跨平台命令、设备令牌、分块续传与 `sync pull` 语义 |
-| 网关（SMB） | SMB 网关设计 | `docs/smb-oracle-shim.md` | SMB2 → 公开 HTTP 网关设计、运行与产品化门槛 |
+| 网关（SMB） | SMB 网关设计 | `docs/smb-oracle-shim.md` | SMB2 → 公开 HTTP 网关设计、运行与产品化门槛；含服务端内嵌 SMB（`server/src/smb/`）与 Python 网关的双路说明 |
 | 网关（SMB） | SMB 缺口矩阵 | `docs/smb-gap-matrix.md` | SMB2 ↔ 现有 HTTP 契约缺口矩阵与 gap ID |
 | 网关（SMB） | 网关说明 | `gateways/README.md`、`gateways/smb/README.md` | 网关定位与边界、运行方式、语料表与已知限制 |
 | 安装运维 | 安装与部署指南 | `docs/install-deploy.md`（子文档 `docs/install-deploy/`） | 索引 + 4 篇子文档：服务端部署、客户端与权限、验收排查、构建与路径 |

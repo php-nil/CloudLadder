@@ -6,6 +6,17 @@
 >
 > 一句话：**smb-oracle 现在是独立可选协议网关 `gateways/smb/`**（历史名称 smb-oracle）——把 Windows 风格的 SMB2 请求逐条翻译成 cld-server 现有的公开 HTTP 契约（标准 WebDAV），让 Windows/macOS/Linux 桌面**零安装**用系统 SMB 访问（资源管理器 / Office / `net use`）。它不依赖服务端内部，业务语义（权限、回收站、版本等）仍只在 `server/` 实现；翻译不了的语义记录为缺口证据。当前是**功能验证级**实现（可作为内网/受信环境的轻量接入验证），产品化门槛见 §9。
 
+## 0. 服务端内嵌 SMB 网关（2026-12-19 新增，Rust 原生）
+
+2026-12-19 起服务端新增**内嵌 SMB 网关**（`server/src/smb/`，Rust 自研 SMB2 功能验证级子集），config 开关**默认关闭**，与本文所述 Python 网关互为替代：
+
+- **启用**：`config.toml` 配 `[smb]`（`enabled/listen/port/share`）+ `[[smb.accounts]]`（`user/password/map-to`）。SMB 账号**独立于 Web 账号**（服务端密码是 sha512-crypt，推不出 NTLM 所需 NT hash），每个账号 `map-to` 映射到已存在的服务端用户，业务语义（权限/配额/回收站/版本/变更日志）按映射用户经 `FileService` 统一裁决。
+- **实现范围**：SMB 2.0.2/2.1（含 SMB1 wildcard 协商兼容）、NBSS 帧、NTLMv2（SPNEGO 包裹）、命令 NEGOTIATE/SESSION_SETUP/TREE_CONNECT/CREATE/CLOSE/READ/WRITE/FLUSH/QUERY_DIRECTORY/QUERY_INFO/SET_INFO（改名/删除标记/截断）/LOCK(仅成功)/ECHO/LOGOFF/TREE_DISCONNECT；目录信息类 1/2/3/12/37/38；错误码 anyhow→NTSTATUS 映射。**无**签名/加密/oplock/租约/CHANGE_NOTIFY/IOCTL，打开表与共享模式仅进程内。
+- **模块划分**：`proto.rs`（帧/头/常量）、`ntlm.rs`（NTLMv2/SPNEGO/DER）、`info.rs`（MS-FSCC 信息结构）、`conn.rs`（连接状态机与命令处理）、`mod.rs`（配置与启动，std TCP + tokio）。
+- **冒烟**：`tests/smoke-smb.py`（impacket 直连内嵌端口，10 项；见 `tests/README.md`）。
+- **部署注意**：Windows 上 445 通常被 LanmanServer 占用（监听失败拒绝启动），生产建议 Linux 主机/旁路部署；不要暴露到不可信网络（无签名/加密）。Windows 客户端访问非 445 端口 UNC（`\\host@1445\share`）依赖系统行为，可能不可用——手工验证建议用 impacket 或改用本节所述独立网关同端口方案。
+- **决策记录**：用户拍板「把 SMB 翻译层写到服务端，可选启用」→ Rust 原生内嵌 + 独立 SMB 账号鉴权；2026-12-19 第三轮架构审查进一步决策：`gateways/smb/` **冻结为测试 oracle**（只服务语料回放，不加功能、不修产品级 bug），产品化能力只在内嵌网关演进，内嵌网关稳定后评估删除 Python 网关。
+
 ## 1. 为什么是“翻译层”而不是先扩协议
 
 - 直接给 Windows 客户端做自研文件系统（M1 的 `clients/windows-winfsp`，WinFsp 盘符）能跑通基本盘符，但 WinFsp 回调是**文件系统语义**，不是 Windows 应用真实发出的 **SMB2 协议语义**（Office 的字节范围锁、oplock/lease、共享模式、delete-pending、`~$` 锁文件、目录通配枚举、`CHANGE_NOTIFY` 等）。
@@ -70,7 +81,7 @@ tests/h2_check.py     # HTTP/2(h2c) 冒烟：带 Microsoft-WebDAV-MiniRedir UA �
 
 - `NEGOTIATE`（SMB 2.0.2 / 2.1 方言）、`SESSION_SETUP`（NTLMv2）、`TREE_CONNECT` 由 impacket 骨架处理；oracle 只加一个 SMB 账号：`--user/--password`（默认 `admin/admin123`，即测试 cld-server 的 `--admin-password`）。
 - **NTLM challenge 配置必须为 16 个十六进制字符（8 字节）**：impacket 的 `getSMBChallenge()` 返回配置的原始字节，而 NTLM Challenge 字段只有 8 字节，长 challenge 会导致客户端只用前 8 字节、服务端用全长校验而 `STATUS_LOGON_FAILURE`。本仓库配置为 `0123456789abcdef`。
-- 上游 cld-server 用 Basic（`--upstream-user/--upstream-password`，默认同 SMB 账号）。服务端权限开关（`-A/--allow-upload/--allow-delete/--allow-search` 等）决定 HTTP 侧能否成功。
+- 上游 cld-server 用 Basic（`--upstream-user/--upstream-password`，默认同 SMB 账号）。历史上还需 `-A/--allow-upload/--allow-delete` 等权限开关；这些开关已随 SQLite 细粒度权限接管而移除（等价于全部放开），旧文档中的示例命令已同步清理。
 
 ### 4.2 打开 / 读 / 写 / 关闭
 
@@ -135,7 +146,7 @@ python -m venv .venv
 # 示例目录：C:\dev\dufs\tmpshare\oracle\{root,db}
 dist\cld-server.exe C:\dev\dufs\tmpshare\oracle\root -b 127.0.0.1 -p 5011 `
   --db C:\dev\dufs\tmpshare\oracle\db\cld-server.db `
-  --admin-password admin123 -A --allow-upload --allow-delete
+  --admin-password admin123
 ```
 
 ### 5.3 方式 A：自动回放语料（推荐先跑这个）

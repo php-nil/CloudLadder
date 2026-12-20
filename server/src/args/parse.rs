@@ -96,26 +96,8 @@ impl Args {
             args.auth.set_tokengen_secret(secret)?;
         }
 
-        if !args.allow_all {
-            args.allow_all = matches.get_flag("allow-all");
-        }
-
-        let allow_all = args.allow_all;
-
-        if !args.allow_upload {
-            args.allow_upload = allow_all || matches.get_flag("allow-upload");
-        }
-        if !args.allow_delete {
-            args.allow_delete = allow_all || matches.get_flag("allow-delete");
-        }
         if !args.external_symlinks {
             args.external_symlinks = matches.get_flag("external-symlinks");
-        }
-        if !args.allow_hash {
-            args.allow_hash = allow_all || matches.get_flag("allow-hash");
-        }
-        if !args.allow_archive {
-            args.allow_archive = allow_all || matches.get_flag("allow-archive");
         }
         if let Some(log_format) = matches.get_one::<String>("log-format") {
             args.http_logger = log_format.parse()?;

@@ -1,9 +1,15 @@
-# 客户端 WinFsp 挂载盘冒烟测试（在已挂载 S: 的 Windows 机器上运行）
+# 客户端 WinFsp 挂载冒烟测试（在已挂载盘符或目录挂载点的 Windows 机器上运行）
 # 用法：pwsh -NoProfile -File tests\smoke-client.ps1 -DriveLetter S
-param([string]$DriveLetter = 'S')
+#   或目录挂载：pwsh -NoProfile -File tests\smoke-client.ps1 -MountDir 'C:\CloudLadder'
+param(
+    [string]$DriveLetter = 'S',
+    [string]$MountDir = ''
+)
 
 $ErrorActionPreference = 'Continue'
-$base = "${DriveLetter}:\m1test"
+$isDirMount = -not [string]::IsNullOrWhiteSpace($MountDir)
+$root = if ($isDirMount) { $MountDir.TrimEnd('\') } else { "${DriveLetter}:\" }
+$base = Join-Path $root 'm1test'
 $results = New-Object System.Collections.Generic.List[string]
 function Step($name, [scriptblock]$sb) {
     try {
@@ -16,7 +22,7 @@ function Step($name, [scriptblock]$sb) {
 
 if (Test-Path $base) { Remove-Item $base -Recurse -Force -ErrorAction SilentlyContinue }
 
-Step 'root-list' { (Get-ChildItem "${DriveLetter}:\" -Force | ForEach-Object Name) -join ',' }
+Step 'root-list' { (Get-ChildItem $root -Force | ForEach-Object Name) -join ',' }
 
 Step 'mkdir-nested' {
     New-Item -ItemType Directory -Path "$base\a\b\c" -Force | Out-Null
@@ -127,13 +133,22 @@ Step 'delete-root-test-dir' {
 }
 
 Step 'volume-info' {
-    $v = Get-PSDrive $DriveLetter
-    "used=$($v.Used) free=$($v.Free)"
+    if ($isDirMount) {
+        $v = Get-PSDrive -Name ($MountDir.Substring(0,1))
+        "used=$($v.Used) free=$($v.Free) (host-volume)"
+    } else {
+        $v = Get-PSDrive $DriveLetter
+        "used=$($v.Used) free=$($v.Free)"
+    }
 }
 
 Step 'volume-name' {
-    $vol = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='${DriveLetter}:'"
-    "label=[$($vol.VolumeName)] fs=[$($vol.FileSystem)]"
+    if ($isDirMount) {
+        "dir-mount（目录挂载，卷信息归属宿主卷，跳过盘符查询）"
+    } else {
+        $vol = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='${DriveLetter}:'"
+        "label=[$($vol.VolumeName)] fs=[$($vol.FileSystem)]"
+    }
 }
 
 $results | ForEach-Object { Write-Output $_ }

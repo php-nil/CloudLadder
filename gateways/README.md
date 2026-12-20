@@ -5,14 +5,14 @@
 
 | 目录 | 说明 | 状态 |
 | --- | --- | --- |
-| `smb/` | SMB 网关（原 `tools/smb-oracle`，Python + impacket）：把 SMB2 翻译为 cld-server 公开 HTTP（标准 WebDAV），Windows/macOS 直接用系统 SMB 访问，无需安装通云梯客户端 | 已可用（功能验证级）；产品化门槛见 `../docs/smb-oracle-shim.md` §7 |
+| `smb/` | SMB 网关（原 `tools/smb-oracle`，Python + impacket）：把 SMB2 翻译为 cld-server 公开 HTTP（标准 WebDAV），Windows/macOS 直接用系统 SMB 访问，无需安装通云梯客户端 | **已冻结为测试 oracle**（2026-12-19）：只服务语料回放与兼容验证，不加功能、不修产品级 bug；产品化能力由服务端内嵌网关（`server/src/smb/`）承担 |
 
 ## 与 server / clients 的边界
 
 - **不是客户端**：不装在用户机器上，不进客户端安装包；与 `clients/` 是并列的接入形态（零安装 SMB vs WinFsp 盘符客户端）。
 - **不是业务实现方**：网关只做协议翻译，不裁决权限/回收站/版本/配额等业务语义——这些只在 `server/` 实现一次，网关只调用服务端**公开**的 HTTP 接口，不引用 `server/` 内部实现、不直接读写服务端数据目录。
 - **不是测试工具**：`tools/` 已移除；验证/回放脚本按职责归位——回放执行器在 `tests/corpus/run_corpus.py`，服务端 HTTP/2 冒烟在 `tests/h2_check.py`，缺口证据与矩阵在 `docs/smb-gap-matrix.md`。
-- **当前定位（2026-12-19 明确）**：SMB 网关是独立验证/兼容工具，不随 `scripts/build.sh` 构建、不进主产品安装包；`smb_oracle/server.py` 暂不按 transport/state/translate 拆分，待确定是否内嵌 `server/` 时再重构。
+- **当前定位（2026-12-19 第三轮架构审查决策）**：SMB 网关**冻结为测试 oracle**——不随 `scripts/build.sh` 构建、不进主产品安装包、不再新增功能或修复产品级问题；只保留语料回放（`tests/corpus/`）与 HTTP/2 冒烟所需的既有能力。产品化 SMB 接入只走服务端内嵌网关（`server/src/smb/`，Rust 原生，config `[smb]` 开关）；内嵌网关稳定后评估是否删除本目录。
 
 ## 演进方向（未实现）
 

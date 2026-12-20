@@ -88,7 +88,7 @@ hidden: tmp,*.log,*.lock
     );
     assert_eq!(args.hidden, ["tmp", "*.log", "*.lock"]);
     assert_eq!(args.port, 3000);
-    assert!(args.allow_upload);
+    // allow-upload 已是 legacy 键（解析但忽略），旧配置仍能正常加载
 }
 
 #[test]
@@ -264,7 +264,7 @@ set:
 #[test]
 fn test_external_symlinks_option() {
     let cli = build_cli();
-    let matches = cli.try_get_matches_from(vec!["", "-A"]).unwrap();
+    let matches = cli.try_get_matches_from(vec![""]).unwrap();
     let args = Args::parse(matches).unwrap();
     assert!(!args.external_symlinks);
 

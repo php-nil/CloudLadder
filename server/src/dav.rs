@@ -45,11 +45,13 @@ impl Server {
     ) -> Result<()> {
         // 整文件 PUT 走共享文件服务层的原子写入（同目录临时文件完成后改名覆盖）；
         // PATCH 断点续传需要原位 seek/append，保留直接写目标文件的语义。
+        //
+        // 【兼容保留，勿用于新客户端】PATCH 断点续传是 dufs 上游语义，**绕过
+        // FileService**（无历史版本快照、无配额校验、无变更日志）。2026-12-19
+        // 架构审查（R3）决策：宣布为兼容保留——仅服务 dufs 生态工具；新客户端
+        // （cld.exe / cld-cli）一律走 `/.cld/api/uploads` 分块续传。若未来有
+        // 依赖 PATCH 的场景，应先把原位写收敛进 FileService（补快照/配额）。
         let Some(offset) = upload_offset else {
-            if !self.args.allow_delete && fs::symlink_metadata(path).await.is_ok() {
-                DufsErrorCode::DeleteDisabled.respond(res);
-                return Ok(());
-            }
             let actor = self.actor();
             let mut staged = self.files.begin_write(path, &actor).await?;
             let stream = IncomingStream::new(body);
@@ -406,15 +408,9 @@ impl Server {
             .get("overwrite")
             .map(|v| v.as_bytes() != b"F")
             .unwrap_or(true);
-        if fs::symlink_metadata(&dest).await.is_ok() {
-            if !overwrite {
-                DufsErrorCode::DestinationExists.respond(res);
-                return Ok(());
-            }
-            if !self.args.allow_delete {
-                DufsErrorCode::DeleteDisabled.respond(res);
-                return Ok(());
-            }
+        if fs::symlink_metadata(&dest).await.is_ok() && !overwrite {
+            DufsErrorCode::DestinationExists.respond(res);
+            return Ok(());
         }
 
         ensure_path_parent(&dest).await?;

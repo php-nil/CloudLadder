@@ -10,8 +10,8 @@ pub const ERROR_CODE_HEADER: &str = "x-dufs-error-code";
 /// Machine-readable reason for an error response.
 ///
 /// Several different situations share the same HTTP status code (for example
-/// an account without write permission and a `--allow-upload` disabled
-/// server both return 403). Clients can tell them apart through
+/// an account without write permission and an invalid destination both come
+/// back as 403/4xx). Clients can tell them apart through
 /// [`ERROR_CODE_HEADER`].
 ///
 /// Error codes are intended for the dufs web UI and HTTP API clients. They are
@@ -27,13 +27,8 @@ pub enum DufsErrorCode {
     // 403
     Forbidden,
     ReadonlyDescendant,
-    UploadDisabled,
-    DeleteDisabled,
-    HashDisabled,
     IsADirectory,
     InternalError,
-    // 404
-    ArchiveDisabled,
     // 405
     MissingUploadOffset,
     AlreadyExists,
@@ -54,12 +49,8 @@ impl DufsErrorCode {
             InvalidDestination => "invalid-destination",
             Forbidden => "forbidden",
             ReadonlyDescendant => "readonly-descendant",
-            UploadDisabled => "upload-disabled",
-            DeleteDisabled => "delete-disabled",
-            HashDisabled => "hash-disabled",
             IsADirectory => "is-a-directory",
             InternalError => "internal-error",
-            ArchiveDisabled => "archive-disabled",
             MissingUploadOffset => "missing-upload-offset",
             AlreadyExists => "already-exists",
             MethodNotAllowed => "method-not-allowed",
@@ -74,9 +65,9 @@ impl DufsErrorCode {
             InvalidPath | InvalidUploadOffset | InvalidDepth | InvalidDestination => {
                 StatusCode::BAD_REQUEST
             }
-            Forbidden | ReadonlyDescendant | UploadDisabled | DeleteDisabled | HashDisabled
-            | IsADirectory | InternalError => StatusCode::FORBIDDEN,
-            ArchiveDisabled => StatusCode::NOT_FOUND,
+            Forbidden | ReadonlyDescendant | IsADirectory | InternalError => {
+                StatusCode::FORBIDDEN
+            }
             MissingUploadOffset | AlreadyExists | MethodNotAllowed => {
                 StatusCode::METHOD_NOT_ALLOWED
             }
@@ -94,12 +85,8 @@ impl DufsErrorCode {
             InvalidDestination => "Invalid Destination",
             Forbidden => "Forbidden",
             ReadonlyDescendant => "Forbidden: the target directory contains read-only entries",
-            UploadDisabled => "Forbidden: upload is disabled",
-            DeleteDisabled => "Forbidden: delete is disabled",
-            HashDisabled => "Forbidden: hash is disabled",
             IsADirectory => "Forbidden: target is a directory",
             InternalError => "Forbidden: failed to access the directory",
-            ArchiveDisabled => "Not Found",
             MissingUploadOffset => "",
             AlreadyExists => "Already exists",
             MethodNotAllowed | PreconditionFailed | DestinationExists => "",
@@ -130,19 +117,15 @@ mod tests {
     #[test]
     fn codes_are_unique() {
         use DufsErrorCode::*;
-        const ALL: [DufsErrorCode; 17] = [
+        const ALL: [DufsErrorCode; 13] = [
             InvalidPath,
             InvalidUploadOffset,
             InvalidDepth,
             InvalidDestination,
             Forbidden,
             ReadonlyDescendant,
-            UploadDisabled,
-            DeleteDisabled,
-            HashDisabled,
             IsADirectory,
             InternalError,
-            ArchiveDisabled,
             MissingUploadOffset,
             AlreadyExists,
             MethodNotAllowed,

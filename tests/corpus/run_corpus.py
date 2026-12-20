@@ -6,7 +6,7 @@ tests/corpus/cases.py 里的每条用例用 impacket 发起真实 SMB2 请求序
 
 用法（先启动 cld-server，例如：
     dist/cld-server.exe <共享目录> -b 127.0.0.1 -p 5011 \
-        --db <db> --admin-password admin123 -A --allow-upload --allow-delete
+        --db <db> --admin-password admin123
 ）：
     gateways/smb/.venv/Scripts/python.exe tests/corpus/run_corpus.py --upstream http://127.0.0.1:5011
 """

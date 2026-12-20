@@ -3,7 +3,7 @@
 //! 由 `api.rs::dispatch` 的兜底分支调用；鉴权沿用 `handle_api` 已解析的会话用户。
 //! 路由按路径段匹配（`segments`），不再做字符串前缀/后缀拼装。
 
-use crate::api::{
+use crate::api_common::{
     bad, can, fmt_size, fmt_time, internal, map_file_error, norm_rel, query_params,
     read_json_body, resolve_api_fs_path,
 };

@@ -14,12 +14,7 @@ const CONFIG_KEYS: &[&str] = &[
     "hidden",
     "auth",
     "tokengen-secret",
-    "allow-all",
-    "allow-upload",
-    "allow-delete",
     "external-symlinks",
-    "allow-archive",
-    "allow-hash",
     "enable-cors",
     "log-format",
     "log-file",
@@ -30,10 +25,12 @@ const CONFIG_KEYS: &[&str] = &[
     "db",
     "data-dir",
     "retention",
+    "smb",
     "admin-password",
 ];
 
-/// dufs 原生页相关选项已移除；旧配置文件中的这些键仍接受但被忽略。
+/// dufs 原生页与操作开关相关选项已移除；旧配置文件中的这些键仍接受但被忽略。
+/// （操作开关已由 SQLite 细粒度权限接管，等价于全部放开。）
 const LEGACY_CONFIG_KEYS: &[&str] = &[
     "allow-search",
     "render-index",
@@ -41,6 +38,11 @@ const LEGACY_CONFIG_KEYS: &[&str] = &[
     "render-spa",
     "assets",
     "error-page",
+    "allow-all",
+    "allow-upload",
+    "allow-delete",
+    "allow-archive",
+    "allow-hash",
 ];
 
 /// Advanced settings that belong under `[set]` rather than at the top level.

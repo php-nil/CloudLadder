@@ -163,11 +163,9 @@ pub(crate) async fn handle_share(
             Err((status, msg)) => return plain(res, status, &msg),
         }
     };
-    // 防符号链接越出共享目录本身
-    if !root_is_dir || !subpath.is_empty() {
-        if !(root_is_dir && subpath.is_empty()) && !path_within(&root_fs, &target_fs).await {
-            return plain(res, StatusCode::FORBIDDEN, "路径越出共享范围");
-        }
+    // 防符号链接越出共享根本身（分享根边界独立于 external_symlinks）
+    if !(root_is_dir && subpath.is_empty()) && !crate::fs_path::is_within_root(&root_fs, &target_fs).await {
+        return plain(res, StatusCode::FORBIDDEN, "路径越出共享范围");
     }
     if guard_root_contained(&server.args.serve_path, server.args.external_symlinks, &target_fs).await {
         return plain(res, StatusCode::FORBIDDEN, "路径越出共享目录");
@@ -342,23 +340,6 @@ async fn resolve_share_path(server: &Server, rel: &str) -> Result<PathBuf, (Stat
     }
 }
 
-/// 规范化最近已存在祖先判断 `candidate` 是否位于 `root` 目录内。
-async fn path_within(root: &Path, candidate: &Path) -> bool {
-    let Ok(root_canon) = tokio::fs::canonicalize(root).await else {
-        return false;
-    };
-    let mut cur = candidate.to_path_buf();
-    loop {
-        if let Ok(c) = tokio::fs::canonicalize(&cur).await {
-            return c.starts_with(&root_canon);
-        }
-        match cur.parent() {
-            Some(p) if p != cur => cur = p.to_path_buf(),
-            _ => return false,
-        }
-    }
-}
-
 fn plain(res: &mut Response, status: StatusCode, msg: &str) -> Result<()> {
     let body = format!("{msg}\n");
     res.headers_mut().insert(
@@ -495,10 +476,10 @@ async fn dir_listing(
         let size_text = if is_dir {
             "—".to_string()
         } else {
-            crate::api::fmt_size(size)
+            crate::api_common::fmt_size(size)
         };
         let time_text = if mtime > 0 {
-            crate::api::fmt_time(mtime)
+            crate::api_common::fmt_time(mtime)
         } else {
             String::new()
         };

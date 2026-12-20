@@ -100,53 +100,12 @@ pub fn build_cli() -> Command {
                 .value_name("value"),
         )
         .arg(
-            Arg::new("allow-all")
-                .env("DUFS_ALLOW_ALL")
-				.hide_env(true)
-                .short('A')
-                .long("allow-all")
-                .action(ArgAction::SetTrue)
-                .help("Allow all operations"),
-        )
-        .arg(
-            Arg::new("allow-upload")
-                .env("DUFS_ALLOW_UPLOAD")
-				.hide_env(true)
-                .long("allow-upload")
-                .action(ArgAction::SetTrue)
-                .help("Allow upload files/folders"),
-        )
-        .arg(
-            Arg::new("allow-delete")
-                .env("DUFS_ALLOW_DELETE")
-				.hide_env(true)
-                .long("allow-delete")
-                .action(ArgAction::SetTrue)
-                .help("Allow delete files/folders"),
-        )
-        .arg(
             Arg::new("external-symlinks")
                 .env("DUFS_EXTERNAL_SYMLINKS")
 				.hide_env(true)
                 .long("external-symlinks")
                 .action(ArgAction::SetTrue)
                 .help("Follow symlinks to targets outside the serve root"),
-        )
-        .arg(
-            Arg::new("allow-archive")
-                .env("DUFS_ALLOW_ARCHIVE")
-				.hide_env(true)
-                .long("allow-archive")
-                .action(ArgAction::SetTrue)
-                .help("Allow download folders as archive file"),
-        )
-        .arg(
-            Arg::new("allow-hash")
-                .env("DUFS_ALLOW_HASH")
-                .hide_env(true)
-                .long("allow-hash")
-                .action(ArgAction::SetTrue)
-                .help("Allow ?hash query to get file sha256 hash"),
         )
         .arg(
             Arg::new("enable-cors")

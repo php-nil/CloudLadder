@@ -5,7 +5,7 @@
 - **独立于 `server/`**：只调用服务端公开 HTTP 接口，不引用服务端内部实现；业务语义（权限、回收站、版本、配额）仍只在服务端裁决。
 - **翻译不了的语义不假装支持**：降级或返回真实错误码，并写 `gaps.jsonl` 缺口证据（gap id 定义见 `docs/smb-gap-matrix.md`）。
 - **当前是功能验证级实现**：可作为内网/受信环境的轻量零安装接入验证；产品化门槛（多用户身份映射、SMB3 传输安全、445 部署约束、打开表/锁与整文件回写限制等）见 `docs/smb-oracle-shim.md` §7，**不要直接暴露到不可信网络**。
-- **定位与代码结构**：独立验证/兼容工具，不随主产品构建；`smb_oracle/server.py` 目前把协议回调、打开表/锁/spool、属性映射混在一起，暂不拆分（`transport` / `state` / `translate`），若确定内嵌 `server/` 再按该边界重构。
+- **定位与代码结构（2026-12-19 冻结为测试 oracle）**：不随主产品构建、**不再加功能、不修产品级 bug**；只保留语料回放（`tests/corpus/run_corpus.py`）与兼容验证用途。产品化 SMB 接入走服务端内嵌网关（`server/src/smb/`）；`smb_oracle/server.py` 维持现状，不按 `transport` / `state` / `translate` 拆分。
 
 相关文档：`docs/smb-oracle-shim.md`（设计/运行/限制）、`docs/smb-gap-matrix.md`（缺口矩阵）、`tests/corpus/`（回放语料与执行器）。
 

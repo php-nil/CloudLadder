@@ -9,6 +9,9 @@ dist/payload/
 tmpshare/
 *.db
 *.db-journal
+*.db-shm
+*.db-wal
+cld-data/
 *.log
 *.jsonl
 

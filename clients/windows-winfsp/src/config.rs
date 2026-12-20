@@ -18,8 +18,12 @@ pub struct Config {
     pub port: u16,
     /// 是否挂载为 Windows 盘符
     pub mount_enabled: bool,
-    /// 盘符，如 "X:"
+    /// 盘符，如 "X:"（目录模式为空或不生效）
     pub drive: String,
+    /// 目录挂载点（目录模式），如 "C:\CloudLadder"。
+    /// 非空时优先于盘符；旧配置无此字段（serde default 空）保持盘符行为。
+    #[serde(default)]
+    pub mount_dir: String,
 }
 
 impl Default for Config {
@@ -31,6 +35,7 @@ impl Default for Config {
             port: DEFAULT_PORT,
             mount_enabled: false,
             drive: "X:".to_string(),
+            mount_dir: "C:\\CloudLadder".to_string(),
         }
     }
 }
@@ -56,6 +61,43 @@ impl Config {
     pub fn normalized_server(&self) -> String {
         normalize_server(&self.server)
     }
+
+    /// 实际挂载点：目录模式（mount_dir 非空）优先，否则回退盘符。
+    pub fn mount_target(&self) -> String {
+        if self.mount_dir.trim().is_empty() {
+            self.drive.clone()
+        } else {
+            self.mount_dir.trim().trim_end_matches(['\\', '/']).to_string()
+        }
+    }
+}
+
+/// 规范化并校验目录挂载点：必须是本地盘绝对路径（形如 `C:\CloudLadder`），
+/// 不能是盘符根目录，不支持 UNC 网络路径。
+pub fn normalize_mount_dir(input: &str) -> Result<String, String> {
+    let s = input.trim().replace('/', "\\");
+    let s = s.trim_end_matches(['\\', ' ', '\t']);
+    if s.is_empty() {
+        return Err("挂载目录不能为空".to_string());
+    }
+    let mut chars = s.chars();
+    let a = chars.next();
+    let b = chars.next();
+    if let (Some(a), Some(':')) = (a, b) {
+        if a.is_ascii_alphabetic() && chars.next().is_none() {
+            return Err("不能挂载到盘符根目录，请使用其下的子目录".to_string());
+        }
+    }
+    let mut chars = s.chars();
+    let a = chars.next();
+    let b = chars.next();
+    let c = chars.next();
+    let is_drive_path = matches!((a, b, c), (Some(a), Some(':'), Some('\\'))
+        if a.is_ascii_alphabetic());
+    if !is_drive_path {
+        return Err(format!("挂载目录需为本地盘绝对路径（形如 C:\\CloudLadder），当前：{s}"));
+    }
+    Ok(s.to_string())
 }
 
 pub fn normalize_server(input: &str) -> String {
@@ -218,5 +260,60 @@ pub mod dpapi {
     #[cfg(not(windows))]
     pub fn unprotect(data: &[u8]) -> Result<Vec<u8>> {
         Ok(data.to_vec())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_mount_dir_ok() {
+        assert_eq!(
+            normalize_mount_dir("C:\\CloudLadder").unwrap(),
+            "C:\\CloudLadder"
+        );
+        assert_eq!(normalize_mount_dir("c:/cloudladder/").unwrap(), "c:\\cloudladder");
+        assert_eq!(
+            normalize_mount_dir(" C:\\Users\\me\\mount \\").unwrap(),
+            "C:\\Users\\me\\mount"
+        );
+    }
+
+    #[test]
+    fn normalize_mount_dir_rejects() {
+        assert!(normalize_mount_dir("").is_err());
+        assert!(normalize_mount_dir("CloudLadder").is_err()); // 相对路径
+        assert!(normalize_mount_dir("C:").is_err()); // 无反斜杠
+        assert!(normalize_mount_dir("C:\\").is_err()); // 盘符根
+        assert!(normalize_mount_dir("\\\\server\\share").is_err()); // UNC
+        assert!(normalize_mount_dir("\\CloudLadder").is_err());
+    }
+
+    #[test]
+    fn mount_target_prefers_dir() {
+        let mut c = Config::default();
+        assert_eq!(c.mount_target(), "C:\\CloudLadder");
+        c.mount_dir = String::new();
+        assert_eq!(c.mount_target(), "X:");
+        c.drive = "S:".to_string();
+        assert_eq!(c.mount_target(), "S:");
+        c.mount_dir = "C:\\m\\".to_string();
+        assert_eq!(c.mount_target(), "C:\\m");
+    }
+
+    #[test]
+    fn old_config_without_mount_dir_parses() {
+        let text = r#"{
+            "server": "http://192.168.1.10:5000",
+            "username": "admin",
+            "password_enc": "AAA",
+            "port": 8678,
+            "mount_enabled": true,
+            "drive": "S:"
+        }"#;
+        let c: Config = serde_json::from_str(text).unwrap();
+        assert_eq!(c.mount_dir, "");
+        assert_eq!(c.mount_target(), "S:");
     }
 }

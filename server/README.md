@@ -5,6 +5,7 @@
 - **SQLite 账号体系**：用户、目录权限（读写/只读）、会话管理、操作日志全部存于 `cld-server.db`，不再使用 dufs 原有的 `--auth` 规则。
 - **`/.cld/api` JSON 管理接口**：供 Web 前端与脚本调用（用户/权限/日志管理、回收站/版本/共享/分块上传/配额/设备/变更日志等）；**`/.cld/share/<token>`** 公开分享；**`/.cld/health`** 健康检查；**`/.cld/ext/v1`** 扩展接口（预留）。
 - **`/.cld/web` Budding Web 前端**：内置的文件管理与后台界面，页面入口为 `/`（直接 200 返回 `index.html`）。
+- **内嵌 SMB 网关（可选，默认关闭）**：`server/src/smb/` Rust 自研 SMB2 功能验证级子集（2.0.2/2.1 + NTLMv2，无签名/加密/oplock/租约），config `[smb]` 启用；SMB 账号独立（`[[smb.accounts]]` `map-to` 映射服务端用户），文件语义统一经 `FileService`；设计与限制见 `../docs/smb-oracle-shim.md` §0。
 - **Windows 路径兼容**：按大小写不敏感匹配真实目录项名，避免 Explorer / WebDAV 客户端以不同大小写访问时被误判 403。
 - **数据文件保护**：数据库 / 日志 / 配置文件位于共享目录内时拒绝启动。
 

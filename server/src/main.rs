@@ -1,7 +1,9 @@
 mod api;
+mod api_common;
 mod archive;
 mod args;
 mod auth;
+mod auth_digest;
 mod data_layout;
 mod dav;
 mod error;
@@ -16,6 +18,7 @@ mod routes;
 mod server;
 mod share;
 mod session;
+mod smb;
 mod store;
 mod utils;
 mod web;
@@ -112,12 +115,7 @@ async fn main() -> Result<()> {
         }
     };
     args.auth = AuthHandle::new(build_access_control(&store, &tokengen_secret)?);
-    // 细粒度权限由 SQLite 规则控制，操作开关一律放开
-    args.allow_all = true;
-    args.allow_upload = true;
-    args.allow_delete = true;
-    args.allow_archive = true;
-    args.allow_hash = true;
+    // 细粒度权限由 SQLite 规则控制；dufs 的 allow_* 操作开关已移除（等价于全部放开）
 
     let (new_addrs, print_addrs) = check_addrs(&args)?;
     args.addrs = new_addrs;
@@ -153,6 +151,10 @@ fn serve(args: Args, running: Arc<AtomicBool>, store: Store) -> Result<Vec<JoinH
         tokio::spawn(async move { files.startup_maintenance().await });
     }
     let mut handles = vec![];
+    // 可选 SMB 网关：[smb] enabled=true 时启用；账号与映射在启动时强校验。
+    if server_handle.args.smb.enabled {
+        handles.push(start_smb_gateway(&server_handle)?);
+    }
     for bind_addr in addrs.iter() {
         let server_handle = server_handle.clone();
         match bind_addr {
@@ -255,11 +257,61 @@ fn serve(args: Args, running: Arc<AtomicBool>, store: Store) -> Result<Vec<JoinH
     Ok(handles)
 }
 
+/// 启动内嵌 SMB 网关（`[smb] enabled=true`）；配置错误时拒绝启动。
+fn start_smb_gateway(server: &Arc<Server>) -> Result<JoinHandle<()>> {
+    let settings = &server.args.smb;
+    if server.args.path_is_file {
+        bail!("SMB 网关不支持单文件共享模式（serve-path 是文件）");
+    }
+    if settings.share.is_empty() {
+        bail!("[smb] share 不能为空");
+    }
+    if settings.accounts.is_empty() {
+        bail!(
+            "[smb] enabled=true 但未配置任何 SMB 账号。请在 config.toml 增加 \
+             [[smb.accounts]]（user / password / map-to），SMB 不复用 Web 账号密码（sha512-crypt 推不出 NT hash）"
+        );
+    }
+    for acct in &settings.accounts {
+        if acct.user.is_empty() || acct.password.is_empty() {
+            bail!("[smb] 账号 {} 缺少 user 或 password", acct.user);
+        }
+        let map_to = acct.effective_map();
+        if server.store.get_user(map_to).is_none() {
+            bail!("[smb] 账号 {} 映射的服务端用户 {} 不存在", acct.user, map_to);
+        }
+    }
+    let listen_ip: IpAddr = settings
+        .listen
+        .parse()
+        .with_context(|| format!("Invalid [smb] listen `{}`", settings.listen))?;
+    let smb_addr = SocketAddr::new(listen_ip, settings.port);
+    let settings = Arc::new(settings.clone());
+    let handle = smb::spawn_from_parts(
+        server.args.serve_path.clone(),
+        server.files.clone(),
+        server.args.auth.clone(),
+        settings.clone(),
+        smb_addr,
+    )
+    .with_context(|| {
+        format!(
+            "Failed to bind SMB `{smb_addr}`（Windows 上 445 通常被 LanmanServer 占用：\
+             改用高位端口测试，生产部署建议 Linux 主机/旁路机）"
+        )
+    })?;
+    println!(
+        "SMB 网关已启用：{smb_addr}（共享名: {}，账号: {} 个，功能验证级：无签名/加密）",
+        settings.share,
+        settings.accounts.len()
+    );
+    Ok(handle)
+}
+
 async fn handle_stream<T>(handle: Arc<Server>, stream: TokioIo<T>, addr: Option<SocketAddr>)
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
-{
-    let hyper_service =
+{    let hyper_service =
         service_fn(move |request: Request<Incoming>| handle.clone().call(request, addr));
 
     match Builder::new(TokioExecutor::new())

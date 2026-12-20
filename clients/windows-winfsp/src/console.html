@@ -111,9 +111,26 @@
     </div>
     <div class="row">
       <div>
+        <label for="mountType">挂载方式</label>
+        <select id="mountType">
+          <option value="">不挂载（仅网页代理）</option>
+          <option value="dir">挂载到目录（推荐）</option>
+          <option value="drive">挂载为盘符</option>
+        </select>
+        <div class="hint">挂载需要本机已安装 WinFsp（安装包已附带）</div>
+      </div>
+    </div>
+    <div class="row" id="rowMountDir" style="display:none">
+      <div>
+        <label for="mountDir">挂载目录</label>
+        <input id="mountDir" type="text" placeholder="例如 C:\CloudLadder" autocomplete="off" spellcheck="false" />
+        <div class="hint">Windows 限制：挂载点目录由 WinFsp 创建并在卸载时自动移除——不能指向已有内容的目录（已存在的空目录会先移除再挂载，非空则拒绝），父目录会自动创建，需位于 NTFS 分区。</div>
+      </div>
+    </div>
+    <div class="row" id="rowDrive" style="display:none">
+      <div>
         <label for="drive">挂载盘符</label>
         <select id="drive"></select>
-        <div class="hint">选择「不挂载盘符」时仅提供本地网页代理；挂载需要本机已安装 WinFsp（安装包已附带）</div>
       </div>
     </div>
     <div class="hint" id="pwHint" style="display:none">密码留空表示不修改已保存的密码。</div>
@@ -136,17 +153,18 @@
   function initDrives(current) {
     var sel = $('drive');
     sel.innerHTML = '';
-    var opt0 = document.createElement('option');
-    opt0.value = '';
-    opt0.textContent = '不挂载盘符（仅网页代理）';
-    sel.appendChild(opt0);
     DRIVES.forEach(function (d) {
       var o = document.createElement('option');
       o.value = d;
       o.textContent = d + ' 盘';
       sel.appendChild(o);
     });
-    sel.value = current || '';
+    sel.value = current || 'X:';
+  }
+
+  function applyMountType(t) {
+    $('rowMountDir').style.display = t === 'dir' ? '' : 'none';
+    $('rowDrive').style.display = t === 'drive' ? '' : 'none';
   }
 
   function showMsg(text, ok) {
@@ -171,9 +189,9 @@
           mountEl.textContent = '未开启';
         } else {
             mountEl.innerHTML = '<span class="dot ' + (s.mounted ? 'on' : 'off') + '"></span>' +
-            (s.mounted ? '已挂载到 ' + s.drive :
+            (s.mounted ? '已挂载到 ' + (s.mount_target || s.drive) :
               '未挂载' + (!s.winfsp ? '（未安装 WinFsp）' :
-                (s.mount_error ? '（' + s.mount_error + '）' : '（' + s.drive + '，挂载中或等待服务端可用）')));
+                (s.mount_error ? '（' + s.mount_error + '）' : '（' + (s.mount_target || s.drive) + '，挂载中或等待服务端可用）')));
         }
         $('firstTip').style.display = s.configured ? 'none' : 'block';
         $('formTitle').textContent = s.configured ? '修改连接设置' : '首次连接设置';
@@ -181,11 +199,22 @@
         if (s.configured) {
           $('server').value = s.server || '';
           $('username').value = s.username || '';
-          $('drive').value = s.mount_enabled ? (s.drive || 'X:') : '';
+          if (!s.mount_enabled) {
+            $('mountType').value = '';
+          } else if (s.mount_dir) {
+            $('mountType').value = 'dir';
+            $('mountDir').value = s.mount_dir;
+          } else {
+            $('mountType').value = 'drive';
+            $('drive').value = s.drive || 'X:';
+          }
+          applyMountType($('mountType').value);
           $('password').value = '';
           $('password').placeholder = '留空表示不修改密码';
         } else if (!$('drive').options.length) {
           initDrives('X:');
+          $('mountType').value = 'dir';
+          applyMountType('dir');
         }
         return s;
       })
@@ -198,16 +227,24 @@
     var server = $('server').value.trim();
     var username = $('username').value.trim();
     var password = $('password').value;
+    var mountType = $('mountType').value;
     var drive = $('drive').value;
+    var mountDir = mountType === 'dir' ? $('mountDir').value.trim() : '';
     if (!server) { showMsg('请填写服务端地址', false); return; }
     if (!username) { showMsg('请填写用户名', false); return; }
     if (!password && !state.hasSaved) { showMsg('请填写密码', false); return; }
+    if (mountType === 'dir' && !mountDir) { showMsg('请填写挂载目录', false); return; }
     $('btnSave').disabled = true;
     $('btnSave').textContent = '正在验证并保存…';
     fetch('/local/api/config', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ server: server, username: username, password: password, mount_enabled: !!drive, drive: drive })
+      body: JSON.stringify({
+        server: server, username: username, password: password,
+        mount_enabled: mountType !== '',
+        drive: drive,
+        mount_dir: mountDir
+      })
     })
       .then(function (r) { return r.json(); })
       .then(function (j) {
@@ -237,6 +274,9 @@
 
   document.addEventListener('DOMContentLoaded', function () {
     initDrives('X:');
+    $('mountType').value = 'dir';
+    applyMountType('dir');
+    $('mountType').addEventListener('change', function () { applyMountType(this.value); });
     $('btnSave').addEventListener('click', save);
     $('btnRefresh').addEventListener('click', loadStatus);
     $('btnRemount').addEventListener('click', function () { post('/local/api/remount'); });

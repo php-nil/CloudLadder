@@ -74,7 +74,7 @@ pub fn spawn_manager(app: Arc<App>, mut rx: tokio::sync::mpsc::UnboundedReceiver
                         app.mounted.store(false, Ordering::SeqCst);
                         continue;
                     };
-                    if !cfg.mount_enabled || cfg.drive.is_empty() {
+                    if !cfg.mount_enabled || cfg.mount_target().trim().is_empty() {
                         app.mounted.store(false, Ordering::SeqCst);
                         continue;
                     }
@@ -90,7 +90,7 @@ pub fn spawn_manager(app: Arc<App>, mut rx: tokio::sync::mpsc::UnboundedReceiver
                                 log_line(format!(
                                     "已启动 WinFsp 挂载：{} -> {}",
                                     cfg.normalized_server(),
-                                    cfg.drive
+                                    cfg.mount_target()
                                 ));
                                 active = Some(a);
                                 app.mounted.store(true, Ordering::SeqCst);
@@ -185,7 +185,19 @@ fn run_fs_thread(
         }
     };
 
-    let fs = match start_filesystem(core.clone(), &cfg.drive) {
+    // 挂载点解析：目录模式（含 \）需要存在性/空目录检查
+    let target = cfg.mount_target();
+    if target.contains('\\') {
+        if let Err(e) = prepare_mount_dir(&target) {
+            let _ = ready_tx.send(Err(e));
+            drop(core);
+            rt.shutdown_timeout(Duration::from_millis(500));
+            done.store(true, Ordering::SeqCst);
+            return;
+        }
+    }
+
+    let fs = match start_filesystem(core.clone(), &target) {
         Ok(f) => f,
         Err(e) => {
             let _ = ready_tx.send(Err(e));
@@ -221,6 +233,53 @@ fn run_fs_thread(
 ) {
     let _ = ready_tx.send(Err("盘符挂载仅支持 Windows".to_string()));
     done.store(true, Ordering::SeqCst);
+}
+
+/// 目录挂载点准备。
+///
+/// Windows/WinFsp 限制：挂载点目录必须**不存在**，由 WinFsp 创建（含卷挂载点 reparse），
+/// 卸载时自动移除；已存在的普通目录（即使为空）会以 OBJECT_NAME_COLLISION 被拒绝。
+/// 因此：
+/// - 叶子目录已存在：若为空目录或崩溃遗留的挂载点 reparse，先移除再由 WinFsp 重建；
+///   非空普通目录拒绝（防止用户误以为内容被遮蔽/丢失）；
+/// - 叶子目录不存在：逐级创建父目录，叶子留给 WinFsp。
+#[cfg(windows)]
+fn prepare_mount_dir(path: &str) -> Result<(), String> {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    let p = std::path::Path::new(path);
+    match p.symlink_metadata() {
+        Ok(md) if md.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 => {
+            // 崩溃遗留的挂载点（reparse），移除 reparse 本身即可
+            std::fs::remove_dir(p)
+                .map_err(|e| format!("移除遗留挂载点失败 {path}：{e}"))?;
+            log_line(format!("已移除遗留挂载点 {path}（将由 WinFsp 重建）"));
+        }
+        Ok(md) if md.is_dir() => {
+            let mut it =
+                std::fs::read_dir(p).map_err(|e| format!("读取挂载目录失败 {path}：{e}"))?;
+            if it.next().is_some() {
+                return Err(format!(
+                    "挂载目录 {path} 非空（Windows 要求挂载点目录由 WinFsp 创建并在卸载时移除，不能使用已有内容的目录）"
+                ));
+            }
+            std::fs::remove_dir(p)
+                .map_err(|e| format!("移除空挂载目录失败 {path}：{e}"))?;
+            log_line(format!("已移除空挂载目录 {path}（将由 WinFsp 重建）"));
+        }
+        Ok(_) => {
+            return Err(format!("挂载点 {path} 已存在且不是目录，请更换挂载目录"));
+        }
+        Err(_) => {
+            if let Some(parent) = p.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("创建父目录失败 {}：{e}", parent.display()))?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 启动时清理旧版本（rclone 挂载时期）遗留的进程与文件。
