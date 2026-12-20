@@ -105,6 +105,12 @@ db = "cld-server.db"
 # log-retain-days = 90          # 访问日志保留天数（0 = 永久；启动与每小时周期维护时裁剪）
 # change-retain-days = 90       # 变更日志保留天数（0 = 永久；裁剪后旧游标客户端自动全量重扫）
 
+# 可选：SQLite 连接调优（默认值如下；对写连接与只读连接池的新连接统一生效）
+# [storage]
+# synchronous = "full"          # full（默认，断电不丢已提交事务）| normal（WAL 下更快，断电可能丢最近事务但不损坏库）
+# cache-size-kib = 4096         # 每连接页缓存 KiB（0 = SQLite 默认 2000；每个只读连接各占一份）
+# temp-store = "memory"         # memory（默认）| file（临时表/大排序落盘，省内存）
+
 # 首次启动且数据库无用户时创建的管理员 admin 的初始密码（务必改掉默认值）
 admin-password = "请换成强密码"
 
@@ -117,6 +123,7 @@ log-file = "cld-server.log"
 - 配置优先级：`-c/--config <file>` 或环境变量 `DUFS_CONFIG` > 程序同目录的 `config.toml` > 默认值 / 命令行参数；命令行参数与 `DUFS_*` 环境变量会覆盖配置文件同名项。
 - `config.toml` 中的相对路径（`serve-path`、`db`、`data-dir`、`log-file`、`tls-cert`、`tls-key`）一律相对 **`config.toml` 所在目录**解析，不受启动时工作目录影响（适合计划任务 / 服务）。
 - **数据目录**：`data-dir` 默认是数据库同级的 `cld-data`（启动时自动创建 `versions/`、`recycle/`、`uploads/`、`objects/` 子目录，供 M2 的版本/回收站/分块上传与 schema v5 历史版本对象库使用）。与 `db`/日志/配置一样，它必须位于共享目录之外；共享目录也不能位于 `data-dir` 内，否则启动直接报错退出。
+- **存储调优（`[storage]`）**：`synchronous` 默认 `full`（每次提交同步落盘，断电不丢已提交事务）；改为 `normal` 在 WAL 下写入更快，但断电/强制关机可能丢失最近若干已提交事务（数据库不会损坏），仅在可接受该取舍时启用。`cache-size-kib` 每个连接各占一份内存（默认 4096 KiB，0 = SQLite 默认 2000）；`temp-store = "file"` 可将大排序临时数据落盘以省内存。未知字段/非法枚举启动即报错。运行指标（指标接口 `GET /.cld/api/admin/metrics`：DB 阻塞调用/写锁等待/缓存命中/访问日志队列；压测脚本 `tests/bench-http.py`）可用于调参验证。
 - 首次启动时数据库为空，才会创建 `admin` 账号（属于内置「系统管理员」角色）并打印初始密码；之后修改 `admin-password` 不会改已有账号密码，请登录 Web 管理端修改。
 - 本版本服务端已默认放开上传/删除/归档/哈希等操作开关，**访问控制完全由 SQLite 中的角色与目录权限（RBAC）决定**：管理员为 `/:rw`；普通用户按所属角色目录规则与个人附加权限取并集（同路径 `rw > ro`，子路径规则覆盖祖先；未命中即无权）。另可在 `config.toml` 中可选启用内嵌 SMB 网关（`[smb]`，默认关闭），字段见 `config.toml.example`。
 - 服务端内置 TLS 能力（`tls-cert` / `tls-key`），但当前 Windows 客户端只接受 `http://` 服务端地址；在客户端支持 HTTPS 之前，请保持内网 HTTP 或通过 VPN 加密通道访问。

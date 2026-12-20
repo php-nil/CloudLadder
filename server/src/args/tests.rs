@@ -611,6 +611,67 @@ fn test_data_dir_cli_overrides_config() {
 }
 
 #[test]
+fn test_storage_settings_defaults_and_config() {
+    use super::{StorageSettings, SynchronousMode, TempStoreMode};
+    let tmpdir = assert_fs::TempDir::new().unwrap();
+    let config_file = tmpdir.child("config.toml");
+    config_file.write_str("port = 8080\n").unwrap();
+    let cli = build_cli();
+    let matches = cli
+        .try_get_matches_from(vec!["", "-c", &config_file.to_string_lossy()])
+        .unwrap();
+    let args = Args::parse(matches).unwrap();
+    assert_eq!(args.storage, StorageSettings::default());
+    assert_eq!(args.storage.synchronous, SynchronousMode::Full);
+    assert_eq!(args.storage.cache_size_kib, 4096);
+    assert_eq!(args.storage.temp_store, TempStoreMode::Memory);
+    assert!(args.storage.conn_pragmas().contains("PRAGMA synchronous = FULL;"));
+    assert!(args.storage.conn_pragmas().contains("PRAGMA cache_size = -4096;"));
+    assert!(args.storage.conn_pragmas().contains("PRAGMA temp_store = MEMORY;"));
+
+    config_file
+        .write_str(
+            r#"
+[storage]
+synchronous = "normal"
+cache-size-kib = 0
+temp-store = "file"
+"#,
+        )
+        .unwrap();
+    let cli = build_cli();
+    let matches = cli
+        .try_get_matches_from(vec!["", "-c", &config_file.to_string_lossy()])
+        .unwrap();
+    let args = Args::parse(matches).unwrap();
+    assert_eq!(args.storage.synchronous, SynchronousMode::Normal);
+    assert_eq!(args.storage.cache_size_kib, 0);
+    assert_eq!(args.storage.temp_store, TempStoreMode::File);
+    let pragmas = args.storage.conn_pragmas();
+    assert!(pragmas.contains("PRAGMA synchronous = NORMAL;"));
+    assert!(!pragmas.contains("cache_size"), "0 表示使用 SQLite 默认页缓存");
+    assert!(pragmas.contains("PRAGMA temp_store = FILE;"));
+
+    // 非法枚举值必须显式报错，而不是悄悄退回默认
+    config_file.write_str("[storage]\nsynchronous = \"off\"\n").unwrap();
+    let cli = build_cli();
+    let matches = cli
+        .try_get_matches_from(vec!["", "-c", &config_file.to_string_lossy()])
+        .unwrap();
+    assert!(Args::parse(matches).is_err());
+
+    // 未知键由 deny_unknown_fields 拒绝
+    config_file
+        .write_str("[storage]\nsynchronous = \"full\"\nbogus = 1\n")
+        .unwrap();
+    let cli = build_cli();
+    let matches = cli
+        .try_get_matches_from(vec!["", "-c", &config_file.to_string_lossy()])
+        .unwrap();
+    assert!(Args::parse(matches).is_err());
+}
+
+#[test]
 fn test_retention_unknown_key_rejected() {
     let tmpdir = assert_fs::TempDir::new().unwrap();
     let config_file = tmpdir.child("config.toml");

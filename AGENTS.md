@@ -31,7 +31,7 @@
 | `assets/brand/` | 品牌资源 | 通云梯 Logo：`logo.svg` / `logo-lockup.svg` / `app.ico` / PNG 预览 |
 | `docs/` | 全局文档（L2） | 路线、架构、协议、功能、安装部署与变更记录；超限主文档拆为同名目录（原文件为导航索引） |
 | `scripts/` | 构建与资源脚本 | `build.sh` 一键构建、`prepare_payload.py` 安装包负载、`make_icon.py` 图标生成（**不放测试脚本**） |
-| `tests/` | 测试目录 | 所有测试脚本与测试产物：`corpus/`（SMB 回放）、`ui/`（Web CDP 冒烟）、`h2_check.py`、`smoke-client.ps1`、`ci-mount-smoke.ps1`、`test-installer.ps1`、`smoke-cli.ps1`、`smoke-smb.py`；见 `tests/README.md` |
+| `tests/` | 测试目录 | 所有测试脚本与测试产物：`corpus/`（SMB 回放）、`ui/`（Web CDP 冒烟）、`h2_check.py`、`smoke-client.ps1`、`ci-mount-smoke.ps1`、`test-installer.ps1`、`smoke-cli.ps1`、`smoke-smb.py`、`bench-http.py`；见 `tests/README.md` |
 | `dist/` | 构建输出（gitignore） | `cld-server.exe`、`cld.exe`、`CloudLadder-Setup.exe`、`config.toml.example`、`payload/`；**不要提交** |
 | `tmpshare/` | 本地临时目录（gitignore） | 本地调试/测试临时文件与共享根示例；不属于交付物 |
 | `.workbuddy/` | 工作区记忆（gitignore） | 项目本地日志与长期记忆，不属于产品代码 |
@@ -55,6 +55,7 @@
 - **Web UI 冒烟**（需先启动服务端 + Chrome/Edge，Node 22+）：`node tests/ui/ui_test.mjs`、`node tests/ui/ui_test_flows.mjs`
 - **SMB 回放语料**（需先启动测试服务端并建好 `gateways/smb/.venv`）：`gateways/smb/.venv/Scripts/python.exe tests/corpus/run_corpus.py --upstream http://127.0.0.1:5011`
 - **内嵌 SMB 网关冒烟**（需先构建 `dist/cld-server.exe` 并以 `[smb] enabled=true` 配置启动）：`gateways/smb/.venv/Scripts/python.exe tests/smoke-smb.py --host 127.0.0.1 --port <smb端口> --user <账号> --password <密码> --share <共享名>`
+- **HTTP 压测基准**（需先启动服务端）：`python tests/bench-http.py --base http://127.0.0.1:5055 --user admin --password admin123 --concurrency 8 --duration 3`（`--json` 输出指标增量）
 - **重新生成 Logo 位图**（需 Chromium）：`python scripts/make_icon.py`
 
 ## 四、开发与交付约定
@@ -75,7 +76,7 @@
 
 ### 4.3 测试规范
 
-- **目录隔离**：所有测试脚本统一存放于根目录 `tests/`（`test-installer.ps1`、`smoke-client.ps1`、`ci-mount-smoke.ps1`、`smoke-cli.ps1`、`smoke-smb.py`、`h2_check.py`、`corpus/`、`ui/`）；新增脚本须在 `tests/README.md` 登记。`scripts/` 只放构建与资源脚本。
+- **目录隔离**：所有测试脚本统一存放于根目录 `tests/`（`test-installer.ps1`、`smoke-client.ps1`、`ci-mount-smoke.ps1`、`smoke-cli.ps1`、`smoke-smb.py`、`h2_check.py`、`bench-http.py`、`corpus/`、`ui/`）；新增脚本须在 `tests/README.md` 登记。`scripts/` 只放构建与资源脚本。
 - **零污染原则**：严禁在业务源码目录中生成测试日志、临时文件或中间产物；测试产物统一写入 `tmpshare/`（gitignore）或系统临时目录，任务结束前清理。
 - **回归必补**：新增功能、核心逻辑变更或 Bug 修复，**必须**补充对应的单元测试或回归测试用例，且确保全部测试通过后再交付。
 
@@ -86,7 +87,7 @@
 - **路径解析单一入口**：WebDAV 与 `/.cld/api/files/*` 共用 `server/src/fs_path.rs`（精确目录项、Windows 大小写回退、拒绝 8.3 短名/NTFS 流/非法名、符号链接越界防护），禁止再新增字面拼接路径。
 - **文件变更单一出口**：写入/删除/移动/建目录/版本快照/回收站/配额/归属/变更日志统一经 `server/src/file_service.rs`（`StagedWrite` 原子落盘，临时文件前缀 `.cld-tmp-` 保留），WebDAV 与 API 不得各自实现。
 - **鉴权构建（RBAC，schema v4）**：角色/角色权限/成员/用户角色/个人附加权限的变更统一走 `Store`（`roles`/`role_perms`/`user_roles`；有效权限唯一计算入口 `Store::effective_perms`：多角色并集、同路径 `rw > ro`、来源 `role:<id>`/`direct`），写后必须 `refresh_auth(server)`；`Store::auth_accounts()` → `AccessControl::from_accounts` 热更新（`users.is_admin` 同步 admin 角色成员，至少保留一名管理员；每位用户至少一个角色；删除角色时零角色成员转「普通成员」）。会话解析在 `server/src/session.rs`（显式 `Authorization` 优先 Cookie，显式 Bearer/Basic 失败不回退 Cookie；设备令牌可作 WebDAV Basic 密码）。管理后台角色/用户页由 `server/assets/web/rbac.js` 原生模块实现（内联渲染器 `cld:rbac`，经 `app.js` 的 `embed.renderers` 注入），不得绕过 `/.cld/api/admin/*` 另写权限计算。
-- **存储连接模型（2026-12-20，schema v6）**：`Store` = 单写连接 `writer()` + 只读连接池 `reader()`（只读连接 `SQLITE_OPEN_READ_ONLY`，打开失败退回写连接；所有连接 `busy_timeout=5s`）。新增 `Store` 方法必须明确用 `writer()`（写/事务）或 `reader()`（纯读），跨表写放同一事务。周期维护由 `FileService::periodic_maintenance`（每小时，与启动维护共用 `maintenance_pass_locked`）承担；`logs`/`changes` 裁剪受 `[retention]` 的 `log-retain-days`/`change-retain-days` 控制，裁剪 `changes` 必须同事务推进 `meta.changes_purged_seq`，`changes` API 用 `expired` 告知旧游标（CLI 自动全量重扫）。
+- **存储连接模型与数据层约定（2026-12-20，schema v6）**：`Store` = 单写连接 `writer()` + 只读连接池 `reader()`（只读连接 `SQLITE_OPEN_READ_ONLY`，打开失败退回写连接；所有连接 `busy_timeout=5s`）。新增 `Store` 方法必须明确用 `writer()`（写/事务）或 `reader()`（纯读），跨表写放同一事务。**异步调用方的 Store 操作须经 `Store::blocking(|s| ...)`（`spawn_blocking`）**，禁止在 async 路由直接同步调用 Store；同步写方法保留仅给 `blocking` 闭包/测试用。鉴权缓存（`Store::AuthCache`：会话/设备/密码；`auth_digest.rs` 的 Basic 校验缓存）必须在所有鉴权相关写操作后调用 `invalidate_auth_cache()`（新增用户/角色/成员/用户角色/会话/设备写方法须同步加）；访问日志只经 `AccessLogQueue` 入队，不得在请求路径同步 `add_log`；日志总数缓存 `LogCountCache` 在批量插入/裁剪时同步维护。`[storage]`（`synchronous`/`cache-size-kib`/`temp-store`）由 `args::StorageSettings` 解析并在写连接与只读连接新建时应用。周期维护由 `FileService::periodic_maintenance`（每小时，与启动维护共用 `maintenance_pass_locked`）承担；`logs`/`changes` 裁剪受 `[retention]` 的 `log-retain-days`/`change-retain-days` 控制，裁剪 `changes` 必须同事务推进 `meta.changes_purged_seq`，`changes` API 用 `expired` 告知旧游标（CLI 自动全量重扫）。可观测：`GET /.cld/api/admin/metrics`、`tests/bench-http.py`；新增指标计数须同步文档与测试。
 - **数据安全**：数据库 / 日志 / 配置文件 / `data-dir` 不得位于共享目录内（启动自检拒绝）；顶层 `.cld` 保留名禁止用户创建（含大小写与 Windows 尾点/空格变体），子目录下的 `.cld` 放行；HTTP 访问日志对 query 中 `pwd`/`token` 脱敏。
 - **命名与品牌**：用户可见名称用「通云梯 / CloudLadder」，程序短名 `cld`（卷标 `通云梯`、FS 名 `CldFS`、配置目录 `%LOCALAPPDATA%\cld`、安装目录 `Program Files\CloudLadder`）。Logo 源文件在 `assets/brand/*.svg`，`scripts/make_icon.py` 生成 `app.ico`/PNG，客户端与安装器 `build.rs` 用 `rc.exe` 嵌入（缺失仅 warning）。
 - **历史兼容**：dufs 原生页面已移除，不得恢复；旧 `config.toml` 已移除键仍可解析但忽略；历史文档保留旧称/旧 URL 时须加命名或 URL 注记，不要直接改写历史记录。
@@ -120,7 +121,7 @@
 | 架构与设计 | M2 地基设计 | `docs/m2-foundation.md` | 数据目录、schema v2→v3、保留策略、共享文件服务层 |
 | 架构与设计 | M2 功能汇总 | `docs/m2-features.md` | M2 #1–#6 已实现接口与行为汇总 |
 | 架构与设计 | 角色与目录权限（RBAC） | `docs/admin-role-permission-design.md` | 后台角色/多角色并集/个人附加权限与可视化目录授权设计（已实施，含原型 `docs/prototypes/`） |
-| 架构与设计 | 类 NAS 扩展可行性评估 | `docs/nas-expansion-feasibility.md` | 类 NAS 扩展可行性、数据层抗压/是否分库判断与全文索引选型；Web 继续 Budding、版本存储 CAS 对象库已落地（schema v5）、数据层第一批已落地（schema v6，§4.4） |
+| 架构与设计 | 类 NAS 扩展可行性评估 | `docs/nas-expansion-feasibility.md` | 类 NAS 扩展可行性、数据层抗压/是否分库判断与全文索引选型；Web 继续 Budding、版本存储 CAS 对象库已落地（schema v5）、数据层两批抗压改造已落地（schema v6，§4.4） |
 | 架构与设计 | WebDAV 协议扩充草案 | `docs/webdav-extension-protocol-design.md`（子文档 `docs/webdav-extension-protocol-design/`） | 索引 + 6 篇子文档；**已暂缓**的契约草稿，仅作扩展面参考 |
 | 客户端 | WinFsp 开源调研 | `docs/winfsp-oss-research.md`（子文档 `docs/winfsp-oss-research/`） | 索引 + 3 篇子文档；选型结论（§9）仅适用于 `clients/windows-winfsp/` |
 | 客户端 | 客户端边界与约定 | `clients/README.md` | 多客户端边界、目录自包含、新增客户端流程 |

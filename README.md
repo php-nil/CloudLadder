@@ -9,7 +9,7 @@
 - **命令行客户端 `cld-cli.exe`**：跨平台（Windows / macOS / Linux），只消费服务端公开接口（详见 `clients/cli/README.md`）。
 - **安装程序 `CloudLadder-Setup.exe`**：双击安装（自动请求管理员权限、内嵌客户端与 WinFsp MSI、写入开机自启动、创建桌面/开始菜单快捷方式、注册卸载程序与「应用和功能」卸载项、安装完打开首次设置页面）；内嵌通云梯 Logo 图标。
 
-> 当前目标为 MVP：**服务端只有一个**，功能与接口都在服务端实现；**客户端可以有多个**（`clients/` 下各自独立），当前有 `clients/windows-winfsp/`（Windows 挂载客户端 `cld.exe`）与 `clients/cli/`（跨平台命令行客户端 `cld-cli`）。**可选零安装接入**：服务端可开启内嵌 SMB 网关（`server/src/smb/`，config `[smb]` 默认关闭，功能验证级）；`gateways/smb/`（Python + impacket）已冻结为测试 oracle（见 `gateways/README.md`）。先让功能跑起来可用，协议固化后置（见 `docs/multi-client-mvp-plan.md`）。
+> 当前目标为 MVP：**服务端唯一**（功能与接口都在服务端）；**客户端多形态**：`clients/windows-winfsp/`（`cld.exe`）与 `clients/cli/`（`cld-cli`）。可选零安装 SMB 接入为服务端内嵌 `server/src/smb/`（`[smb]` 默认关闭，功能验证级）；`gateways/smb/` 已冻结为测试 oracle（见 `gateways/README.md`）。先功能后协议（见 `docs/multi-client-mvp-plan.md`）。
 >
 > **完整安装、部署、升级、卸载、验收与排查见 [`docs/install-deploy.md`](docs/install-deploy.md)。**
 
@@ -29,7 +29,7 @@ dufs/
 │  ├─ src/fs_path.rs                   # WebDAV 与 API 共用的文件路径解析与越界防护
 │  ├─ src/data_layout.rs               # M2 数据目录（data-dir）：默认位置、子目录初始化与隔离自检
 │  ├─ src/file_service.rs              # 共享文件服务层：原子写入/版本/回收站/配额/归属/变更日志统一出口
-│  ├─ src/store.rs                     # SQLite：users / perms / sessions / logs / meta + M2 表 + RBAC 表（roles / role_perms / user_roles，schema v6：含 objects / blob_refs 版本对象库、日志/变更治理索引；单写连接 + 只读连接池）
+│  ├─ src/store.rs                     # SQLite：users/perms/sessions/logs/meta + M2 + RBAC 表（schema v6，含 objects/blob_refs；单写连接 + 只读池）
 │  ├─ src/auth.rs                      # 原 dufs 鉴权 + AuthHandle（可热更新）+ access_for_user（auth_digest.rs 为 HTTP 认证原语）
 │  ├─ src/server.rs                    # 请求入口/日志/CORS、路由与方法分发、鉴权衔接
 │  ├─ src/dav.rs                       # WebDAV/文件方法（上传下载、Range、PROPFIND、COPY/MOVE/LOCK 等）
@@ -62,23 +62,24 @@ dufs/
 │  ├─ corpus/                          # SMB 回放语料 cases.py + 执行器 run_corpus.py
 │  ├─ ui/                              # Web UI 冒烟脚本（CDP，无 npm 依赖；env.mjs 统一浏览器/路径解析）
 │  ├─ smoke-client.ps1                 # 挂载冒烟（盘符或目录挂载点）
-│  ├─ smoke-cli.ps1                    # CLI 客户端端到端冒烟（隔离服务端，78 项）
-│  ├─ smoke-smb.py                     # 内嵌 SMB 网关冒烟（impacket 直连，10 项）
-│  ├─ ci-mount-smoke.ps1               # 客户端挂载端到端编排（CI 与本地共用）
-│  ├─ test-installer.ps1               # 安装/卸载隔离验证（快捷方式、卸载程序、注册项，31 项）
-│  └─ h2_check.py                      # 服务端 HTTP/2 冒烟（验证 Connection: close 仅 HTTP/1.1 注入）
+│  ├─ smoke-cli.ps1                    # CLI 端到端冒烟（隔离服务端，78 项）
+│  ├─ smoke-smb.py                     # 内嵌 SMB 网关冒烟（10 项）
+│  ├─ ci-mount-smoke.ps1               # 客户端挂载端到端编排
+│  ├─ test-installer.ps1               # 安装/卸载隔离验证（31 项）
+│  ├─ bench-http.py                    # HTTP 压测基准（std lib，输出指标增量）
+│  └─ h2_check.py                      # 服务端 HTTP/2 冒烟
 ├─ docs/                               # 方案与契约文档（分类文档索引见 AGENTS.md 第六节）
 │  ├─ architecture-review.md           # 架构审查报告（问题清单与处理决策）
 │  ├─ admin-role-permission-design.md  # 角色与目录权限（RBAC）设计、决策与实施结果（原型在 prototypes/）
 │  ├─ install-deploy.md                # 安装与部署指南索引（子文档在 install-deploy/：服务端部署、客户端与权限、验收排查、构建与路径）
 │  ├─ multi-client-mvp-plan.md         # 当前主线：单服务端 + 多客户端 + 功能优先路线
-│  ├─ m2-foundation.md                 # M2 地基：数据目录、schema v2/v3/v4 表结构、共享文件服务层、保留策略
+│  ├─ m2-foundation.md                 # M2 地基：数据目录、schema 表结构、共享文件服务层、保留策略
 │  ├─ m2-features.md                   # M2 #1–#6 功能接口与行为汇总（已实现）
-│  ├─ http-url-plan.md                 # HTTP URL 统一规划索引（子文档在 http-url-plan/：现状、统一方案、实施与决策）
-│  ├─ smb-oracle-shim.md               # SMB 网关设计与内嵌 SMB 网关说明（§0）、运行与产品化门槛
-│  ├─ smb-gap-matrix.md                # SMB2 ↔ 现有 HTTP 契约缺口矩阵与 gap ID
-│  ├─ winfsp-oss-research.md           # WinFsp 调研与客户端选型索引（子文档在 winfsp-oss-research/）
-│  ├─ webdav-extension-protocol-design.md  # 服务端契约草稿（暂缓；索引，子文档在同名目录）
+│  ├─ http-url-plan.md                 # HTTP URL 统一规划索引（子文档在 http-url-plan/）
+│  ├─ smb-oracle-shim.md               # SMB 网关设计与内嵌 SMB 说明（§0）
+│  ├─ smb-gap-matrix.md                # SMB2 ↔ HTTP 契约缺口矩阵
+│  ├─ winfsp-oss-research.md           # WinFsp 调研与客户端选型索引
+│  ├─ webdav-extension-protocol-design.md  # 服务端契约草稿（暂缓；索引）
 │  ├─ prototypes/                      # 交互原型（admin-role-permission.html）
 │  └─ changes/                         # 每日详细变更记录（YYYY-MM-DD.md）
 ├─ scripts/                            # 构建与资源生成脚本
@@ -117,9 +118,9 @@ log-file = "cld-server.log"
 
 - 配置文件优先级：`-c/--config <file>`（或 `DUFS_CONFIG`）> 程序目录下的 `config.toml`；不存在时退回默认值 / 命令行参数。命令行参数 / `DUFS_*` 环境变量覆盖配置文件同名项。
 - `config.toml` 中的相对路径（`serve-path`、`db`、`log-file`、`tls-cert`、`tls-key`）相对于 `config.toml` 所在目录解析；`db` 缺省时数据库也放同目录。完整配置项见 `server/config.toml.example`；未知配置项或写错位置（如把 `sort` 写在顶层而非 `[set]` 下）直接报错。
-- M2 已全部实现（详见 `docs/m2-features.md`、`docs/m2-foundation.md`）：数据目录 `data-dir`（`versions/`、`recycle/`、`uploads/`、schema v5 起另有 `objects/` 版本对象库）与 `[retention]`；WebDAV 与 `/.cld/api/files/*` 统一经 `FileService` 原子写入/版本/回收站/配额/变更日志；新增回收站、历史版本、共享链接、分块续传、配额（超限 507）、设备凭据与会话、变更日志接口及对应 Web 页（夹带 `versions.html`、`upload.html`）。
-- RBAC 已实现（2026-12-20，schema v4，见 `docs/admin-role-permission-design.md` §11）：内置「系统管理员」「普通成员」+ 自定义角色，多角色并集（同路径 `rw > ro`，子路径优先）；`users.perms` 为个人附加权限；Web 新增「角色与权限」页并重做「用户管理」页。Windows 客户端接入 M2 排入 M3。
-- 数据层与版本存储（2026-12-20，schema v5/v6，见 `docs/nas-expansion-feasibility.md`）：历史版本使用 `data-dir/objects/` 内容寻址对象库（CAS 去重 + 引用计数）；`Store` 单写连接 + 只读连接池；配额用量查询走主键范围扫描；`[retention]` 新增 `log-retain-days` / `change-retain-days`（默认 90 天），每小时周期维护裁剪日志/变更/版本/回收站/对象；变更游标过期时 `cld-cli sync pull` 自动全量重扫。
+- M2 已全部实现（详见 `docs/m2-features.md`）：数据目录 `data-dir`（`versions/`、`recycle/`、`uploads/`、`objects/`）与 `[retention]`；WebDAV 与 `/.cld/api/files/*` 统一经 `FileService` 原子写入/版本/回收站/配额/变更日志；含回收站、历史版本、共享链接、分块续传、配额（507）、设备凭据/会话、变更日志接口与对应 Web 页（`versions.html`、`upload.html`）。
+- RBAC 已实现（schema v4，见 `docs/admin-role-permission-design.md` §11）：内置「系统管理员」「普通成员」+ 自定义角色，多角色并集（同路径 `rw > ro`，子路径优先），`users.perms` 为个人附加权限；Web 有「角色与权限」「用户管理」页。Windows 客户端接入 M2 排入 M3。
+- 数据层与版本存储（schema v5/v6，见 `docs/nas-expansion-feasibility.md`）：历史版本用 `data-dir/objects/` CAS 对象库；`Store` 单写+只读池、热路径 DB 走 `Store::blocking`、鉴权短 TTL 缓存、访问日志异步批量、`[storage]` PRAGMA 配置；`[retention]` 日志/变更保留 90 天、每小时维护与游标过期重扫；指标 `GET /.cld/api/admin/metrics`，压测 `tests/bench-http.py`。
 - 仍兼容原有 YAML 配置（`-c config.yaml`，解析规则不变）。
 
 也可以用命令行参数启动：
@@ -137,9 +138,9 @@ log-file = "cld-server.log"
 - **数据库 / 日志 / 配置文件必须放在共享目录之外**：启动时自检发现它们位于 `serve-path` 内会直接报错退出（防止被 Web/WebDAV 下载）。
 - 服务端已默认放开 `--allow-all / --allow-upload / --allow-delete / --allow-archive / --allow-hash`（实际访问由账号与目录权限控制）。
 
-**浏览器打开 `http://服务器地址:5000/`** → 直接返回内置 Web 登录页（`/` 200，不再跳转）。旧 `__api__` / `__web__` / `__share__` / `__dufs__` 前缀与 `dufs_sid` Cookie 已一次性移除（旧路径 404），统一规则见 `docs/http-url-plan.md`。
+**浏览器打开 `http://服务器地址:5000/`** → 直接返回内置 Web 登录页。旧 `__api__`/`__web__`/`__share__`/`__dufs__` 前缀与 `dufs_sid` 已移除（404），规则见 `docs/http-url-plan.md`。
 
-- 服务端已移除 dufs 原生页面（`server/assets/index.*`、`noscript`、`?edit / ?view / ?simple / ?json`、目录搜索、`--render-*` / `--assets` 等）；浏览器访问任意目录（`Accept: text/html`）302 到 `/#/?path=/该目录`，非浏览器请求目录返回 404。目录打包下载（`?zip`）与文件哈希校验（`?hash`）保留。
+- dufs 原生页面与搜索/`?edit`/`?view`/`?simple`/`?json` 等已移除；浏览器访问目录（`Accept: text/html`）302 到 `/#/?path=/目录`，非浏览器访问目录 404；`?zip` 打包下载与 `?hash` 校验保留。
 
 标准 WebDAV 客户端（Windows「映射网络驱动器」、RaiDrive、rclone 等）直接使用 `http://服务器地址:5000/` 与网页端相同的账号密码。
 
@@ -201,7 +202,7 @@ cld-cli logout                                                              # �
 - 配置目录：Windows `%APPDATA%\cld-cli`，macOS/Linux `~/.config/cld-cli`（可用 `CLD_CLI_CONFIG_DIR` 覆盖）；仅保存服务端地址、用户名与设备令牌（`cld_...`），不保存密码。
 - 支持 `http://` 与 `https://`（rustls，不依赖系统 OpenSSL）以及服务端 `path_prefix`；全局 `--json` 便于脚本处理。完整命令与同步语义见 [`clients/cli/README.md`](clients/cli/README.md)。
 
-卸载：使用内置卸载程序（「设置 → 应用」→「通云梯 (CloudLadder)」→ 卸载，或开始菜单「卸载 通云梯」，或 `C:\Program Files\CloudLadder\Uninstall.exe`）。卸载时可选择是否一并清除 `%LOCALAPPDATA%\cld` 中的账号配置与日志；自启动、快捷方式、卸载注册项与安装目录会自动清理；WinFsp 保留（可能被其他软件共用）。静默卸载：`Uninstall.exe --uninstall --yes`（可加 `--purge-config`）。详见 `docs/install-deploy.md` 4.6。
+卸载：内置卸载程序（设置 → 应用 / 开始菜单 / `Uninstall.exe --uninstall --yes [--purge-config]`），可选清除 `%LOCALAPPDATA%\cld` 配置与日志；自启动、快捷方式、注册项与安装目录自动清理，WinFsp 保留。详见 `docs/install-deploy.md` 4.6。
 
 ---
 
@@ -215,10 +216,10 @@ cld-cli logout                                                              # �
 | `/.cld/web/favicon.ico` | 站点图标（内嵌 `assets/brand/app.ico`）；根 `/favicon.ico` 302 到此 |
 | `/.cld/web/app.js` | 启动逻辑：`/.cld/api/me` 判断登录 → 渲染登录页或管理后台壳（`admin` 组件 + hash 路由） |
 | `/.cld/web/pages/login.json` | 登录页（POST `/.cld/api/login`，成功后重新挂载应用） |
-| `/.cld/web/pages/files.json` | 文件管理：面包屑（hash query `#/?path=/dir`）、上传（多选、选择后立即上传）、新建文件夹、重命名、删除（确认框） |
-| `/.cld/web/pages/admin-overview.json` | 管理员概览：统计卡片（用户数、日志数、近 24h 操作）、我的权限、快捷入口 |
-| `/.cld/web/pages/roles.json` | 角色与权限：角色卡片与权限编辑、目录树选择器、手动输入校验、成员管理、复制/删除（`cld:rbac` 渲染节点，由 `rbac.js` 挂载） |
-| `/.cld/web/pages/admin-users.json` | 用户管理：列表、新建（角色勾选 + 权限预览）、编辑（多角色 / 改密 / 个人附加权限 / 目录测试器）、删除 |
+| `/.cld/web/pages/files.json` | 文件管理：面包屑、上传、新建文件夹、重命名、删除 |
+| `/.cld/web/pages/admin-overview.json` | 管理员概览：统计卡片、我的权限、快捷入口 |
+| `/.cld/web/pages/roles.json` | 角色与权限：权限编辑/目录树/成员/复制删除（`cld:rbac`） |
+| `/.cld/web/pages/admin-users.json` | 用户管理：列表/新建/编辑（多角色/改密/附加权限）/删除 |
 | `/.cld/web/rbac.js` + `rbac.css` | 角色与权限原生模块（`window.CldRbac`，内联 Budding 渲染器 `cld:rbac`），供角色页与用户页共用 |
 | `/.cld/web/pages/recycle.json` | 回收站：列表、恢复（冲突可选覆盖）、彻底删除、清空 |
 | `/.cld/web/pages/shares.json` | 共享链接：创建（路径/权限/提取码/有效期/次数）、列表与撤销 |
@@ -248,7 +249,9 @@ cld-cli logout                                                              # �
 | `DELETE admin/users/:id` | 按 id 删除（保护：不能删除自己、至少保留一个管理员） |
 | `GET/POST admin/roles`、`GET/PUT/DELETE admin/roles/:id`、`POST admin/roles/:id/copy`、`PUT admin/roles/:id/members` | 角色 CRUD、复制与成员全量替换（系统角色保护；删除角色时零角色成员自动转入普通成员并返回 `moved_to_member`） |
 | `GET admin/dirs?path=/` | 目录选择器数据源（懒加载一层目录 `{path,name,has_children,children}`，过滤临时/保留名） |
-| `GET admin/logs?page&pageSize&username&method` | 分页日志 `{items,total,page,pageSize}`（`pageSize` 默认 20、最大 200） |
+| `GET admin/logs?page&pageSize&username&method` | 页码分页日志 `{items,total,page,pageSize}`（`pageSize` 默认 20、最大 200；总数缓存 15s） |
+| `GET admin/logs?before_id&pageSize&username&method` | 键集分页（避免深层 `OFFSET`）：`before_id` 空=首页、数字=取 `id < before_id`；返回含 `next_before_id`/`has_more` |
+| `GET admin/metrics` | 管理员数据层指标：`db`（blocking/锁等待/缓存）、`basic_hash_cache`、`access_log`、`pragma` |
 | `GET admin/stats` | `{users,logs,recent_24h,username,is_admin,perms,perms_text}` |
 
 统一响应信封：`{code:0,msg:"ok",data}` 成功；失败 `{code:<http status>,msg,data:null}`。

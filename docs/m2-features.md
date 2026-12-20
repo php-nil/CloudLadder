@@ -2,7 +2,7 @@
 
 > 日期：2026-12-19。范围：仅服务端 + 内置 Web 页面；客户端（Windows 客户端 / SMB 网关）未改。
 > 地基与数据目录/保留策略见 `docs/m2-foundation.md`；本文件记录已落地的接口与行为，便于验证与后续契约固化。
-> 后续注记（2026-12-20）：schema 已升至 **v4**（新增 RBAC 表 `roles` / `role_perms` / `user_roles`、Web 新增「角色与权限」页并重做「用户管理」页），见 `docs/admin-role-permission-design.md` §11；服务端测试现为 99 单元 + 1 集成（`server/tests/rbac_api.rs`）。
+> 后续注记（2026-12-20）：schema 已升至 **v4**（新增 RBAC 表 `roles` / `role_perms` / `user_roles`、Web 新增「角色与权限」页并重做「用户管理」页），见 `docs/admin-role-permission-design.md` §11；v5 版本对象库、v6 治理索引；服务端测试现为 **114 单元 + 2 集成**（`server/tests/rbac_api.rs`、`server/tests/data_layer_api.rs`）。
 
 ## 1. 存储与数据目录
 
@@ -14,7 +14,7 @@
   - `uploads/`：分块上传会话临时分片（`<session>/<idx>.part`）。
 - `[retention]` 策略：版本/回收站四项在写入/删除时即时裁剪；`log-retain-days` / `change-retain-days`（默认 90，0 = 永久）为 2026-12-20 新增。服务启动执行 `startup_maintenance()`（迁移 + 对账 + 一轮清理），此后每小时执行 `periodic_maintenance()`（两者共用 `maintenance_pass_locked`）：清理过期版本、回收站、上传会话、登录会话、访问日志与变更日志（推进 `meta.changes_purged_seq` 水位），并清扫零引用对象。
 - 变更日志裁剪后，旧游标请求 `GET /.cld/api/changes?cursor=` 返回 `{"items":[],"next_cursor":<水位>,"expired":true}`；`cld-cli sync pull` 检测到后自动改走全量重扫（`--json` 输出 `cursor_expired:true`），`cld-cli changes` 给出提示。
-- 数据层（2026-12-20，schema v6）：`Store` = 单写连接 + 只读连接池（WAL 下读不阻塞写）；`file_usage_under` 改用 `path` 主键范围扫描（`[dir+"/", dir+"0")`）；`list_logs` 动态条件命中 `idx_logs_user_id`/`idx_logs_method_id`；所有连接 `busy_timeout=5s`。详见 `docs/nas-expansion-feasibility.md` §4.4。
+- 数据层（2026-12-20，schema v6，两批改造，详见 `docs/nas-expansion-feasibility.md` §4.4）：`Store` = 单写连接 + 只读连接池（WAL 下读不阻塞写）；`file_usage_under` 改用 `path` 主键范围扫描（`[dir+"/", dir+"0")`）；`list_logs` 动态条件命中 `idx_logs_user_id`/`idx_logs_method_id`，总数缓存 15s 并支持 `before_id` 键集分页；所有连接 `busy_timeout=5s`。异步调用方经 `Store::blocking`（`spawn_blocking`）访问 DB；会话/设备令牌/密码校验结果短 TTL 缓存（30s/5s，相关写操作整体失效），WebDAV Basic sha512-crypt 校验缓存 60s；访问日志改为有界队列（4096）异步攒批（100ms/最多 256 条）单事务写入；`[storage]` 可配置 `synchronous`（默认 `full`）/`cache-size-kib`（默认 4096）/`temp-store`（默认 `memory`）；管理员指标 `GET /.cld/api/admin/metrics`、压测脚本 `tests/bench-http.py`。
 - `data-dir` 隔离自检不变：数据目录与共享目录不得互相包含，启动时拒绝。
 
 ## 2. HTTP 接口（均位于 `/.cld/api`，走统一登录态）

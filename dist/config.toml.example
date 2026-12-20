@@ -29,6 +29,12 @@ db = "cld-server.db"
 # log-retain-days = 90          # 访问日志保留天数（0 = 永久保留；启动与每小时周期维护时裁剪）
 # change-retain-days = 90       # 变更日志保留天数（0 = 永久保留；裁剪后旧游标客户端自动全量重扫）
 
+# 可选：SQLite 连接调优（默认值如下；对写连接与只读连接池一致生效）
+# [storage]
+# synchronous = "full"          # full（默认，断电不丢已提交事务）| normal（WAL 下更快，断电可能丢最近事务但不损坏库）
+# cache-size-kib = 4096         # 每连接页缓存 KiB（0 = SQLite 默认 2000；每个只读连接各占一份）
+# temp-store = "memory"         # memory（默认）| file（临时表/大排序落盘，省内存）
+
 # 可选：内嵌 SMB 网关（默认关闭）。启用后 Windows/macOS/Linux 可用系统 SMB 零安装接入。
 # 功能验证级：SMB 2.0.2/2.1、NTLMv2 认证、无签名/加密、无 oplock/租约；
 # 权限/配额/回收站/版本按 map-to 映射的服务端用户裁决。

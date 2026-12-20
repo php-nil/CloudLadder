@@ -92,8 +92,18 @@
 - 已做 ①：`Store` = 单写连接（`writer()`）+ 只读连接池（`reader()`，上限 8 空闲，`SQLITE_OPEN_READ_ONLY` 打开失败退回写连接）；所有连接 `busy_timeout=5s`。读请求不再与写互斥；只读连接拒绝写入，误用会立刻报错。
 - 已做 ②：`file_usage_under` 改 `path` 主键范围扫描（`path = dir OR (path >= dir+"/" AND path < dir+"0")`，单测用 `EXPLAIN QUERY PLAN` 断言命中索引且非全表扫）；`list_logs` 动态拼接过滤条件命中 v6 新索引 `idx_logs_user_id(username, id DESC)` / `idx_logs_method_id(method, id DESC)`，不再用 `?1='' OR col=?1`。
 - 已做 ③：`[retention]` 新增 `log-retain-days` / `change-retain-days`（默认 90，0 = 永久）；`FileService` 拆出 `maintenance_pass_locked`，`startup_maintenance` 与常驻 `periodic_maintenance`（`main.rs` 每小时定时任务，`MissedTickBehavior::Delay`）共用；`changes` 同名裁剪在同事务推进 `meta.changes_purged_seq`，`latest_change_seq` 取 `MAX(seq)` 与水位较大值（裁剪后水位不回退）；`GET /.cld/api/changes` 对 `cursor < changes_purged_seq` 返回 `expired:true` 与水位，`cld-cli sync pull` 自动改走全量重扫（JSON 增加 `cursor_expired`），`cld-cli changes` 输出提示。
-- 未做（后续）：DB 调用仍未 `spawn_blocking`/专用 DB 线程（保持同步调用，读路径已不与写互斥）；`list_logs` 每页 `COUNT(*)` 未去掉（过滤分支已走索引）；访问日志未改有界异步批量插入；会话/Basic 校验未加短 TTL 缓存；`synchronous`/`cache_size` 未调；无耗时/锁等待指标与压测脚本。
+- 未做（后续）：DB 调用仍未 `spawn_blocking`/专用 DB 线程（保持同步调用，读路径已不与写互斥）；`list_logs` 每页 `COUNT(*)` 未去掉（过滤分支已走索引）；访问日志未改有界异步批量插入；会话/Basic 校验未加短 TTL 缓存；`synchronous`/`cache_size` 未调；无耗时/锁等待指标与压测脚本。（以上均已由第二批处理，见下。）
 - 验证：服务端 108 单元 + 1 集成全过（新增读写分离、范围查询执行计划、日志过滤/裁剪、变更水位幂等、周期维护裁剪等单测）；`smoke-cli.ps1` 78 项、`test-installer.ps1` 31 项通过；手工端到端（隔离服务端 + CLI）验证日志/变更裁剪、`changes` 返回 `expired:true`、`sync pull` 两次连续过期均自动全量重扫且恢复增量。
+
+**第二批落地（2026-12-20，schema 仍为 v6，已实施）**
+
+- **DB 调用脱离 runtime**：新增 `Store::blocking(|s| ...)`（`tokio::task::spawn_blocking`，持有 `Store` clone、闭包 `Send + 'static`，panic 透传；累计 `blocking_calls`/`blocking_micros`）。所有 `/.cld/api/*`（文件、管理、M2）、公开分享、会话/Basic/设备令牌鉴权、`FileService::record_change`、`StagedWrite::finish` 的配额校验、SMB 覆盖写变更记录均经 `blocking`；`session.rs` 的 `current_user`/`session_user_from_headers`/`basic_user`/`device_basic_user` 与 `auth::refresh_auth` 改为 async。**残留**：`FileService` 历史快照/版本/回收站/归属等写锁内 `Store` 调用仍为同步执行（写路径本身由全局写锁串行且单次耗时短，未逐项搬入 blocking，列为后续优化）。
+- **日志分页去 `COUNT(*)` + 键集分页**：`LogCountCache` 按 `(username, method)` 缓存总数 15s（上限 64），批量插入时对已缓存键增量修正，裁剪/删除时清空；页码模式改用缓存总数。新增键集模式 `GET /.cld/api/admin/logs?before_id=<id>`（`before_id` 存在即为键集模式：空值 = 第一页，数字 = `id < before_id`，`ORDER BY id DESC LIMIT pageSize+1`，返回 `{items,total,pageSize,next_before_id,has_more}`）；不传 `before_id` 保持旧 `page` 响应，Web 日志页不变。
+- **访问日志有界异步批量**：`AccessLogQueue`（`std::sync::mpsc::sync_channel(4096)` + 专用线程 `cld-access-log`）；请求路径只 `try_send`，队满则丢弃并计 `dropped`；写线程 `recv_timeout(100ms)` 攒批（单批最多 256 条）在一个事务内 prepared insert，成功后更新 `LogCountCache`；通道关闭（进程退出）时刷完剩余条目。**取舍**：崩溃最多丢队列内/最近一个未落库批次；日志入库最多约 100ms 延迟（测试轮询等待），队列容量与批大小见指标。
+- **鉴权短 TTL 缓存**：`Store::AuthCache` 缓存会话解析、设备令牌解析与密码校验结果（正结果 TTL 30s、负结果 5s、上限 1024，满则整体清空）；所有鉴权相关写操作（用户/角色/成员/用户角色/会话/设备令牌的创建、修改、删除、吊销）提交后调用 `invalidate_auth_cache()` 整体失效。WebDAV Basic 的 sha512-crypt 校验结果按 `(用户名, 密码 sha256, 存储密码哈希)` 缓存 60s（上限 1024；改密后存储哈希变化自然失配）。设备令牌 `last_seen_at` 写库节流为最多每 60s 一次。**取舍**：缓存只在本进程显式失效；单实例下注销/改密/删用户立即生效，多实例共享同一数据库时其他实例最多滞后 TTL，当前部署模型为单实例。
+- **PRAGMA 调优可配置**：新增 `[storage]`：`synchronous = "full"`（默认；`normal` 在 WAL 下更快但断电可能丢最近事务，不损坏库）、`cache-size-kib = 4096`（每连接，0 = SQLite 默认；只读连接池每个连接各占一份）、`temp-store = "memory"`（默认；`file` 省内存）。写连接打开与只读连接每次新建时应用；未知键拒绝启动。周期维护末尾执行 `PRAGMA optimize`；默认值保持持久性优先（`full`），不改变现有数据安全语义。
+- **指标与压测**：新增管理员接口 `GET /.cld/api/admin/metrics`，返回 `{db, basic_hash_cache, access_log, pragma}`：DB 阻塞调用次数/耗时、写锁获取次数/等待总耗时/最大等待、只读连接借出/等待/新建数、会话/设备/密码缓存命中与未命中；Basic 哈希缓存命中；日志队列容量/批上限/刷写间隔/入队/丢弃/批数/写入行数；当前 PRAGMA 设置。新增 `tests/bench-http.py`（仅标准库）：并发压测 `get`/`put`/`propfind`/`changes`/`logs`，输出请求数/错误/rps/p50/p95/p99 与服务端指标增量（前后快照差值），自动创建并清理压测临时目录，支持 `--json`。
+- **验证**：服务端 `cargo test --release` **114 单元 + 2 集成**（新增 `server/tests/data_layer_api.rs`：异步日志落库、页码与键集分页无重叠无遗漏、过滤键集、`admin/metrics` 增量与默认 PRAGMA、登录→`/me`→注销后同 Cookie 立即 401 与缓存命中）全过；隔离服务端实测 `tests/bench-http.py`（4 并发×1.5s 五场景，零错误，指标增量正常）；`bash scripts/build.sh`、`tests/smoke-cli.ps1`、`tests/test-installer.ps1` 全过。
 
 ### 4.5 是否分库
 
@@ -170,12 +180,12 @@
 ## 7. 已拍板
 
 - **Web 体验继续用 Budding**（不新建独立 SPA/PWA 客户端）。相册、媒体播放等富交互以 Budding 渲染器/组件增强（参考 `server/assets/web/rbac.js` 的 `cld:rbac` 注入模式，经 `embed.renderers` 注册）；若未来评估 Budding 无法承载，再另立 `clients/web/`，服务端不受影响。
-- **数据层**：现阶段不分库；检索首选同库 FTS5（trigram vs 预分词实现前小样定）；日志/变更设保留窗口（`log-retain-days`/`change-retain-days`，默认 90 天），裁剪变更以 `changes_purged_seq` 水位 + `expired` 标记要求旧游标客户端全量重扫。
+- **数据层**：现阶段不分库；检索首选同库 FTS5（trigram vs 预分词实现前小样定）；日志/变更设保留窗口（`log-retain-days`/`change-retain-days`，默认 90 天），裁剪变更以 `changes_purged_seq` 水位 + `expired` 标记要求旧游标客户端全量重扫。数据层两批抗压改造已落地（§4.4：读写连接分离、索引与表治理、`spawn_blocking`、日志异步批量、鉴权缓存、`[storage]` PRAGMA 配置、指标与压测脚本）。
 - **版本存储**：采用 §6「`data-dir` 内对象库（CAS）+ 引用计数」，schema v5 已实施（历史版本；回收站暂保持 `recycle/` 载荷，块级 CDC 留待 §6.3 触发条件）。
 
 ## 8. 建议路线（现有路线上的后续增量）
 
-1. 数据层：第一批已落地（§4.4 末尾：读写连接分离、索引查询、日志/变更保留与每小时周期维护、游标过期）；后续：`spawn_blocking`/专用 DB 线程、访问日志异步批量、会话缓存、压测基准与指标 → 量化后再决定是否继续。
+1. 数据层：两批均已落地（§4.4：读写连接分离、索引查询、日志/变更保留与每小时周期维护、游标过期；`spawn_blocking`、日志总数缓存/键集分页、访问日志异步批量、鉴权缓存、`[storage]` PRAGMA 配置、指标与压测脚本，schema 仍为 v6）。后续按 `tests/bench-http.py` 与 `/.cld/api/admin/metrics` 实测决定是否继续（如写锁内快照/哈希出锁、FileService 写锁内 Store 调用搬入 blocking、按需迁 PostgreSQL）。
 2. 平滑功能第一批：搜索（FTS5）、常驻后台任务器、缩略图/媒体元数据、审计流水、标签/收藏。
 3. 版本存储对象库已落地（§6.2）；后续：写锁外哈希/rename、`file_owners` sha 缓存、回收站并入对象库按需评估；大文件客户端块级流式排期（与版本/分块上传协同）。
 4. 每项交付照现有约束：同步测试、`docs/changes/YYYY-MM-DD.md`、相关文档；不破坏「服务端唯一、FileService 单出口、先功能后协议」。

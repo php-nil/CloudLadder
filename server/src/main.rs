@@ -91,7 +91,7 @@ async fn main() -> Result<()> {
         .db_path
         .clone()
         .unwrap_or_else(|| std::path::PathBuf::from("cld-server.db"));
-    let store = Store::open(&db_path)
+    let store = Store::open_with_settings(&db_path, args.storage.clone())
         .with_context(|| format!("Failed to open database {}", db_path.display()))?;
     if store.user_count() == 0 {
         let admin_pw = args

@@ -12,10 +12,11 @@
 | `smoke-cli.ps1` | CLI 端到端冒烟 | PowerShell 7+、已构建的 `dist/cld-server.exe` 与 `dist/cld-cli.exe` | 78 项：启动隔离服务端，覆盖登录/设备令牌、文件操作、分块续传、版本/回收站/共享、用量设备、变更日志、`sync pull` 全量/增量/预演/清理、退出吊销 |
 | `smoke-smb.py` | 内嵌 SMB 网关冒烟 | Python + `gateways/smb/.venv`（impacket）、以 `[smb] enabled=true` 启动的 `dist/cld-server.exe` | 10 项：NTLMv2 登录、列目录、写入/读回/覆盖、建目录、子目录写入、改名、删除文件与空目录，直连内嵌 SMB 端口 |
 | `ci-mount-smoke.ps1` | 挂载端到端编排 | PowerShell 7+、已构建的 `dist/cld-server.exe` 与 `dist/cld.exe`、WinFsp | 编排脚本：自动起隔离服务端与客户端（隔离 LOCALAPPDATA），经 `/local/api` 配置账号并等待挂载，依次跑 `smoke-client.ps1`（21 项）与 `ui_proxy_test.mjs`（无浏览器时跳过），结束卸载并清理；CI 挂载冒烟与本地复用同一入口 |
+| `bench-http.py` | HTTP 最小压测基准 | Python 3（仅标准库）、运行中的服务端与管理员账号 | 并发压测 `get`/`put`/`propfind`/`changes`/`logs`，输出 rps/p50/p95/p99 与 `/.cld/api/admin/metrics` 指标增量（DB blocking/写锁等待/缓存/访问日志队列）；自动创建并清理共享根下 `bench-<随机>` 临时目录；`--json` 便于采集 |
 
 ## 常用命令（在仓库根目录执行）
 
-> 服务端 Rust 集成测试位于 `server/tests/`（当前 `rbac_api.rs`：角色/权限 API 与 WebDAV 热生效端到端），随 `cd server && cargo test --release` 自动运行。
+> 服务端 Rust 集成测试位于 `server/tests/`（`rbac_api.rs`：角色/权限 API 与 WebDAV 热生效端到端；`data_layer_api.rs`：访问日志异步落库、日志键集/页码分页、`admin/metrics`、会话/密码缓存失效与默认 `[storage]` PRAGMA），随 `cd server && cargo test --release` 自动运行。
 
 ```powershell
 # 安装器隔离验证（先执行 bash scripts/build.sh）
@@ -38,6 +39,10 @@ node tests/ui/ui_test_flows.mjs
 
 # HTTP/2 冒烟
 gateways\smb\.venv\Scripts\python.exe tests\h2_check.py http://127.0.0.1:5011 admin admin123
+
+# HTTP 压测基准（先启动服务端，默认 127.0.0.1:5055 admin/admin123）
+python tests/bench-http.py --base http://127.0.0.1:5055 --user admin --password admin123 --concurrency 8 --duration 3
+python tests/bench-http.py --base http://127.0.0.1:5055 --concurrency 4 --duration 2 --scenarios get,put,logs --json
 
 # SMB 回放语料（先启动测试服务端）
 gateways\smb\.venv\Scripts\python.exe tests\corpus\run_corpus.py --upstream http://127.0.0.1:5011

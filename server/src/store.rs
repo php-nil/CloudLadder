@@ -1,12 +1,18 @@
+use crate::args::StorageSettings;
 use anyhow::{anyhow, bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use rusqlite::OpenFlags;
+use std::collections::HashMap;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender},
+    Arc, Mutex,
+};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub fn now_ts() -> i64 {
     SystemTime::now()
@@ -228,6 +234,14 @@ pub struct Store {
     conn: Arc<Mutex<Connection>>,
     /// 只读连接池：WAL 下读不阻塞写、写不阻塞读。
     readers: Arc<ReadPool>,
+    /// 连接调优配置（`[storage]`）。
+    settings: Arc<StorageSettings>,
+    /// 会话/设备/密码校验结果的短 TTL 内存缓存。
+    auth_cache: Arc<AuthCache>,
+    /// 访问日志总数缓存（避免每页列表都 `COUNT(*)`）。
+    log_counts: Arc<LogCountCache>,
+    /// 轻量运行指标（DB 等待/耗时、缓存命中、日志队列）。
+    metrics: Arc<DbMetrics>,
 }
 
 /// 所有连接的 SQLite 锁等待上限。
@@ -235,15 +249,264 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// 只读连接池最多缓存的空闲连接数（超出直接关闭）。
 const MAX_IDLE_READERS: usize = 8;
 
+/// 轻量运行指标（原子计数，零锁；供 `/admin/metrics` 与管理排查读取）。
+#[derive(Default)]
+pub struct DbMetrics {
+    pub blocking_calls: AtomicU64,
+    pub blocking_micros: AtomicU64,
+    pub writer_locks: AtomicU64,
+    pub writer_wait_micros: AtomicU64,
+    pub writer_wait_max_micros: AtomicU64,
+    pub reader_checkouts: AtomicU64,
+    pub reader_wait_micros: AtomicU64,
+    pub reader_opens: AtomicU64,
+    pub session_cache_hits: AtomicU64,
+    pub session_cache_misses: AtomicU64,
+    pub device_cache_hits: AtomicU64,
+    pub device_cache_misses: AtomicU64,
+    pub password_cache_hits: AtomicU64,
+    pub password_cache_misses: AtomicU64,
+}
+
+/// 指标快照（序列化为 `/api/admin/metrics` 的 `db` / `auth_cache` 字段）。
+#[derive(Debug, Clone, Serialize)]
+pub struct StoreMetricsSnapshot {
+    pub blocking_calls: u64,
+    pub blocking_micros: u64,
+    pub writer_locks: u64,
+    pub writer_wait_micros: u64,
+    pub writer_wait_max_micros: u64,
+    pub reader_checkouts: u64,
+    pub reader_wait_micros: u64,
+    pub reader_opens: u64,
+    pub session_cache_hits: u64,
+    pub session_cache_misses: u64,
+    pub device_cache_hits: u64,
+    pub device_cache_misses: u64,
+    pub password_cache_hits: u64,
+    pub password_cache_misses: u64,
+}
+
+fn record_wait(metric: &AtomicU64, max: Option<&AtomicU64>, elapsed: Duration) {
+    let us = elapsed.as_micros() as u64;
+    metric.fetch_add(us, Ordering::Relaxed);
+    if let Some(max) = max {
+        max.fetch_max(us, Ordering::Relaxed);
+    }
+}
+
+/// 会话/设备令牌/密码校验结果缓存：正结果 TTL 30s、负结果 5s，表项上限 1024
+/// （达到上限整体清空）。任何影响鉴权的 Store 写操作都会调用 `clear()` 立即失效，
+/// TTL 仅作为兜底与内存上限。
+const AUTH_POS_TTL: Duration = Duration::from_secs(30);
+const AUTH_NEG_TTL: Duration = Duration::from_secs(5);
+const AUTH_CACHE_MAX: usize = 1024;
+
+#[derive(Default)]
+struct AuthCache {
+    /// session token → 用户
+    sessions: Mutex<HashMap<String, (Instant, Option<SessionUser>)>>,
+    /// (设备令牌摘要, 可选用户名限制) → 用户
+    devices: Mutex<HashMap<(String, Option<String>), (Instant, Option<SessionUser>)>>,
+    /// (用户名小写, 密码 sha256 hex) → 用户
+    passwords: Mutex<HashMap<(String, String), (Instant, Option<SessionUser>)>>,
+}
+
+impl AuthCache {
+    fn clear(&self) {
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.devices.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.passwords.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
+fn cache_expiry(positive: bool) -> Instant {
+    Instant::now() + if positive { AUTH_POS_TTL } else { AUTH_NEG_TTL }
+}
+
+/// 访问日志总数缓存：按 (用户名过滤, 方法过滤) 缓存 15 秒；批量写入时对已缓存键增量修正，
+/// 裁剪时整体清空。页面翻页不再每次都 `COUNT(*)`。
+const LOG_COUNT_TTL: Duration = Duration::from_secs(15);
+const LOG_COUNT_MAX: usize = 64;
+
+#[derive(Default)]
+struct LogCountCache {
+    entries: Mutex<HashMap<(String, String), (i64, Instant)>>,
+}
+
+impl LogCountCache {
+    fn clear(&self) {
+        self.entries.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    fn note_insert(&self, entries: &[LogEntry]) {
+        if entries.is_empty() {
+            return;
+        }
+        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        for ((fu, fm), (count, _)) in map.iter_mut() {
+            let delta = entries
+                .iter()
+                .filter(|e| (fu.is_empty() || e.username == *fu) && (fm.is_empty() || e.method == *fm))
+                .count() as i64;
+            *count += delta;
+        }
+    }
+}
+
+/// 一条访问日志（异步批量写入与同步单条写入共用）。
+#[derive(Debug, Clone)]
+pub struct LogEntry {
+    pub ts: i64,
+    pub username: String,
+    pub method: String,
+    pub path: String,
+    pub status: i64,
+    pub ip: String,
+}
+
+impl LogEntry {
+    pub fn new(username: Option<&str>, method: &str, path: &str, status: u16, ip: &str, ts: i64) -> Self {
+        Self {
+            ts,
+            username: username.unwrap_or("").to_string(),
+            method: method.to_string(),
+            path: path.to_string(),
+            status: status as i64,
+            ip: ip.to_string(),
+        }
+    }
+}
+
+/// 有界异步访问日志队列上限（队列满时丢弃新日志并计入 `dropped`，不阻塞请求线程）。
+pub const ACCESS_LOG_QUEUE_CAP: usize = 4096;
+/// 单批最多写入条数。
+const ACCESS_LOG_BATCH_MAX: usize = 256;
+/// 无新日志时的最长攒批时间（毫秒）。
+const ACCESS_LOG_FLUSH_MS: u64 = 100;
+
+#[derive(Default)]
+struct LogQueueStats {
+    enqueued: AtomicU64,
+    dropped: AtomicU64,
+    batches: AtomicU64,
+    inserted: AtomicU64,
+}
+
+/// 访问日志异步写入器：专用线程 + 有界队列批量事务插入。
+///
+/// 请求线程只做非阻塞 `try_send`；队列满时丢弃并计数（不阻塞请求）。
+/// 后台线程每 100ms 或攒够 256 条提交一个事务；进程退出/崩溃最多丢最近一小批日志。
+#[derive(Clone)]
+pub struct AccessLogQueue {
+    tx: SyncSender<LogEntry>,
+    stats: Arc<LogQueueStats>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AccessLogQueueSnapshot {
+    pub capacity: usize,
+    pub batch_max: usize,
+    pub flush_ms: u64,
+    pub enqueued: u64,
+    pub dropped: u64,
+    pub batches: u64,
+    pub inserted: u64,
+}
+
+impl AccessLogQueue {
+    pub fn spawn(store: Store) -> Self {
+        let (tx, rx) = sync_channel::<LogEntry>(ACCESS_LOG_QUEUE_CAP);
+        let stats = Arc::new(LogQueueStats::default());
+        let thread_stats = stats.clone();
+        let spawned = std::thread::Builder::new()
+            .name("cld-access-log".to_string())
+            .spawn(move || access_log_writer_loop(store, rx, thread_stats));
+        if let Err(e) = spawned {
+            log::warn!("failed to spawn access log writer thread: {e}");
+        }
+        Self { tx, stats }
+    }
+
+    /// 非阻塞入队；队列满或后台线程不可用时丢弃（计入 `dropped`）。
+    pub fn record(&self, entry: LogEntry) {
+        self.stats.enqueued.fetch_add(1, Ordering::Relaxed);
+        if self.tx.try_send(entry).is_err() {
+            self.stats.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn snapshot(&self) -> AccessLogQueueSnapshot {
+        AccessLogQueueSnapshot {
+            capacity: ACCESS_LOG_QUEUE_CAP,
+            batch_max: ACCESS_LOG_BATCH_MAX,
+            flush_ms: ACCESS_LOG_FLUSH_MS,
+            enqueued: self.stats.enqueued.load(Ordering::Relaxed),
+            dropped: self.stats.dropped.load(Ordering::Relaxed),
+            batches: self.stats.batches.load(Ordering::Relaxed),
+            inserted: self.stats.inserted.load(Ordering::Relaxed),
+        }
+    }
+}
+
+fn access_log_writer_loop(store: Store, rx: Receiver<LogEntry>, stats: Arc<LogQueueStats>) {
+    let mut batch: Vec<LogEntry> = Vec::with_capacity(ACCESS_LOG_BATCH_MAX);
+    let flush = |batch: &mut Vec<LogEntry>, stats: &Arc<LogQueueStats>| {
+        if batch.is_empty() {
+            return;
+        }
+        stats.batches.fetch_add(1, Ordering::Relaxed);
+        match store.add_logs_batch(batch) {
+            Ok(n) => {
+                stats.inserted.fetch_add(n as u64, Ordering::Relaxed);
+            }
+            Err(e) => log::warn!("access log batch insert failed ({} rows): {e}", batch.len()),
+        }
+        batch.clear();
+    };
+    loop {
+        match rx.recv_timeout(Duration::from_millis(ACCESS_LOG_FLUSH_MS)) {
+            Ok(entry) => {
+                batch.push(entry);
+                while batch.len() < ACCESS_LOG_BATCH_MAX {
+                    match rx.try_recv() {
+                        Ok(e) => batch.push(e),
+                        Err(_) => break,
+                    }
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                while let Ok(e) = rx.try_recv() {
+                    batch.push(e);
+                    if batch.len() >= ACCESS_LOG_BATCH_MAX {
+                        flush(&mut batch, &stats);
+                    }
+                }
+                flush(&mut batch, &stats);
+                break;
+            }
+        }
+        flush(&mut batch, &stats);
+    }
+}
+
 /// 只读连接池（按需创建、用完归还、空闲上限 `MAX_IDLE_READERS`）。
 struct ReadPool {
     path: PathBuf,
     idle: Mutex<Vec<Connection>>,
+    settings: Arc<StorageSettings>,
+    metrics: Arc<DbMetrics>,
 }
 
 impl ReadPool {
-    fn new(path: &Path) -> Self {
-        Self { path: path.to_path_buf(), idle: Mutex::new(Vec::new()) }
+    fn new(path: &Path, settings: Arc<StorageSettings>, metrics: Arc<DbMetrics>) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            idle: Mutex::new(Vec::new()),
+            settings,
+            metrics,
+        }
     }
 
     fn checkout(&self) -> Result<Connection> {
@@ -256,6 +519,9 @@ impl ReadPool {
         )
         .with_context(|| format!("open sqlite reader {}", self.path.display()))?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
+        conn.execute_batch(&self.settings.conn_pragmas())
+            .context("apply sqlite reader pragmas")?;
+        self.metrics.reader_opens.fetch_add(1, Ordering::Relaxed);
         Ok(conn)
     }
 
@@ -612,7 +878,14 @@ fn sync_is_admin(conn: &Connection) -> Result<()> {
 }
 
 impl Store {
+    /// 默认配置打开（单元测试/工具用；服务端主入口用 `open_with_settings` 应用 `[storage]`）。
+    #[allow(dead_code)]
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_with_settings(path, StorageSettings::default())
+    }
+
+    /// 按 `[storage]` 配置打开数据库并应用连接 PRAGMA。
+    pub fn open_with_settings(path: &Path, settings: StorageSettings) -> Result<Self> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent).ok();
@@ -660,11 +933,86 @@ impl Store {
             );
             "#,
         )?;
+        conn.execute_batch(&settings.conn_pragmas())
+            .context("apply sqlite writer pragmas")?;
         migrate(&conn)?;
+        let settings = Arc::new(settings);
+        let metrics = Arc::new(DbMetrics::default());
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
-            readers: Arc::new(ReadPool::new(path)),
+            readers: Arc::new(ReadPool::new(path, settings.clone(), metrics.clone())),
+            settings,
+            auth_cache: Arc::new(AuthCache::default()),
+            log_counts: Arc::new(LogCountCache::default()),
+            metrics,
         })
+    }
+
+    /// 当前生效的连接调优配置。
+    pub fn storage_settings(&self) -> StorageSettings {
+        (*self.settings).clone()
+    }
+
+    /// 指标快照（原子读数，不加任何锁）。
+    pub fn metrics_snapshot(&self) -> StoreMetricsSnapshot {
+        let m = &self.metrics;
+        StoreMetricsSnapshot {
+            blocking_calls: m.blocking_calls.load(Ordering::Relaxed),
+            blocking_micros: m.blocking_micros.load(Ordering::Relaxed),
+            writer_locks: m.writer_locks.load(Ordering::Relaxed),
+            writer_wait_micros: m.writer_wait_micros.load(Ordering::Relaxed),
+            writer_wait_max_micros: m.writer_wait_max_micros.load(Ordering::Relaxed),
+            reader_checkouts: m.reader_checkouts.load(Ordering::Relaxed),
+            reader_wait_micros: m.reader_wait_micros.load(Ordering::Relaxed),
+            reader_opens: m.reader_opens.load(Ordering::Relaxed),
+            session_cache_hits: m.session_cache_hits.load(Ordering::Relaxed),
+            session_cache_misses: m.session_cache_misses.load(Ordering::Relaxed),
+            device_cache_hits: m.device_cache_hits.load(Ordering::Relaxed),
+            device_cache_misses: m.device_cache_misses.load(Ordering::Relaxed),
+            password_cache_hits: m.password_cache_hits.load(Ordering::Relaxed),
+            password_cache_misses: m.password_cache_misses.load(Ordering::Relaxed),
+        }
+    }
+
+    /// 把一次同步 `Store` 操作放到 blocking 线程池执行，不占用 tokio worker 线程。
+    ///
+    /// 异步处理入口统一用 `store.blocking(|s| s.xxx()).await`；闭包需为 `'static`，
+    /// 捕获的参数用 `String`/`Vec` 所有权传入。同步/事务性内部代码（如 `FileService`）
+    /// 仍可直接调用同步方法。
+    pub async fn blocking<T, F>(&self, f: F) -> T
+    where
+        T: Send + 'static,
+        F: FnOnce(Store) -> T + Send + 'static,
+    {
+        let store = self.clone();
+        let metrics = self.metrics.clone();
+        let joined = tokio::task::spawn_blocking(move || {
+            let started = Instant::now();
+            let out = f(store);
+            metrics.blocking_calls.fetch_add(1, Ordering::Relaxed);
+            metrics
+                .blocking_micros
+                .fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+            out
+        })
+        .await;
+        match joined {
+            Ok(v) => v,
+            Err(e) => match e.try_into_panic() {
+                Ok(panic) => std::panic::resume_unwind(panic),
+                Err(_) => panic!("blocking db task cancelled"),
+            },
+        }
+    }
+
+    /// 执行 `PRAGMA optimize`（周期维护结束时调用，按查询模式更新统计信息）。
+    pub fn optimize(&self) {
+        let _ = self.writer().execute_batch("PRAGMA optimize;");
+    }
+
+    /// 使会话/设备/密码校验缓存全部失效（鉴权相关写操作统一调用）。
+    fn invalidate_auth_cache(&self) {
+        self.auth_cache.clear();
     }
 
     /// 数据库结构版本（`PRAGMA user_version`）。
@@ -690,12 +1038,21 @@ impl Store {
 
     /// 写连接（写操作与需要一致读写的路径）。
     fn writer(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+        let started = Instant::now();
+        let guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        self.metrics.writer_locks.fetch_add(1, Ordering::Relaxed);
+        record_wait(
+            &self.metrics.writer_wait_micros,
+            Some(&self.metrics.writer_wait_max_micros),
+            started.elapsed(),
+        );
+        guard
     }
 
     /// 只读连接（来自只读连接池；打开失败时退回写连接）。
     fn reader(&self) -> ReadConn<'_> {
-        match self.readers.checkout() {
+        let started = Instant::now();
+        let conn = match self.readers.checkout() {
             Ok(conn) => ReadConn {
                 source: ReadSource::Pooled {
                     pool: &self.readers,
@@ -707,7 +1064,10 @@ impl Store {
                     self.conn.lock().unwrap_or_else(|e| e.into_inner()),
                 ),
             },
-        }
+        };
+        self.metrics.reader_checkouts.fetch_add(1, Ordering::Relaxed);
+        record_wait(&self.metrics.reader_wait_micros, None, started.elapsed());
+        conn
     }
 
     // ---------- meta ----------
@@ -826,6 +1186,7 @@ impl Store {
             )?;
         }
         tx.commit()?;
+        self.invalidate_auth_cache();
         drop(conn);
         self.get_user_by_id(id).ok_or_else(|| anyhow!("创建用户失败"))
     }
@@ -874,6 +1235,48 @@ impl Store {
         } else {
             None
         }
+    }
+
+    fn password_cache_key(username: &str, password: &str) -> (String, String) {
+        (
+            username.to_ascii_lowercase(),
+            hex::encode(Sha256::digest(password.as_bytes())),
+        )
+    }
+
+    fn verify_password_and_cache(&self, username: &str, password: &str) -> Option<SessionUser> {
+        let user = self.verify_password(username, password);
+        auth_cache_put(
+            &self.auth_cache.passwords,
+            Self::password_cache_key(username, password),
+            user.clone(),
+            user.is_some(),
+        );
+        user
+    }
+
+    /// 同步密码校验（带短 TTL 缓存；命中不再查库、不重算 sha512-crypt）。供单测与同步调用方。
+    #[allow(dead_code)]
+    pub fn verify_password_cached(&self, username: &str, password: &str) -> Option<SessionUser> {
+        let key = Self::password_cache_key(username, password);
+        if let Some(hit) = auth_cache_peek(&self.auth_cache.passwords, &key) {
+            self.metrics.password_cache_hits.fetch_add(1, Ordering::Relaxed);
+            return hit;
+        }
+        self.metrics.password_cache_misses.fetch_add(1, Ordering::Relaxed);
+        self.verify_password_and_cache(username, password)
+    }
+
+    /// 异步密码校验：命中内存缓存直接返回；未命中在 blocking 线程池查库 + sha512-crypt。
+    pub async fn verify_password_async(&self, username: String, password: String) -> Option<SessionUser> {
+        let key = Self::password_cache_key(&username, &password);
+        if let Some(hit) = auth_cache_peek(&self.auth_cache.passwords, &key) {
+            self.metrics.password_cache_hits.fetch_add(1, Ordering::Relaxed);
+            return hit;
+        }
+        self.metrics.password_cache_misses.fetch_add(1, Ordering::Relaxed);
+        self.blocking(move |s| s.verify_password_and_cache(&username, &password))
+            .await
     }
 
     pub fn list_users(&self) -> Result<Vec<UserInfo>> {
@@ -1013,6 +1416,7 @@ impl Store {
             }
         }
         tx.commit()?;
+        self.invalidate_auth_cache();
         drop(conn);
         self.get_user_by_id(id).ok_or_else(|| anyhow!("用户不存在"))
     }
@@ -1040,6 +1444,7 @@ impl Store {
         if n == 0 {
             bail!("用户不存在");
         }
+        self.invalidate_auth_cache();
         Ok(())
     }
 
@@ -1170,6 +1575,7 @@ impl Store {
             )?;
         }
         tx.commit()?;
+        self.invalidate_auth_cache();
         drop(conn);
         self.get_role(id)?.ok_or_else(|| anyhow!("创建角色失败"))
     }
@@ -1231,6 +1637,7 @@ impl Store {
             }
         }
         tx.commit()?;
+        self.invalidate_auth_cache();
         drop(conn);
         self.get_role(id)?.ok_or_else(|| anyhow!("角色不存在: {id}"))
     }
@@ -1302,6 +1709,7 @@ impl Store {
         tx.execute("DELETE FROM roles WHERE id = ?1", params![id])?;
         sync_is_admin(&tx)?;
         tx.commit()?;
+        self.invalidate_auth_cache();
         Ok(moved)
     }
 
@@ -1357,6 +1765,7 @@ impl Store {
         }
         sync_is_admin(&tx)?;
         tx.commit()?;
+        self.invalidate_auth_cache();
         Ok(())
     }
 
@@ -1404,6 +1813,7 @@ impl Store {
         }
         sync_is_admin(&tx)?;
         tx.commit()?;
+        self.invalidate_auth_cache();
         Ok(())
     }
 
@@ -1419,6 +1829,7 @@ impl Store {
             "INSERT INTO sessions(token, user_id, expires_at, created_at) VALUES(?1, ?2, ?3, ?4)",
             params![token, user_id, now + ttl_secs, now],
         )?;
+        self.invalidate_auth_cache();
         Ok(token)
     }
 
@@ -1443,66 +1854,166 @@ impl Store {
         Some(SessionUser { id, username, is_admin: is_admin != 0 })
     }
 
+    /// 同步会话解析（带短 TTL 内存缓存：命中不查库；过期/无效结果也做 5s 负缓存）。供单测与同步调用方。
+    #[allow(dead_code)]
+    pub fn get_session_cached(&self, token: &str) -> Option<SessionUser> {
+        let key = token.to_string();
+        if let Some(hit) = auth_cache_peek(&self.auth_cache.sessions, &key) {
+            self.metrics.session_cache_hits.fetch_add(1, Ordering::Relaxed);
+            return hit;
+        }
+        self.metrics.session_cache_misses.fetch_add(1, Ordering::Relaxed);
+        let user = self.get_session(token);
+        auth_cache_put(
+            &self.auth_cache.sessions,
+            key,
+            user.clone(),
+            user.is_some(),
+        );
+        user
+    }
+
+    /// 异步会话解析：命中内存缓存直接返回；未命中才 `spawn_blocking` 查库。
+    pub async fn resolve_session(&self, token: String) -> Option<SessionUser> {
+        if let Some(hit) = auth_cache_peek(&self.auth_cache.sessions, &token) {
+            self.metrics.session_cache_hits.fetch_add(1, Ordering::Relaxed);
+            return hit;
+        }
+        self.metrics.session_cache_misses.fetch_add(1, Ordering::Relaxed);
+        self.blocking(move |s| {
+            let user = s.get_session(&token);
+            auth_cache_put(
+                &s.auth_cache.sessions,
+                token,
+                user.clone(),
+                user.is_some(),
+            );
+            user
+        })
+        .await
+    }
+
     pub fn delete_session(&self, token: &str) {
         let _ = self.writer().execute("DELETE FROM sessions WHERE token = ?1", params![token]);
+        self.invalidate_auth_cache();
     }
 
     // ---------- logs ----------
+    /// 单条写入访问日志（测试/同步代码用；HTTP 请求走 `AccessLogQueue` 异步批量）。
+    #[allow(dead_code)]
     pub fn add_log(&self, username: Option<&str>, method: &str, path: &str, status: u16, ip: &str) {
-        let _ = self.writer().execute(
-            "INSERT INTO logs(ts, username, method, path, status, ip) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-            params![now_ts(), username.unwrap_or(""), method, path, status as i64, ip],
-        );
+        let entry = LogEntry::new(username, method, path, status, ip, now_ts());
+        let _ = self.add_logs_batch(std::slice::from_ref(&entry));
     }
 
-    /// 分页查询访问日志。过滤条件动态拼接，让 SQLite 能命中
-    /// `idx_logs_user_id(username, id DESC)` / `idx_logs_method_id(method, id DESC)`，
-    /// 不再使用 `?1 = '' OR username = ?1`（优化器无法据此选索引）。
-    pub fn list_logs(&self, limit: i64, offset: i64, filter_user: Option<&str>, filter_method: Option<&str>) -> Result<(i64, Vec<LogRow>)> {
-        let conn = self.reader();
-        let fu = filter_user.unwrap_or("").trim();
-        let fm = filter_method.unwrap_or("").trim().to_uppercase();
-        let mut cond = String::new();
-        let mut vals: Vec<rusqlite::types::Value> = Vec::new();
-        if !fu.is_empty() {
-            cond.push_str("username = ?");
-            vals.push(fu.to_string().into());
+    /// 批量插入访问日志（单事务；异步日志队列与单条写入共用），并增量修正已缓存的总数。
+    pub fn add_logs_batch(&self, entries: &[LogEntry]) -> Result<usize> {
+        if entries.is_empty() {
+            return Ok(0);
         }
-        if !fm.is_empty() {
-            if !cond.is_empty() {
-                cond.push_str(" AND ");
+        let mut conn = self.writer();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO logs(ts, username, method, path, status, ip) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            for e in entries {
+                stmt.execute(params![e.ts, e.username, e.method, e.path, e.status, e.ip])?;
             }
-            cond.push_str("method = ?");
-            vals.push(fm.into());
         }
-        let where_sql = if cond.is_empty() { String::new() } else { format!(" WHERE {cond}") };
+        tx.commit()?;
+        self.log_counts.note_insert(entries);
+        Ok(entries.len())
+    }
+
+    /// 读取（或按 15s TTL 重算）某过滤条件下的日志总数。
+    fn log_count_cached(&self, filters: &LogFilters) -> Result<i64> {
+        let key = (filters.fu.clone(), filters.fm.clone());
+        {
+            let map = self.log_counts.entries.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((count, exp)) = map.get(&key) {
+                if *exp > Instant::now() {
+                    return Ok(*count);
+                }
+            }
+        }
+        let conn = self.reader();
         let total: i64 = conn.query_row(
-            &format!("SELECT COUNT(*) FROM logs{where_sql}"),
-            rusqlite::params_from_iter(vals.iter()),
+            &format!("SELECT COUNT(*) FROM logs{}", filters.where_sql),
+            rusqlite::params_from_iter(filters.vals.iter()),
             |r| r.get(0),
         )?;
-        let mut page_vals = vals;
-        page_vals.push(limit.into());
-        page_vals.push(offset.into());
+        drop(conn);
+        let mut map = self.log_counts.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() >= LOG_COUNT_MAX {
+            map.clear();
+        }
+        map.insert(key, (total, Instant::now() + LOG_COUNT_TTL));
+        Ok(total)
+    }
+
+    /// 分页查询访问日志（页码模式，供内置 Web 表格使用）。过滤条件动态拼接让 SQLite 能命中
+    /// `idx_logs_user_id(username, id DESC)` / `idx_logs_method_id(method, id DESC)`；
+    /// 总数来自 `LogCountCache`（15s TTL，插入/裁剪时维护），不再每页 `COUNT(*)`。
+    pub fn list_logs(&self, limit: i64, offset: i64, filter_user: Option<&str>, filter_method: Option<&str>) -> Result<(i64, Vec<LogRow>)> {
+        let filters = log_filters(filter_user, filter_method);
+        let total = self.log_count_cached(&filters)?;
+        let conn = self.reader();
+        let mut vals = filters.vals.clone();
+        vals.push(limit.into());
+        vals.push(offset.into());
         let mut stmt = conn.prepare(&format!(
-            "SELECT id, ts, username, method, path, status, ip FROM logs{where_sql}
-             ORDER BY id DESC LIMIT ? OFFSET ?"
+            "SELECT id, ts, username, method, path, status, ip FROM logs{}
+             ORDER BY id DESC LIMIT ? OFFSET ?",
+            filters.where_sql
         ))?;
         let rows = stmt
-            .query_map(rusqlite::params_from_iter(page_vals.iter()), |r| {
-                Ok(LogRow {
-                    id: r.get(0)?,
-                    ts: r.get(1)?,
-                    username: r.get(2)?,
-                    method: r.get(3)?,
-                    path: r.get(4)?,
-                    status: r.get(5)?,
-                    ip: r.get(6)?,
-                })
-            })?
+            .query_map(rusqlite::params_from_iter(vals.iter()), map_log_row)?
             .filter_map(|r| r.ok())
             .collect();
         Ok((total, rows))
+    }
+
+    /// 键集分页（按 `id DESC`，`before_id` 为上一页最后一条的 id）：条件走主键范围，
+    /// 翻深层页不随页码变慢；返回 `(本页行, 下一页游标)`，游标为 `None` 表示没有更多。
+    pub fn list_logs_before(
+        &self,
+        before_id: Option<i64>,
+        limit: i64,
+        filter_user: Option<&str>,
+        filter_method: Option<&str>,
+    ) -> Result<(Vec<LogRow>, Option<i64>)> {
+        let filters = log_filters(filter_user, filter_method);
+        let mut cond = filters.where_sql.clone();
+        let mut vals = filters.vals.clone();
+        if let Some(before) = before_id {
+            if cond.is_empty() {
+                cond.push_str(" WHERE ");
+            } else {
+                cond.push_str(" AND ");
+            }
+            cond.push_str("id < ?");
+            vals.push(before.into());
+        }
+        let limit = limit.clamp(1, 500);
+        vals.push((limit + 1).into());
+        let conn = self.reader();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id, ts, username, method, path, status, ip FROM logs{}
+             ORDER BY id DESC LIMIT ?",
+            cond
+        ))?;
+        let mut rows: Vec<LogRow> = stmt
+            .query_map(rusqlite::params_from_iter(vals.iter()), map_log_row)?
+            .filter_map(|r| r.ok())
+            .collect();
+        let next_before = if rows.len() > limit as usize {
+            rows.truncate(limit as usize);
+            rows.last().map(|r| r.id)
+        } else {
+            None
+        };
+        Ok((rows, next_before))
     }
 
     /// 清理 `ts < cutoff_ts` 的访问日志（按 `idx_logs_ts` 范围删除），返回删除行数。
@@ -1510,13 +2021,23 @@ impl Store {
         let n = self
             .writer()
             .execute("DELETE FROM logs WHERE ts < ?1", params![cutoff_ts])?;
+        if n > 0 {
+            self.log_counts.clear();
+        }
         Ok(n)
     }
 
+    /// 当前过滤条件下的访问日志总数（带 15s 缓存）。
+    pub fn log_total(&self, filter_user: Option<&str>, filter_method: Option<&str>) -> Result<i64> {
+        self.log_count_cached(&log_filters(filter_user, filter_method))
+    }
+
     pub fn log_stats(&self) -> (i64, i64, i64) {
+        let logs = self
+            .log_count_cached(&log_filters(None, None))
+            .unwrap_or(0);
         let conn = self.reader();
         let users: i64 = conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0)).unwrap_or(0);
-        let logs: i64 = conn.query_row("SELECT COUNT(*) FROM logs", [], |r| r.get(0)).unwrap_or(0);
         let day_start = now_ts() - 86400;
         let recent: i64 = conn
             .query_row("SELECT COUNT(*) FROM logs WHERE ts >= ?1", params![day_start], |r| r.get(0))
@@ -2286,6 +2807,7 @@ impl Store {
              VALUES(?1, ?2, ?3, ?4, ?5, NULL, NULL)",
             params![id, user_id, name, token_hash, now],
         )?;
+        self.invalidate_auth_cache();
         Ok((
             DeviceRow {
                 id,
@@ -2326,10 +2848,14 @@ impl Store {
              WHERE id = ?2 AND revoked_at IS NULL AND (?3 IS NULL OR user_id = ?3)",
             params![now_ts(), id, user_id],
         )?;
+        if n > 0 {
+            self.invalidate_auth_cache();
+        }
         Ok(n > 0)
     }
 
     /// 用设备令牌解析用户（`username` 为 `Some` 时要求令牌归属该用户，用于 Basic 密码位）。
+    /// `last_seen_at` 每 60 秒最多写一次，避免逐请求写放大。
     pub fn device_user_by_token(&self, token: &str, username: Option<&str>) -> Option<SessionUser> {
         let hash = hash_device_token(token);
         let conn = self.reader();
@@ -2346,11 +2872,46 @@ impl Store {
             .flatten();
         drop(conn);
         let (id, uname, is_admin, device_id) = row?;
+        let now = now_ts();
         let _ = self.writer().execute(
-            "UPDATE devices SET last_seen_at = ?1 WHERE id = ?2",
-            params![now_ts(), device_id],
+            "UPDATE devices SET last_seen_at = ?1 WHERE id = ?2 AND (last_seen_at IS NULL OR last_seen_at <= ?3)",
+            params![now, device_id, now - DEVICE_SEEN_STALE_SECS],
         );
         Some(SessionUser { id, username: uname, is_admin: is_admin != 0 })
+    }
+
+    /// 同步设备令牌解析（带短 TTL 内存缓存）。供单测与同步调用方。
+    #[allow(dead_code)]
+    pub fn device_user_cached(&self, token: &str, username: Option<&str>) -> Option<SessionUser> {
+        let key = (hash_device_token(token), username.map(|s| s.to_string()));
+        if let Some(hit) = auth_cache_peek(&self.auth_cache.devices, &key) {
+            self.metrics.device_cache_hits.fetch_add(1, Ordering::Relaxed);
+            return hit;
+        }
+        self.metrics.device_cache_misses.fetch_add(1, Ordering::Relaxed);
+        let user = self.device_user_by_token(token, username);
+        auth_cache_put(&self.auth_cache.devices, key, user.clone(), user.is_some());
+        user
+    }
+
+    /// 异步设备令牌解析：命中内存缓存直接返回；未命中才 `spawn_blocking` 查库。
+    pub async fn resolve_device_token(
+        &self,
+        token: String,
+        username: Option<String>,
+    ) -> Option<SessionUser> {
+        let key = (hash_device_token(&token), username.clone());
+        if let Some(hit) = auth_cache_peek(&self.auth_cache.devices, &key) {
+            self.metrics.device_cache_hits.fetch_add(1, Ordering::Relaxed);
+            return hit;
+        }
+        self.metrics.device_cache_misses.fetch_add(1, Ordering::Relaxed);
+        self.blocking(move |s| {
+            let user = s.device_user_by_token(&token, username.as_deref());
+            auth_cache_put(&s.auth_cache.devices, key, user.clone(), user.is_some());
+            user
+        })
+        .await
     }
 
     // ---------- sessions (list/revoke) ----------
@@ -2377,6 +2938,9 @@ impl Store {
             )?,
             None => conn.execute("DELETE FROM sessions WHERE user_id = ?1", params![user_id])?,
         };
+        if n > 0 {
+            self.invalidate_auth_cache();
+        }
         Ok(n)
     }
 
@@ -2384,6 +2948,9 @@ impl Store {
         let n = self
             .writer()
             .execute("DELETE FROM sessions WHERE expires_at <= ?1", params![now_ts()])?;
+        if n > 0 {
+            self.invalidate_auth_cache();
+        }
         Ok(n)
     }
 
@@ -2479,6 +3046,80 @@ impl Store {
         tx.commit()?;
         Ok(n)
     }
+}
+
+/// 鉴权结果缓存项读取：命中未过期返回 `Some(值)`；过期条目顺手删除，返回 `None` 表示需回源。
+fn auth_cache_peek<K: std::hash::Hash + Eq, V: Clone>(
+    map: &Mutex<HashMap<K, (Instant, V)>>,
+    key: &K,
+) -> Option<V> {
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    match guard.get(key) {
+        Some((exp, v)) if *exp > Instant::now() => Some(v.clone()),
+        Some(_) => {
+            guard.remove(key);
+            None
+        }
+        None => None,
+    }
+}
+
+/// 写入缓存项（正/负结果不同 TTL）；达到上限整体清空，防止异常输入撑大内存。
+fn auth_cache_put<K: std::hash::Hash + Eq, V>(
+    map: &Mutex<HashMap<K, (Instant, V)>>,
+    key: K,
+    value: V,
+    positive: bool,
+) {
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() >= AUTH_CACHE_MAX {
+        guard.clear();
+    }
+    guard.insert(key, (cache_expiry(positive), value));
+}
+
+/// 设备令牌 `last_seen_at` 的最小刷新间隔（秒）。
+const DEVICE_SEEN_STALE_SECS: i64 = 60;
+
+/// 访问日志过滤条件（动态 SQL 片段 + 绑定值，供分页/计数共用）。
+#[derive(Clone)]
+struct LogFilters {
+    fu: String,
+    fm: String,
+    where_sql: String,
+    vals: Vec<rusqlite::types::Value>,
+}
+
+fn log_filters(filter_user: Option<&str>, filter_method: Option<&str>) -> LogFilters {
+    let fu = filter_user.unwrap_or("").trim().to_string();
+    let fm = filter_method.unwrap_or("").trim().to_uppercase();
+    let mut cond = String::new();
+    let mut vals: Vec<rusqlite::types::Value> = Vec::new();
+    if !fu.is_empty() {
+        cond.push_str("username = ?");
+        vals.push(fu.clone().into());
+    }
+    if !fm.is_empty() {
+        if !cond.is_empty() {
+            cond.push_str(" AND ");
+        }
+        cond.push_str("method = ?");
+        vals.push(fm.clone().into());
+    }
+    let where_sql = if cond.is_empty() { String::new() } else { format!(" WHERE {cond}") };
+    LogFilters { fu, fm, where_sql, vals }
+}
+
+fn map_log_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<LogRow> {
+    Ok(LogRow {
+        id: r.get(0)?,
+        ts: r.get(1)?,
+        username: r.get(2)?,
+        method: r.get(3)?,
+        path: r.get(4)?,
+        status: r.get(5)?,
+        ip: r.get(6)?,
+    })
 }
 
 pub fn hash_device_token(token: &str) -> String {
@@ -3430,6 +4071,232 @@ mod tests {
         assert_eq!(store.changes_purged_seq(), c_seq);
         assert_eq!(store.latest_change_seq(), c_seq);
         assert!(store.list_changes(0, 100).unwrap().is_empty());
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn storage_pragmas_apply_to_writer_and_readers() {
+        use crate::args::{StorageSettings, SynchronousMode, TempStoreMode};
+        let dir = std::env::temp_dir().join(format!("cld-store-pragma-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = StorageSettings {
+            synchronous: SynchronousMode::Normal,
+            cache_size_kib: 8192,
+            temp_store: TempStoreMode::File,
+        };
+        let store = Store::open_with_settings(&dir.join("t.db"), settings).unwrap();
+        assert_eq!(store.storage_settings().synchronous, SynchronousMode::Normal);
+        {
+            let conn = store.writer();
+            let sync: i64 = conn.query_row("PRAGMA synchronous", [], |r| r.get(0)).unwrap();
+            assert_eq!(sync, 1, "NORMAL");
+            let cache: i64 = conn.query_row("PRAGMA cache_size", [], |r| r.get(0)).unwrap();
+            assert_eq!(cache, -8192);
+            let temp: i64 = conn.query_row("PRAGMA temp_store", [], |r| r.get(0)).unwrap();
+            assert_eq!(temp, 1, "FILE");
+        }
+        // 只读连接池新建的连接同样应用 PRAGMA
+        {
+            let conn = store.reader();
+            let sync: i64 = conn.query_row("PRAGMA synchronous", [], |r| r.get(0)).unwrap();
+            assert_eq!(sync, 1);
+            let cache: i64 = conn.query_row("PRAGMA cache_size", [], |r| r.get(0)).unwrap();
+            assert_eq!(cache, -8192);
+            let temp: i64 = conn.query_row("PRAGMA temp_store", [], |r| r.get(0)).unwrap();
+            assert_eq!(temp, 1);
+        }
+        // 默认配置：FULL + 4096 KiB + MEMORY
+        let default_store = Store::open(&dir.join("d.db")).unwrap();
+        {
+            let conn = default_store.writer();
+            let sync: i64 = conn.query_row("PRAGMA synchronous", [], |r| r.get(0)).unwrap();
+            assert_eq!(sync, 2, "FULL");
+            let cache: i64 = conn.query_row("PRAGMA cache_size", [], |r| r.get(0)).unwrap();
+            assert_eq!(cache, -4096);
+            let temp: i64 = conn.query_row("PRAGMA temp_store", [], |r| r.get(0)).unwrap();
+            assert_eq!(temp, 2, "MEMORY");
+        }
+        drop(store);
+        drop(default_store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn logs_batch_cached_count_and_keyset_pagination() {
+        let dir = std::env::temp_dir().join(format!("cld-store-logp-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("t.db")).unwrap();
+        let ts = now_ts();
+        let entries: Vec<LogEntry> = (0..5)
+            .map(|i| {
+                LogEntry::new(
+                    Some(if i % 2 == 0 { "alice" } else { "bob" }),
+                    if i % 2 == 0 { "GET" } else { "PUT" },
+                    &format!("/f{i}.txt"),
+                    200,
+                    "10.0.0.1",
+                    ts + i,
+                )
+            })
+            .collect();
+        assert_eq!(store.add_logs_batch(&entries).unwrap(), 5);
+        // 缓存总数：首次计算 + 后续插入增量维护
+        assert_eq!(store.list_logs(10, 0, None, None).unwrap().0, 5);
+        store.add_log(Some("alice"), "DELETE", "/old.txt", 204, "10.0.0.2");
+        let (total, rows) = store.list_logs(10, 0, None, None).unwrap();
+        assert_eq!(total, 6);
+        assert_eq!(rows.len(), 6);
+        assert_eq!(rows[0].path, "/old.txt");
+        // 过滤条件缓存同样增量维护
+        assert_eq!(store.list_logs(10, 0, Some("alice"), Some("GET")).unwrap().0, 3);
+
+        // 键集分页：id 倒序、无重叠、游标到最后为 None
+        let (p1, next1) = store.list_logs_before(None, 2, None, None).unwrap();
+        assert_eq!(p1.len(), 2);
+        assert!(p1[0].id > p1[1].id);
+        let next1 = next1.expect("还有下一页");
+        assert_eq!(next1, p1[1].id);
+        let (p2, next2) = store.list_logs_before(Some(next1), 2, None, None).unwrap();
+        assert_eq!(p2.len(), 2);
+        assert!(p2[0].id < next1);
+        let (p3, next3) = store.list_logs_before(Some(next2.unwrap()), 2, None, None).unwrap();
+        assert_eq!(p3.len(), 2, "总数 6，每页 2，共 3 页");
+        assert_eq!(next3, None);
+        let ids: Vec<i64> = p1.iter().chain(p2.iter()).chain(p3.iter()).map(|r| r.id).collect();
+        let mut uniq = ids.clone();
+        uniq.sort_unstable();
+        uniq.dedup();
+        assert_eq!(uniq.len(), 6);
+        // 带过滤条件的键集分页
+        let (fa, _) = store.list_logs_before(None, 10, Some("alice"), Some("GET")).unwrap();
+        assert_eq!(fa.len(), 3);
+        assert!(fa.iter().all(|r| r.username == "alice" && r.method == "GET"));
+
+        // 裁剪后总数缓存清空并重算
+        let old_ts = now_ts() - 100 * 86400;
+        store
+            .writer()
+            .execute("UPDATE logs SET ts = ?1 WHERE path = '/f0.txt'", params![old_ts])
+            .unwrap();
+        assert_eq!(store.prune_logs_before(now_ts() - 90 * 86400).unwrap(), 1);
+        assert_eq!(store.list_logs(10, 0, None, None).unwrap().0, 5);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auth_caches_hit_and_invalidate_on_writes() {
+        let dir = std::env::temp_dir().join(format!("cld-store-authcache-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("t.db")).unwrap();
+        let u = store.create_user("alice", "pass1234", false, &[]).unwrap();
+
+        // 密码校验缓存：第二次命中；改密后旧缓存立即失效
+        assert!(store.verify_password_cached("alice", "pass1234").is_some());
+        assert!(store.verify_password_cached("Alice", "pass1234").is_some(), "用户名大小写不敏感");
+        assert!(store.metrics_snapshot().password_cache_hits >= 1);
+        assert!(store.verify_password_cached("alice", "wrong").is_none());
+        store
+            .update_user_with_roles(u.id, Some("newpass1"), None, None, None)
+            .unwrap();
+        assert!(store.verify_password_cached("alice", "pass1234").is_none());
+        assert!(store.verify_password_cached("alice", "newpass1").is_some());
+
+        // 会话缓存：命中；注销后立即失效
+        let token = store.create_session(u.id, 3600).unwrap();
+        assert_eq!(store.get_session_cached(&token).map(|s| s.username), Some("alice".into()));
+        assert_eq!(store.get_session_cached(&token).map(|s| s.username), Some("alice".into()));
+        assert!(store.metrics_snapshot().session_cache_hits >= 1);
+        store.delete_session(&token);
+        assert!(store.get_session_cached(&token).is_none());
+
+        // 设备令牌缓存：命中；吊销后立即失效
+        let (dev, dtok) = store.create_device(u.id, "laptop").unwrap();
+        assert!(store.device_user_cached(&dtok, None).is_some());
+        assert!(store.device_user_cached(&dtok, None).is_some());
+        assert!(store.device_user_cached(&dtok, Some("alice")).is_some());
+        assert!(store.metrics_snapshot().device_cache_hits >= 1);
+        assert!(store.revoke_device(Some(u.id), &dev.id).unwrap());
+        assert!(store.device_user_cached(&dtok, None).is_none());
+        assert!(store.device_user_cached(&dtok, Some("alice")).is_none());
+
+        // 删除用户后所有缓存失效
+        let token2 = store.create_session(u.id, 3600).unwrap();
+        assert!(store.get_session_cached(&token2).is_some());
+        store.delete_user(u.id).unwrap();
+        assert!(store.get_session_cached(&token2).is_none());
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn blocking_offloads_store_calls_and_counts_metrics() {
+        let dir = std::env::temp_dir().join(format!("cld-store-blocking-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("t.db")).unwrap();
+        let missing = store.blocking(|s| s.get_meta("k")).await;
+        assert_eq!(missing, None);
+        store.set_meta("k", "v").unwrap();
+        let got = store.blocking(|s| s.get_meta("k")).await;
+        assert_eq!(got.as_deref(), Some("v"));
+        let m = store.metrics_snapshot();
+        assert!(m.blocking_calls >= 2);
+        assert!(m.writer_locks >= 1);
+        assert!(m.reader_checkouts >= 1);
+
+        store.create_user("bob", "pass1234", false, &[]).unwrap();
+        assert!(store
+            .verify_password_async("bob".into(), "pass1234".into())
+            .await
+            .is_some());
+        let hits_before = store.metrics_snapshot().password_cache_hits;
+        assert!(store
+            .verify_password_async("bob".into(), "pass1234".into())
+            .await
+            .is_some());
+        assert!(
+            store.metrics_snapshot().password_cache_hits > hits_before,
+            "异步密码校验命中缓存时不重新计算 sha512-crypt"
+        );
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn access_log_queue_batches_entries_into_store() {
+        let dir = std::env::temp_dir().join(format!("cld-store-logq-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("t.db")).unwrap();
+        let queue = AccessLogQueue::spawn(store.clone());
+        let ts = now_ts();
+        for i in 0..3 {
+            queue.record(LogEntry::new(
+                Some("alice"),
+                "GET",
+                &format!("/q{i}.txt"),
+                200,
+                "127.0.0.1",
+                ts + i,
+            ));
+        }
+        // 后台线程最多 100ms 刷一批；轮询等待落库
+        let mut rows = Vec::new();
+        for _ in 0..40 {
+            rows = store.list_logs(10, 0, None, None).unwrap().1;
+            if rows.len() == 3 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(rows.len(), 3, "异步队列应在短时间后批量落库");
+        assert_eq!(store.list_logs(10, 0, None, None).unwrap().0, 3);
+        let snap = queue.snapshot();
+        assert_eq!(snap.enqueued, 3);
+        assert_eq!(snap.dropped, 0);
+        assert_eq!(snap.inserted, 3);
+        assert!(snap.batches >= 1);
+        drop(queue);
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }

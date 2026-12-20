@@ -50,7 +50,12 @@ pub(crate) async fn handle_share(
     {
         return plain(res, StatusCode::NOT_FOUND, "分享链接不存在");
     }
-    let Some(share) = server.store.get_share(token)? else {
+    let share_token = token.to_string();
+    let Some(share) = server
+        .store
+        .blocking(move |s| s.get_share(&share_token))
+        .await?
+    else {
         return plain(res, StatusCode::NOT_FOUND, "分享链接不存在");
     };
     if let Err((status, msg)) = check_share_state(&share) {
@@ -79,7 +84,12 @@ pub(crate) async fn handle_share(
     if let Some(hash) = &share.password_hash {
         let expected_cookie = share_cookie_expected(hash, token);
         let ok = if !supplied_pwd.is_empty() {
-            verify_password_hash(&supplied_pwd, hash)
+            // sha512-crypt 较重，放到 blocking 线程池校验
+            let pwd = supplied_pwd.clone();
+            let hash = hash.clone();
+            tokio::task::spawn_blocking(move || verify_password_hash(&pwd, &hash))
+                .await
+                .unwrap_or(false)
         } else {
             share_cookie_value(req.headers(), &cookie_name)
                 .is_some_and(|v| v == expected_cookie)
@@ -194,7 +204,11 @@ pub(crate) async fn handle_share(
             }
             // 文件下载：计数（HEAD 不消耗次数，仅检查）
             if !head_only {
-                let ok = server.store.consume_share_download(token)?;
+                let share_token = token.to_string();
+                let ok = server
+                    .store
+                    .blocking(move |s| s.consume_share_download(&share_token))
+                    .await?;
                 if !ok {
                     return plain(res, StatusCode::GONE, "分享链接已失效或下载次数已用完");
                 }

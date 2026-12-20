@@ -46,6 +46,8 @@ pub struct Server {
     pub(crate) store: Store,
     /// M2 共享文件服务层：WebDAV 与 `/.cld/api/files/*` 的统一落盘入口。
     pub(crate) files: FileService,
+    /// 访问日志有界异步队列（专用线程攒批事务写入，队列满丢弃不阻塞请求）。
+    pub(crate) access_logs: crate::store::AccessLogQueue,
     single_file_req_paths: Vec<String>,
     pub(crate) running: Arc<AtomicBool>,
 }
@@ -84,10 +86,12 @@ impl Server {
         let files = FileService::new(store.clone(), data_dir, args.retention.clone(), serve_root);
         // 启动时把存量文件补进配额归属索引（owner 为空串，大小按实际校正）。
         files.index_existing_files();
+        let access_logs = crate::store::AccessLogQueue::spawn(store.clone());
         Ok(Self {
             args,
             store,
             files,
+            access_logs,
             running,
             single_file_req_paths,
         })
@@ -172,13 +176,14 @@ impl Server {
                 }
             }
             if !skip_log {
-                self.store.add_log(
+                self.access_logs.record(crate::store::LogEntry::new(
                     log_user.as_deref(),
                     log_method.as_str(),
                     &log_path,
                     res.status().as_u16(),
                     &log_ip,
-                );
+                    crate::store::now_ts(),
+                ));
             }
         }
 
@@ -289,10 +294,10 @@ impl Server {
             if a.starts_with("basic ") || a.starts_with("digest ") {
                 None
             } else {
-                crate::session::session_user_from_headers(&self.store, headers)
+                crate::session::session_user_from_headers(&self.store, headers).await
             }
         } else {
-            crate::session::session_user_from_headers(&self.store, headers)
+            crate::session::session_user_from_headers(&self.store, headers).await
         };
 
         let (user, access_paths, via_token, stale) = if let Some(suser) = session_user {
@@ -307,7 +312,7 @@ impl Server {
                 )
                 .await;
             (Some(suser.username), ap, false, false)
-        } else if let Some(buser) = crate::session::device_basic_user(self.as_ref(), &req) {
+        } else if let Some(buser) = crate::session::device_basic_user(self.as_ref(), &req).await {
             let ap = self
                 .args
                 .auth

@@ -1235,9 +1235,17 @@ pub fn build_access_control(store: &Store, secret: &str) -> Result<AccessControl
 }
 
 /// 账号/权限变更后重建规则并原子替换（热更新，无需重启）。
-pub fn refresh_auth(server: &Server) -> Result<()> {
-    let secret = server.store.get_meta("tokengen_secret").unwrap_or_default();
-    let ac = build_access_control(&server.store, &secret)?;
+/// 全量账号/权限读取在 blocking 线程池执行，不占用 tokio worker。
+pub async fn refresh_auth(server: &Server) -> Result<()> {
+    let secret = server
+        .store
+        .blocking(|s| s.get_meta("tokengen_secret"))
+        .await
+        .unwrap_or_default();
+    let store = server.store.clone();
+    let ac = store
+        .blocking(move |s| build_access_control(&s, &secret))
+        .await?;
     server.args.auth.store(ac);
     Ok(())
 }

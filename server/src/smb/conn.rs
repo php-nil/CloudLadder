@@ -623,7 +623,8 @@ impl Connection {
         if e.wrote && !e.is_dir {
             self.ctx
                 .files
-                .record_change(&format!("/{}", e.rel), "put", &e.actor, "smb");
+                .record_change(&format!("/{}", e.rel), "put", &e.actor, "smb")
+                .await;
         }
         let mut status = proto::STATUS_SUCCESS;
         if e.delete_pending {

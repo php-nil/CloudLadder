@@ -201,9 +201,16 @@ impl FileService {
     }
 
     /// 提供给其它模块记录变更日志（例如共享链接创建/撤销等非文件系统操作）。
-    #[allow(dead_code)]
-    pub fn record_change(&self, path: &str, kind: &str, actor: &str, detail: &str) {
-        self.store.add_change(path, kind, actor, detail);
+    pub async fn record_change(&self, path: &str, kind: &str, actor: &str, detail: &str) {
+        let (path, kind, actor, detail) = (
+            path.to_string(),
+            kind.to_string(),
+            actor.to_string(),
+            detail.to_string(),
+        );
+        self.store
+            .blocking(move |s| s.add_change(&path, &kind, &actor, &detail))
+            .await;
     }
 
     /// 扫描共享目录，把存量文件补进 `file_owners`（已有归属保留，只校正大小），
@@ -317,6 +324,8 @@ impl FileService {
         }
         // 对象库：清理过宽限期的零引用对象与无主对象文件（崩溃残留）
         self.sweep_objects_locked(now_ts() - OBJECT_GRACE_SECS).await;
+        // 让 SQLite 按近期查询模式更新统计信息（PRAGMA optimize，开销很小）
+        self.store.optimize();
     }
 
     /// 把旧格式版本行（`versions/v_<uuid>`）迁入对象库（CAS），幂等、可中断续跑。
@@ -896,7 +905,17 @@ impl StagedWrite {
         {
             let _g = self.svc.lock.lock().await;
             if let Some(rel) = self.svc.virt_rel(&self.dest) {
-                if let Err(e) = self.svc.check_quota_locked(&rel, &self.actor, size) {
+                // 配额校验含多次用量查询，放到 blocking 线程池执行，避免占用 tokio worker。
+                let (store_q, svc_q, rel_q, actor_q) = (
+                    self.svc.store.clone(),
+                    self.svc.clone(),
+                    rel.clone(),
+                    self.actor.clone(),
+                );
+                if let Err(e) = store_q
+                    .blocking(move |_| svc_q.check_quota_locked(&rel_q, &actor_q, size))
+                    .await
+                {
                     let _ = fs::remove_file(&self.tmp).await;
                     self.tmp = PathBuf::new();
                     return Err(e);

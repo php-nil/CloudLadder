@@ -25,6 +25,7 @@ const CONFIG_KEYS: &[&str] = &[
     "db",
     "data-dir",
     "retention",
+    "storage",
     "smb",
     "admin-password",
 ];

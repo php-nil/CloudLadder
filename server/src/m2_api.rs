@@ -199,7 +199,11 @@ fn recycle_json(row: &RecycleRow, can_restore: bool, can_purge: bool) -> Value {
 }
 
 async fn list_recycle(server: &Server, user: &crate::store::SessionUser) -> ApiResult {
-    let rows = server.store.list_recycle().map_err(internal)?;
+    let rows = server
+        .store
+        .blocking(|s| s.list_recycle())
+        .await
+        .map_err(internal)?;
     let mut items = Vec::new();
     for row in rows {
         let can_write = can(server, &user.username, rel_of_vpath(&row.orig_path), &Method::PUT).await;
@@ -224,9 +228,11 @@ async fn recycle_restore(
         return Err(bad("缺少条目 id".into()));
     }
     let b = as_object(read_json_body(body).await.map_err(bad)?).map_err(bad)?;
+    let id_owned = id.to_string();
     let row = server
         .store
-        .get_recycle(id)
+        .blocking(move |s| s.get_recycle(&id_owned))
+        .await
         .map_err(internal)?
         .ok_or((StatusCode::NOT_FOUND, "回收站条目不存在".to_string()))?;
     let rel = norm_rel(&row.orig_path).map_err(bad)?;
@@ -259,9 +265,11 @@ async fn recycle_purge(
     if id.is_empty() {
         return Err(bad("缺少条目 id".into()));
     }
+    let id_owned = id.to_string();
     let row = server
         .store
-        .get_recycle(id)
+        .blocking(move |s| s.get_recycle(&id_owned))
+        .await
         .map_err(internal)?
         .ok_or((StatusCode::NOT_FOUND, "回收站条目不存在".to_string()))?;
     if !(user.is_admin || row.deleted_by == user.username) {
@@ -273,7 +281,11 @@ async fn recycle_purge(
 
 async fn recycle_empty(server: &Server, user: &crate::store::SessionUser) -> ApiResult {
     require_admin(user).await?;
-    let rows = server.store.list_recycle().map_err(internal)?;
+    let rows = server
+        .store
+        .blocking(|s| s.list_recycle())
+        .await
+        .map_err(internal)?;
     let mut removed = 0usize;
     for row in rows {
         if server.files.purge_recycle(&row.id).await.is_ok() {
@@ -296,7 +308,12 @@ async fn versions_list(server: &Server, user: &crate::store::SessionUser, req: &
         return Err((StatusCode::FORBIDDEN, "无权查看该文件的版本".into()));
     }
     let vpath = format!("/{rel}");
-    let rows = server.store.list_versions(&vpath).map_err(internal)?;
+    let vp = vpath.clone();
+    let rows = server
+        .store
+        .blocking(move |s| s.list_versions(&vp))
+        .await
+        .map_err(internal)?;
     let items: Vec<Value> = rows
         .iter()
         .map(|v| {
@@ -419,9 +436,15 @@ fn share_json(row: &ShareRow, path_prefix: &str) -> Value {
 }
 
 async fn shares_list(server: &Server, user: &crate::store::SessionUser) -> ApiResult {
+    let created_by = if user.is_admin {
+        None
+    } else {
+        Some(user.username.clone())
+    };
     let rows = server
         .store
-        .list_shares(if user.is_admin { None } else { Some(&user.username) })
+        .blocking(move |s| s.list_shares(created_by.as_deref()))
+        .await
         .map_err(internal)?;
     let items: Vec<Value> = rows
         .iter()
@@ -471,11 +494,28 @@ async fn shares_create(
     let max_downloads = json_i64(&b, "max_downloads").map_err(bad)?.filter(|n| *n > 0);
     let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
     let vpath = if rel.is_empty() { "/".to_string() } else { format!("/{rel}") };
-    let row = server
-        .store
-        .create_share(&token, &vpath, &perm, password_hash.as_deref(), expires_at, max_downloads, &user.username)
-        .map_err(internal)?;
-    server.files.record_change(&vpath, "share", &user.username, &format!("perm={perm}"));
+    let row = {
+        let (token, vpath, perm, by) = (token.clone(), vpath.clone(), perm.clone(), user.username.clone());
+        server
+            .store
+            .blocking(move |s| {
+                s.create_share(
+                    &token,
+                    &vpath,
+                    &perm,
+                    password_hash.as_deref(),
+                    expires_at,
+                    max_downloads,
+                    &by,
+                )
+            })
+            .await
+            .map_err(internal)?
+    };
+    server
+        .files
+        .record_change(&vpath, "share", &user.username, &format!("perm={perm}"))
+        .await;
     Ok(share_json(&row, &server.args.path_prefix))
 }
 
@@ -487,16 +527,26 @@ async fn shares_revoke(
     if token.is_empty() {
         return Err(bad("缺少 token".into()));
     }
+    let token_owned = token.to_string();
     let row = server
         .store
-        .get_share(token)
+        .blocking(move |s| s.get_share(&token_owned))
+        .await
         .map_err(internal)?
         .ok_or((StatusCode::NOT_FOUND, "共享链接不存在".to_string()))?;
     if !(user.is_admin || row.created_by == user.username) {
         return Err((StatusCode::FORBIDDEN, "无权撤销该共享链接".into()));
     }
-    server.store.revoke_share(token).map_err(internal)?;
-    server.files.record_change(&row.path, "unshare", &user.username, "");
+    let token_owned = token.to_string();
+    server
+        .store
+        .blocking(move |s| s.revoke_share(&token_owned))
+        .await
+        .map_err(internal)?;
+    server
+        .files
+        .record_change(&row.path, "unshare", &user.username, "")
+        .await;
     Ok(Value::Null)
 }
 
@@ -532,13 +582,22 @@ fn upload_session_json(s: &UploadSessionRow, uploaded: &[i64]) -> Value {
 }
 
 async fn uploads_list(server: &Server, user: &crate::store::SessionUser) -> ApiResult {
-    let sessions = server
+    let uname = user.username.clone();
+    let rows = server
         .store
-        .list_upload_sessions(&user.username, "open")
+        .blocking(move |s| {
+            let sessions = s.list_upload_sessions(&uname, "open")?;
+            let mut out = Vec::with_capacity(sessions.len());
+            for sess in sessions {
+                let chunks = s.list_upload_chunks(&sess.id).unwrap_or_default();
+                out.push((sess, chunks));
+            }
+            Ok::<_, anyhow::Error>(out)
+        })
+        .await
         .map_err(internal)?;
     let mut items = Vec::new();
-    for s in sessions {
-        let chunks = server.store.list_upload_chunks(&s.id).unwrap_or_default();
+    for (s, chunks) in rows {
         let idxs: Vec<i64> = chunks.into_iter().map(|c| c.idx).collect();
         items.push(upload_session_json(&s, &idxs));
     }
@@ -579,9 +638,14 @@ async fn uploads_create(
         .clamp(MIN_CHUNK_SIZE, MAX_CHUNK_SIZE);
     let id = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
     let expires_at = Some(now_ts() + UPLOAD_SESSION_TTL);
+    let vpath = format!("/{rel}");
+    let (sess_id, uname) = (id.clone(), user.username.clone());
     let s = server
         .store
-        .create_upload_session(&id, &format!("/{rel}"), &user.username, total_size, chunk_size, expires_at)
+        .blocking(move |s| {
+            s.create_upload_session(&sess_id, &vpath, &uname, total_size, chunk_size, expires_at)
+        })
+        .await
         .map_err(internal)?;
     tokio::fs::create_dir_all(server.files.uploads_dir().join(&id))
         .await
@@ -590,14 +654,16 @@ async fn uploads_create(
 }
 
 /// 校验上传会话存在、归属当前用户、状态与有效期。
-fn load_upload_session(
+async fn load_upload_session(
     server: &Server,
     user: &crate::store::SessionUser,
     id: &str,
 ) -> Result<UploadSessionRow, (StatusCode, String)> {
+    let id_owned = id.to_string();
     let s = server
         .store
-        .get_upload_session(id)
+        .blocking(move |s| s.get_upload_session(&id_owned))
+        .await
         .map_err(internal)?
         .ok_or((StatusCode::NOT_FOUND, "上传会话不存在".to_string()))?;
     if !(user.is_admin || s.username == user.username) {
@@ -607,8 +673,13 @@ fn load_upload_session(
 }
 
 async fn uploads_get(server: &Server, user: &crate::store::SessionUser, id: &str) -> ApiResult {
-    let s = load_upload_session(server, user, id)?;
-    let chunks = server.store.list_upload_chunks(&s.id).map_err(internal)?;
+    let s = load_upload_session(server, user, id).await?;
+    let sess_id = s.id.clone();
+    let chunks = server
+        .store
+        .blocking(move |st| st.list_upload_chunks(&sess_id))
+        .await
+        .map_err(internal)?;
     let idxs: Vec<i64> = chunks.iter().map(|c| c.idx).collect();
     Ok(upload_session_json(&s, &idxs))
 }
@@ -625,7 +696,7 @@ async fn upload_chunk_put(
     if idx < 0 {
         return Err(bad("分片序号不合法".into()));
     }
-    let s = load_upload_session(server, user, id)?;
+    let s = load_upload_session(server, user, id).await?;
     if s.state != "open" {
         return Err((StatusCode::CONFLICT, format!("上传会话已结束（{}）", s.state)));
     }
@@ -695,10 +766,14 @@ async fn upload_chunk_put(
         .await
         .map_err(|e| internal(e.into()))?;
     let sha = hex::encode(hasher.finalize());
+    let sid = id.to_string();
+    let (sha_c, sha_ret) = (sha.clone(), sha.clone());
     let received = server
         .store
-        .upsert_upload_chunk(id, idx, offset, expected_len as i64, &sha)
+        .blocking(move |s| s.upsert_upload_chunk(&sid, idx, offset, expected_len as i64, &sha_c))
+        .await
         .map_err(internal)?;
+    let sha = sha_ret;
     let _ = req;
     Ok(json!({
         "idx": idx,
@@ -715,7 +790,7 @@ async fn uploads_complete(
     id: &str,
     _body: &mut Option<Incoming>,
 ) -> ApiResult {
-    let s = load_upload_session(server, user, id)?;
+    let s = load_upload_session(server, user, id).await?;
     if s.state != "open" {
         return Err((StatusCode::CONFLICT, format!("上传会话已结束（{}）", s.state)));
     }
@@ -727,7 +802,12 @@ async fn uploads_complete(
         return Err((StatusCode::FORBIDDEN, "无权写入该路径".into()));
     }
     let count = chunk_count(s.total_size, s.chunk_size);
-    let chunks = server.store.list_upload_chunks(id).map_err(internal)?;
+    let sid = id.to_string();
+    let chunks = server
+        .store
+        .blocking(move |st| st.list_upload_chunks(&sid))
+        .await
+        .map_err(internal)?;
     let mut got = vec![false; count as usize];
     for c in &chunks {
         if c.idx < 0 || c.idx >= count {
@@ -781,7 +861,11 @@ async fn uploads_complete(
     if let Err(e) = staged.finish().await {
         return Err(map_file_error(e));
     }
-    let _ = server.store.set_upload_state(id, "completed");
+    let sid = id.to_string();
+    let _ = server
+        .store
+        .blocking(move |st| st.set_upload_state(&sid, "completed"))
+        .await;
     let _ = tokio::fs::remove_dir_all(&dir).await;
     Ok(json!({
         "id": id,
@@ -792,9 +876,14 @@ async fn uploads_complete(
 }
 
 async fn uploads_abort(server: &Server, user: &crate::store::SessionUser, id: &str) -> ApiResult {
-    let s = load_upload_session(server, user, id)?;
+    let s = load_upload_session(server, user, id).await?;
     let _ = tokio::fs::remove_dir_all(server.files.uploads_dir().join(&s.id)).await;
-    server.store.delete_upload_session(&s.id).map_err(internal)?;
+    let sid = s.id.clone();
+    server
+        .store
+        .blocking(move |st| st.delete_upload_session(&sid))
+        .await
+        .map_err(internal)?;
     Ok(Value::Null)
 }
 
@@ -821,19 +910,36 @@ fn quota_json(q: &QuotaRow, used: i64) -> Value {
     })
 }
 
-fn quota_used(server: &Server, q: &QuotaRow) -> i64 {
-    if q.scope == "user" {
-        server.store.file_owner_usage(&q.target).unwrap_or(0)
-    } else {
-        server.store.file_usage_under(&q.target).unwrap_or(0)
-    }
+async fn quota_used(server: &Server, q: &QuotaRow) -> i64 {
+    let (scope, target) = (q.scope.clone(), q.target.clone());
+    server
+        .store
+        .blocking(move |s| {
+            if scope == "user" {
+                s.file_owner_usage(&target).unwrap_or(0)
+            } else {
+                s.file_usage_under(&target).unwrap_or(0)
+            }
+        })
+        .await
 }
 
 async fn quotas_list(server: &Server, user: &crate::store::SessionUser) -> ApiResult {
     require_admin(user).await?;
-    let quotas = server.store.list_quotas().map_err(internal)?;
-    let items: Vec<Value> = quotas.iter().map(|q| quota_json(q, quota_used(server, q))).collect();
-    let total = server.store.total_tracked_usage().unwrap_or(0);
+    let quotas = server
+        .store
+        .blocking(|s| s.list_quotas())
+        .await
+        .map_err(internal)?;
+    let mut items: Vec<Value> = Vec::with_capacity(quotas.len());
+    for q in &quotas {
+        items.push(quota_json(q, quota_used(server, q).await));
+    }
+    let total = server
+        .store
+        .blocking(|s| s.total_tracked_usage())
+        .await
+        .unwrap_or(0);
     Ok(json!({
         "items": items,
         "total_tracked_bytes": total,
@@ -865,7 +971,12 @@ async fn quotas_upsert(
         if t.is_empty() {
             return Err(bad("缺少用户 target".into()));
         }
-        if server.store.get_user(&t).is_none() {
+        let t_check = t.clone();
+        let exists = server
+            .store
+            .blocking(move |s| s.get_user(&t_check).is_some())
+            .await;
+        if !exists {
             return Err(bad(format!("用户不存在: {t}")));
         }
         t
@@ -880,11 +991,13 @@ async fn quotas_upsert(
     if limit_bytes <= 0 {
         return Err(bad("配额上限必须大于 0".into()));
     }
+    let (scope_c, target_c) = (scope.clone(), target.clone());
     let q = server
         .store
-        .upsert_quota(&scope, &target, limit_bytes)
+        .blocking(move |s| s.upsert_quota(&scope_c, &target_c, limit_bytes))
+        .await
         .map_err(internal)?;
-    Ok(quota_json(&q, quota_used(server, &q)))
+    Ok(quota_json(&q, quota_used(server, &q).await))
 }
 
 async fn quotas_delete(
@@ -894,7 +1007,11 @@ async fn quotas_delete(
 ) -> ApiResult {
     require_admin(user).await?;
     let id: i64 = id_raw.parse().map_err(|_| bad("无效的配额 ID".into()))?;
-    let removed = server.store.delete_quota(id).map_err(internal)?;
+    let removed = server
+        .store
+        .blocking(move |s| s.delete_quota(id))
+        .await
+        .map_err(internal)?;
     if !removed {
         return Err((StatusCode::NOT_FOUND, "配额不存在".into()));
     }
@@ -902,9 +1019,18 @@ async fn quotas_delete(
 }
 
 async fn me_usage(server: &Server, user: &crate::store::SessionUser) -> ApiResult {
-    let total = server.store.total_tracked_usage().unwrap_or(0);
-    let owned = server.store.file_owner_usage(&user.username).unwrap_or(0);
-    let quotas = server.store.list_quotas().map_err(internal)?;
+    let uname = user.username.clone();
+    let (total, owned, quotas) = server
+        .store
+        .blocking(move |s| {
+            Ok::<_, anyhow::Error>((
+                s.total_tracked_usage().unwrap_or(0),
+                s.file_owner_usage(&uname).unwrap_or(0),
+                s.list_quotas()?,
+            ))
+        })
+        .await
+        .map_err(internal)?;
     let mut applicable = Vec::new();
     for q in quotas {
         let relevant = if q.scope == "user" {
@@ -915,7 +1041,8 @@ async fn me_usage(server: &Server, user: &crate::store::SessionUser) -> ApiResul
             can(server, &user.username, rel_of_vpath(&q.target), &Method::PUT).await
         };
         if relevant {
-            applicable.push(quota_json(&q, quota_used(server, &q)));
+            let used = quota_used(server, &q).await;
+            applicable.push(quota_json(&q, used));
         }
     }
     Ok(json!({
@@ -948,7 +1075,12 @@ fn device_json(d: &crate::store::DeviceRow) -> Value {
 }
 
 async fn devices_list(server: &Server, user: &crate::store::SessionUser) -> ApiResult {
-    let rows = server.store.list_devices(user.id).map_err(internal)?;
+    let uid = user.id;
+    let rows = server
+        .store
+        .blocking(move |s| s.list_devices(uid))
+        .await
+        .map_err(internal)?;
     let items: Vec<Value> = rows.iter().map(device_json).collect();
     Ok(json!({ "items": items, "total": items.len() }))
 }
@@ -966,7 +1098,12 @@ async fn devices_create(
     if name.chars().count() > 64 {
         name = name.chars().take(64).collect();
     }
-    let (device, token) = server.store.create_device(user.id, &name).map_err(internal)?;
+    let uid = user.id;
+    let (device, token) = server
+        .store
+        .blocking(move |s| s.create_device(uid, &name))
+        .await
+        .map_err(internal)?;
     Ok(json!({
         "device": device_json(&device),
         "token": token,
@@ -982,9 +1119,11 @@ async fn devices_revoke(
     if id.is_empty() {
         return Err(bad("缺少设备 id".into()));
     }
+    let (uid, did) = (user.id, id.to_string());
     let ok = server
         .store
-        .revoke_device(Some(user.id), id)
+        .blocking(move |s| s.revoke_device(Some(uid), &did))
+        .await
         .map_err(internal)?;
     if !ok {
         return Err((StatusCode::NOT_FOUND, "设备不存在或已吊销".into()));
@@ -1002,7 +1141,12 @@ async fn sessions_list(
     user: &crate::store::SessionUser,
 ) -> ApiResult {
     let current = current_request_token(req);
-    let rows = server.store.list_sessions(user.id).map_err(internal)?;
+    let uid = user.id;
+    let rows = server
+        .store
+        .blocking(move |s| s.list_sessions(uid))
+        .await
+        .map_err(internal)?;
     let items: Vec<Value> = rows
         .iter()
         .map(|s| {
@@ -1024,9 +1168,11 @@ async fn sessions_revoke_others(
     user: &crate::store::SessionUser,
 ) -> ApiResult {
     let current = current_request_token(req);
+    let uid = user.id;
     let n = server
         .store
-        .delete_other_sessions(user.id, current.as_deref())
+        .blocking(move |s| s.delete_other_sessions(uid, current.as_deref()))
+        .await
         .map_err(internal)?;
     Ok(json!({ "revoked": n }))
 }
@@ -1061,8 +1207,10 @@ async fn changes_list(
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(100)
         .clamp(1, 500);
-    let purged = server.store.changes_purged_seq();
-    let latest = server.store.latest_change_seq();
+    let (purged, latest) = server
+        .store
+        .blocking(|s| (s.changes_purged_seq(), s.latest_change_seq()))
+        .await;
     if since < purged {
         // 游标早于已裁剪的变更日志：增量结果不完整，要求客户端全量重扫。
         return Ok(json!({
@@ -1075,7 +1223,12 @@ async fn changes_list(
     let mut items: Vec<Value> = Vec::new();
     let mut scanned = 0i64;
     'outer: while cursor < latest && scanned < 5000 {
-        let batch = server.store.list_changes(cursor, 200).map_err(internal)?;
+        let batch_cursor = cursor;
+        let batch = server
+            .store
+            .blocking(move |s| s.list_changes(batch_cursor, 200))
+            .await
+            .map_err(internal)?;
         if batch.is_empty() {
             break;
         }

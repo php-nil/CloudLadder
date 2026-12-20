@@ -24,8 +24,11 @@ use sha_crypt::PasswordVerifier;
 use std::{
     collections::HashMap,
     fmt,
-    sync::Mutex,
-    time::Duration,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
+    time::{Duration, Instant},
 };
 use uuid::Uuid;
 
@@ -34,6 +37,26 @@ const REALM: &str = "DUFS";
 /// authenticated clients can add entries, and expired entries are pruned, but
 /// the cap keeps a long-running server's memory use predictable.
 const MAX_NONCE_COUNTS: usize = 10_000;
+
+/// Basic 密码校验（sha512-crypt）结果缓存：WebDAV Basic 每请求验证成本高，
+/// 按 (用户名, 输入密码摘要, 存储密码哈希) 缓存 60s。key 含存储哈希本身，
+/// 改密后旧条目自然失配（无需显式失效）；新 password_hash 由 `refresh_auth` 重建。
+const BASIC_CACHE_TTL: Duration = Duration::from_secs(60);
+const BASIC_CACHE_MAX: usize = 1024;
+lazy_static! {
+    static ref BASIC_VERIFY_CACHE: Mutex<HashMap<(String, String, String), (Instant, bool)>> =
+        Mutex::new(HashMap::new());
+}
+static BASIC_CACHE_HITS: AtomicU64 = AtomicU64::new(0);
+static BASIC_CACHE_MISSES: AtomicU64 = AtomicU64::new(0);
+
+/// Basic 哈希校验缓存命中/未命中计数（供 `/api/admin/metrics`）。
+pub fn basic_verify_cache_stats() -> (u64, u64) {
+    (
+        BASIC_CACHE_HITS.load(Ordering::Relaxed),
+        BASIC_CACHE_MISSES.load(Ordering::Relaxed),
+    )
+}
 
 lazy_static! {
     static ref NONCESTARTHASH: Context = {
@@ -135,10 +158,31 @@ pub fn check_auth_with_timeout(
         }
 
         if auth_pass.starts_with("$6$") {
-            if sha_crypt::ShaCrypt::SHA512
-                .verify_password(pass.as_bytes(), auth_pass)
-                .is_ok()
+            let pass_digest = hex::encode(Sha256::digest(pass.as_bytes()));
+            let key = (user.to_string(), pass_digest, auth_pass.to_string());
+            let now = Instant::now();
             {
+                let mut cache = BASIC_VERIFY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some((exp, ok)) = cache.get(&key) {
+                    if *exp > now {
+                        BASIC_CACHE_HITS.fetch_add(1, Ordering::Relaxed);
+                        return if *ok { AuthResult::Valid } else { AuthResult::Invalid };
+                    }
+                    cache.remove(&key);
+                }
+            }
+            BASIC_CACHE_MISSES.fetch_add(1, Ordering::Relaxed);
+            let ok = sha_crypt::ShaCrypt::SHA512
+                .verify_password(pass.as_bytes(), auth_pass)
+                .is_ok();
+            {
+                let mut cache = BASIC_VERIFY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                if cache.len() >= BASIC_CACHE_MAX {
+                    cache.clear();
+                }
+                cache.insert(key, (now + BASIC_CACHE_TTL, ok));
+            }
+            if ok {
                 return AuthResult::Valid;
             }
         } else if pass == auth_pass {
