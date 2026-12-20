@@ -1061,7 +1061,16 @@ async fn changes_list(
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(100)
         .clamp(1, 500);
+    let purged = server.store.changes_purged_seq();
     let latest = server.store.latest_change_seq();
+    if since < purged {
+        // 游标早于已裁剪的变更日志：增量结果不完整，要求客户端全量重扫。
+        return Ok(json!({
+            "items": [],
+            "next_cursor": latest,
+            "expired": true,
+        }));
+    }
     let mut cursor = since;
     let mut items: Vec<Value> = Vec::new();
     let mut scanned = 0i64;
@@ -1097,5 +1106,6 @@ async fn changes_list(
     Ok(json!({
         "items": items,
         "next_cursor": next_cursor,
+        "expired": false,
     }))
 }

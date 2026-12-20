@@ -3,7 +3,9 @@
 > 日期：2026-12-19。范围：只做地基，不实现具体 M2 功能；用户可感知行为保持不变（除整文件写入改为原子落盘外）。
 > **进展更新（2026-12-19）**：M2-#1 回收站+版本 → #2 共享链接 → #3 分块上传 → #4 配额 → #5 设备凭据 → #6 变更日志已全部实现，schema 升级到 **v3**（新增 `file_owners` 归属/用量索引；`SCHEMA_VERSION = 3`）。接口与行为汇总见 `docs/m2-features.md`。
 >
-> **后续（2026-12-20）**：schema 升至 **v4** —— 新增 RBAC 表 `roles` / `role_perms` / `user_roles`（存量用户按 `is_admin` 归入内置 admin/member 角色），见 `docs/admin-role-permission-design.md` §11；`store.rs` 的 `SCHEMA_VERSION` 现为 4。
+> **后续（2026-12-20）**：schema 升至 **v4** —— 新增 RBAC 表 `roles` / `role_perms` / `user_roles`（存量用户按 `is_admin` 归入内置 admin/member 角色），见 `docs/admin-role-permission-design.md` §11。
+>
+> **再后续（2026-12-20）**：schema 升至 **v6**（v5 版本对象库 `objects` / `blob_refs` 见 `docs/nas-expansion-feasibility.md` §6；v6 新增 `logs(username, id DESC)` / `logs(method, id DESC)` / `changes(ts)` 治理索引）；`Store` 改为「单写连接 + 只读连接池」，`[retention]` 新增 `log-retain-days` / `change-retain-days`，新增每小时周期维护与变更游标过期语义，见 `docs/nas-expansion-feasibility.md` §4.4；`store.rs` 的 `SCHEMA_VERSION` 现为 6。
 
 ## 1. 数据目录（`data-dir`）
 
@@ -28,13 +30,15 @@
 | `version-retain-days` | `30` | 历史版本保留天数；`0` = 永久保留 |
 | `trash-retain-days` | `30` | 回收站保留天数；`0` = 永久保留 |
 | `trash-max-bytes` | `5g` | 回收站容量上限（支持 `4m` / `1g` 或字节数）；`0` = 不限制 |
+| `log-retain-days` | `90` | 访问日志保留天数（2026-12-20 新增）；`0` = 永久保留 |
+| `change-retain-days` | `90` | 变更日志保留天数（2026-12-20 新增）；`0` = 永久保留；裁剪后旧游标客户端自动全量重扫 |
 
 - 未知子键会被 `deny_unknown_fields` 拒绝；顶层键 `data-dir` / `retention` 已加入 TOML 键白名单（`args/config.rs`）。
-- 目前仅解析并在 `FileService` 持有，M2-#1 起由版本/回收站清理逻辑实际消费。
+- 版本/回收站四项由写入路径即时裁剪与启动维护清理；`log-retain-days` / `change-retain-days` 由启动维护与每小时 `periodic_maintenance()` 消费（变更裁剪同事务推进 `meta.changes_purged_seq`）。
 
 ## 3. 数据库 schema v2 → v3（`server/src/store.rs`）
 
-- 版本管理：`PRAGMA user_version`，当前 `SCHEMA_VERSION = 3`（后续 2026-12-20 已升至 5：v4 角色表，v5 `objects`/`blob_refs` 对象库）。`Store::open()` 先 `CREATE IF NOT EXISTS` 基线表，再 `migrate()`：`< 2` 建 M2 表、`< 3` 建 `file_owners`（`path` PK、`owner`、`size`、`updated_at` 及 owner 索引），均在事务内并更新 `user_version`；`> SCHEMA_VERSION` 直接报错拒绝启动。迁移幂等，老库数据不动。
+- 版本管理：`PRAGMA user_version`，当前 `SCHEMA_VERSION = 6`（后续 2026-12-20 已升至：v4 角色表，v5 `objects`/`blob_refs` 对象库，v6 日志/变更治理索引与游标水位）。`Store::open()` 先 `CREATE IF NOT EXISTS` 基线表，再 `migrate()`：`< 2` 建 M2 表、`< 3` 建 `file_owners`（`path` PK、`owner`、`size`、`updated_at` 及 owner 索引），均在事务内并更新 `user_version`；`> SCHEMA_VERSION` 直接报错拒绝启动。迁移幂等，老库数据不动。
 - M2 功能表（一次建好，各功能逐步接入）：
 
 | 表 | 用途 | 关键字段 |

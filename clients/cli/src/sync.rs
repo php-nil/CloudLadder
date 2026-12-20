@@ -406,7 +406,9 @@ fn apply_change(
     Ok(())
 }
 
-fn apply_changes(ctx: &Ctx, state: &mut SyncState, stats: &mut Stats) -> Result<()> {
+/// 增量应用服务端变更；返回 `Ok(true)` 表示服务端游标已过期（变更日志已裁剪），
+/// 调用方应改走全量重扫。
+fn apply_changes(ctx: &Ctx, state: &mut SyncState, stats: &mut Stats) -> Result<bool> {
     let mut cursor = state.cursor.max(0);
     loop {
         let cursor_s = cursor.to_string();
@@ -417,6 +419,9 @@ fn apply_changes(ctx: &Ctx, state: &mut SyncState, stats: &mut Stats) -> Result<
             &[("cursor", cursor_s.as_str()), ("limit", limit_s.as_str())],
             None,
         )?;
+        if data["expired"].as_bool() == Some(true) {
+            return Ok(true);
+        }
         let items = data["items"].as_array().cloned().unwrap_or_default();
         let next = data["next_cursor"].as_i64().unwrap_or(cursor);
         for item in &items {
@@ -429,7 +434,7 @@ fn apply_changes(ctx: &Ctx, state: &mut SyncState, stats: &mut Stats) -> Result<
         }
     }
     state.cursor = cursor;
-    Ok(())
+    Ok(false)
 }
 
 fn save_state(local_root: &Path, state: &SyncState) -> Result<()> {
@@ -493,7 +498,13 @@ pub fn cmd_sync_pull(
         },
     };
 
-    let do_full = full || !had_valid_state;
+    let mut do_full = full || !had_valid_state;
+    let mut cursor_expired = false;
+    if !do_full && apply_changes(&ctx, &mut state, &mut stats)? {
+        // 服务端变更日志已按保留策略裁剪、本地游标失效：自动回退一次全量重扫。
+        cursor_expired = true;
+        do_full = true;
+    }
     if do_full {
         let base_cursor = latest_cursor(client)?;
         let old_files = state.files.clone();
@@ -513,9 +524,7 @@ pub fn cmd_sync_pull(
         state.remote = remote_root.clone();
         state.version = 1;
         // 全量拉取期间发生的变更：从 base_cursor 起补应用，避免漏更新。
-        apply_changes(&ctx, &mut state, &mut stats)?;
-    } else {
-        apply_changes(&ctx, &mut state, &mut stats)?;
+        let _ = apply_changes(&ctx, &mut state, &mut stats)?;
     }
 
     if !dry_run {
@@ -532,9 +541,13 @@ pub fn cmd_sync_pull(
             "skipped": stats.skipped,
             "dirs_created": stats.dirs,
             "cursor": state.cursor,
+            "cursor_expired": cursor_expired,
             "dry_run": dry_run,
         }))?;
     } else {
+        if cursor_expired {
+            println!("服务端变更日志已裁剪、本地游标已过期，已自动执行全量重扫");
+        }
         println!(
             "同步完成{}：下载 {}，删除 {}，跳过 {}，游标 {}",
             if dry_run { "（预演，未修改本地文件）" } else { "" },

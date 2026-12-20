@@ -86,6 +86,7 @@
 - **路径解析单一入口**：WebDAV 与 `/.cld/api/files/*` 共用 `server/src/fs_path.rs`（精确目录项、Windows 大小写回退、拒绝 8.3 短名/NTFS 流/非法名、符号链接越界防护），禁止再新增字面拼接路径。
 - **文件变更单一出口**：写入/删除/移动/建目录/版本快照/回收站/配额/归属/变更日志统一经 `server/src/file_service.rs`（`StagedWrite` 原子落盘，临时文件前缀 `.cld-tmp-` 保留），WebDAV 与 API 不得各自实现。
 - **鉴权构建（RBAC，schema v4）**：角色/角色权限/成员/用户角色/个人附加权限的变更统一走 `Store`（`roles`/`role_perms`/`user_roles`；有效权限唯一计算入口 `Store::effective_perms`：多角色并集、同路径 `rw > ro`、来源 `role:<id>`/`direct`），写后必须 `refresh_auth(server)`；`Store::auth_accounts()` → `AccessControl::from_accounts` 热更新（`users.is_admin` 同步 admin 角色成员，至少保留一名管理员；每位用户至少一个角色；删除角色时零角色成员转「普通成员」）。会话解析在 `server/src/session.rs`（显式 `Authorization` 优先 Cookie，显式 Bearer/Basic 失败不回退 Cookie；设备令牌可作 WebDAV Basic 密码）。管理后台角色/用户页由 `server/assets/web/rbac.js` 原生模块实现（内联渲染器 `cld:rbac`，经 `app.js` 的 `embed.renderers` 注入），不得绕过 `/.cld/api/admin/*` 另写权限计算。
+- **存储连接模型（2026-12-20，schema v6）**：`Store` = 单写连接 `writer()` + 只读连接池 `reader()`（只读连接 `SQLITE_OPEN_READ_ONLY`，打开失败退回写连接；所有连接 `busy_timeout=5s`）。新增 `Store` 方法必须明确用 `writer()`（写/事务）或 `reader()`（纯读），跨表写放同一事务。周期维护由 `FileService::periodic_maintenance`（每小时，与启动维护共用 `maintenance_pass_locked`）承担；`logs`/`changes` 裁剪受 `[retention]` 的 `log-retain-days`/`change-retain-days` 控制，裁剪 `changes` 必须同事务推进 `meta.changes_purged_seq`，`changes` API 用 `expired` 告知旧游标（CLI 自动全量重扫）。
 - **数据安全**：数据库 / 日志 / 配置文件 / `data-dir` 不得位于共享目录内（启动自检拒绝）；顶层 `.cld` 保留名禁止用户创建（含大小写与 Windows 尾点/空格变体），子目录下的 `.cld` 放行；HTTP 访问日志对 query 中 `pwd`/`token` 脱敏。
 - **命名与品牌**：用户可见名称用「通云梯 / CloudLadder」，程序短名 `cld`（卷标 `通云梯`、FS 名 `CldFS`、配置目录 `%LOCALAPPDATA%\cld`、安装目录 `Program Files\CloudLadder`）。Logo 源文件在 `assets/brand/*.svg`，`scripts/make_icon.py` 生成 `app.ico`/PNG，客户端与安装器 `build.rs` 用 `rc.exe` 嵌入（缺失仅 warning）。
 - **历史兼容**：dufs 原生页面已移除，不得恢复；旧 `config.toml` 已移除键仍可解析但忽略；历史文档保留旧称/旧 URL 时须加命名或 URL 注记，不要直接改写历史记录。
@@ -119,7 +120,7 @@
 | 架构与设计 | M2 地基设计 | `docs/m2-foundation.md` | 数据目录、schema v2→v3、保留策略、共享文件服务层 |
 | 架构与设计 | M2 功能汇总 | `docs/m2-features.md` | M2 #1–#6 已实现接口与行为汇总 |
 | 架构与设计 | 角色与目录权限（RBAC） | `docs/admin-role-permission-design.md` | 后台角色/多角色并集/个人附加权限与可视化目录授权设计（已实施，含原型 `docs/prototypes/`） |
-| 架构与设计 | 类 NAS 扩展可行性评估 | `docs/nas-expansion-feasibility.md` | 类 NAS 扩展可行性、数据层抗压/是否分库判断与全文索引选型；Web 继续 Budding、版本存储 CAS 对象库已落地（schema v5） |
+| 架构与设计 | 类 NAS 扩展可行性评估 | `docs/nas-expansion-feasibility.md` | 类 NAS 扩展可行性、数据层抗压/是否分库判断与全文索引选型；Web 继续 Budding、版本存储 CAS 对象库已落地（schema v5）、数据层第一批已落地（schema v6，§4.4） |
 | 架构与设计 | WebDAV 协议扩充草案 | `docs/webdav-extension-protocol-design.md`（子文档 `docs/webdav-extension-protocol-design/`） | 索引 + 6 篇子文档；**已暂缓**的契约草稿，仅作扩展面参考 |
 | 客户端 | WinFsp 开源调研 | `docs/winfsp-oss-research.md`（子文档 `docs/winfsp-oss-research/`） | 索引 + 3 篇子文档；选型结论（§9）仅适用于 `clients/windows-winfsp/` |
 | 客户端 | 客户端边界与约定 | `clients/README.md` | 多客户端边界、目录自包含、新增客户端流程 |

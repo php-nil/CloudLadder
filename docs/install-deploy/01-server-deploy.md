@@ -96,12 +96,14 @@ db = "cld-server.db"
 # 必须位于共享目录之外，且不能包含共享目录
 # data-dir = "cld-data"
 
-# 可选：回收站与历史版本保留策略（不写则用默认值）
+# 可选：回收站、历史版本、访问日志与变更日志保留策略（不写则用默认值）
 # [retention]
 # version-max-per-file = 20     # 每个文件保留的历史版本数（0 = 不保留版本）
 # version-retain-days = 30      # 历史版本保留天数（0 = 永久）
 # trash-retain-days = 30        # 回收站保留天数（0 = 永久）
 # trash-max-bytes = "5g"        # 回收站容量上限（0 = 不限）
+# log-retain-days = 90          # 访问日志保留天数（0 = 永久；启动与每小时周期维护时裁剪）
+# change-retain-days = 90       # 变更日志保留天数（0 = 永久；裁剪后旧游标客户端自动全量重扫）
 
 # 首次启动且数据库无用户时创建的管理员 admin 的初始密码（务必改掉默认值）
 admin-password = "请换成强密码"

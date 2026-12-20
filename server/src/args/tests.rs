@@ -552,6 +552,8 @@ fn test_data_dir_and_retention_defaults() {
     assert_eq!(r.version_retain_days, 30);
     assert_eq!(r.trash_retain_days, 30);
     assert_eq!(r.trash_max_bytes, 5 * 1024 * 1024 * 1024);
+    assert_eq!(r.log_retain_days, 90);
+    assert_eq!(r.change_retain_days, 90);
 }
 
 #[test]
@@ -569,6 +571,8 @@ version-max-per-file = 5
 version-retain-days = 7
 trash-retain-days = 14
 trash-max-bytes = "1g"
+log-retain-days = 30
+change-retain-days = 60
 "#,
         )
         .unwrap();
@@ -583,6 +587,8 @@ trash-max-bytes = "1g"
     assert_eq!(args.retention.version_retain_days, 7);
     assert_eq!(args.retention.trash_retain_days, 14);
     assert_eq!(args.retention.trash_max_bytes, 1024 * 1024 * 1024);
+    assert_eq!(args.retention.log_retain_days, 30);
+    assert_eq!(args.retention.change_retain_days, 60);
 }
 
 #[test]

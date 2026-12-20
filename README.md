@@ -29,7 +29,7 @@ dufs/
 │  ├─ src/fs_path.rs                   # WebDAV 与 API 共用的文件路径解析与越界防护
 │  ├─ src/data_layout.rs               # M2 数据目录（data-dir）：默认位置、子目录初始化与隔离自检
 │  ├─ src/file_service.rs              # 共享文件服务层：原子写入/版本/回收站/配额/归属/变更日志统一出口
-│  ├─ src/store.rs                     # SQLite：users / perms / sessions / logs / meta + M2 表 + RBAC 表（roles / role_perms / user_roles，schema v5 含 objects / blob_refs 版本对象库）
+│  ├─ src/store.rs                     # SQLite：users / perms / sessions / logs / meta + M2 表 + RBAC 表（roles / role_perms / user_roles，schema v6：含 objects / blob_refs 版本对象库、日志/变更治理索引；单写连接 + 只读连接池）
 │  ├─ src/auth.rs                      # 原 dufs 鉴权 + AuthHandle（可热更新）+ access_for_user（auth_digest.rs 为 HTTP 认证原语）
 │  ├─ src/server.rs                    # 请求入口/日志/CORS、路由与方法分发、鉴权衔接
 │  ├─ src/dav.rs                       # WebDAV/文件方法（上传下载、Range、PROPFIND、COPY/MOVE/LOCK 等）
@@ -119,6 +119,7 @@ log-file = "cld-server.log"
 - `config.toml` 中的相对路径（`serve-path`、`db`、`log-file`、`tls-cert`、`tls-key`）相对于 `config.toml` 所在目录解析；`db` 缺省时数据库也放同目录。完整配置项见 `server/config.toml.example`；未知配置项或写错位置（如把 `sort` 写在顶层而非 `[set]` 下）直接报错。
 - M2 已全部实现（详见 `docs/m2-features.md`、`docs/m2-foundation.md`）：数据目录 `data-dir`（`versions/`、`recycle/`、`uploads/`、schema v5 起另有 `objects/` 版本对象库）与 `[retention]`；WebDAV 与 `/.cld/api/files/*` 统一经 `FileService` 原子写入/版本/回收站/配额/变更日志；新增回收站、历史版本、共享链接、分块续传、配额（超限 507）、设备凭据与会话、变更日志接口及对应 Web 页（夹带 `versions.html`、`upload.html`）。
 - RBAC 已实现（2026-12-20，schema v4，见 `docs/admin-role-permission-design.md` §11）：内置「系统管理员」「普通成员」+ 自定义角色，多角色并集（同路径 `rw > ro`，子路径优先）；`users.perms` 为个人附加权限；Web 新增「角色与权限」页并重做「用户管理」页。Windows 客户端接入 M2 排入 M3。
+- 数据层与版本存储（2026-12-20，schema v5/v6，见 `docs/nas-expansion-feasibility.md`）：历史版本使用 `data-dir/objects/` 内容寻址对象库（CAS 去重 + 引用计数）；`Store` 单写连接 + 只读连接池；配额用量查询走主键范围扫描；`[retention]` 新增 `log-retain-days` / `change-retain-days`（默认 90 天），每小时周期维护裁剪日志/变更/版本/回收站/对象；变更游标过期时 `cld-cli sync pull` 自动全量重扫。
 - 仍兼容原有 YAML 配置（`-c config.yaml`，解析规则不变）。
 
 也可以用命令行参数启动：

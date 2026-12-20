@@ -145,10 +145,25 @@ fn serve(args: Args, running: Arc<AtomicBool>, store: Store) -> Result<Vec<JoinH
     let port = args.port;
     let tls_config = (args.tls_cert.clone(), args.tls_key.clone());
     let server_handle = Arc::new(Server::init(args, running, store)?);
-    // 启动维护：按保留策略清理过期版本/回收站/上传会话（后台执行，不阻塞监听）。
+    // 启动维护：迁移/对账 + 一轮按保留策略的清理（后台执行，不阻塞监听）。
     {
         let files = server_handle.files.clone();
         tokio::spawn(async move { files.startup_maintenance().await });
+    }
+    // 常驻周期维护：按保留策略清理过期版本/回收站/上传/会话/日志/变更与零引用对象。
+    {
+        let files = server_handle.files.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(
+                crate::file_service::PERIODIC_MAINTENANCE_SECS,
+            ));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            tick.tick().await; // 第一次立即触发，跳过（启动维护已执行）
+            loop {
+                tick.tick().await;
+                files.periodic_maintenance().await;
+            }
+        });
     }
     let mut handles = vec![];
     // 可选 SMB 网关：[smb] enabled=true 时启用；账号与映射在启动时强校验。

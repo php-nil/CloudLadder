@@ -320,6 +320,9 @@ pub fn cmd_changes(cli: &Cli, client: &Client, cursor: i64, limit: i64) -> Resul
             ch["username"].as_str().unwrap_or("")
         );
     }
+    if data["expired"].as_bool() == Some(true) {
+        println!("游标已过期：服务端变更日志已裁剪，请执行全量同步（sync pull --full）");
+    }
     println!("next_cursor={}", data["next_cursor"].as_i64().unwrap_or(0));
     Ok(())
 }

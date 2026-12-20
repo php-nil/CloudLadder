@@ -34,6 +34,8 @@ pub const TEMP_FILE_PREFIX: &str = ".cld-tmp-";
 
 /// 零引用内容对象的清理宽限期（秒）：避免正在恢复/读取的对象被并发裁剪立即删除。
 pub const OBJECT_GRACE_SECS: i64 = 24 * 3600;
+/// 常驻周期维护间隔（秒）：版本/回收站/上传/会话清理、日志与变更保留治理、对象库清扫。
+pub const PERIODIC_MAINTENANCE_SECS: u64 = 3600;
 
 /// 是否为内部临时文件名（目录列举时隐藏，请求路径拒绝）。
 pub fn is_temp_file_name(name: &str) -> bool {
@@ -247,8 +249,7 @@ impl FileService {
         }
     }
 
-    /// 启动维护：迁移旧版本 blob 到对象库、对账引用、按保留策略清理过期版本/回收站、
-    /// 过期上传会话与过期登录会话，并清理超过宽限期的零引用对象与孤儿对象文件。
+    /// 启动维护（一次性）：迁移旧版本 blob 到对象库、对账引用，再执行一轮周期维护。
     pub async fn startup_maintenance(&self) {
         let _g = self.lock.lock().await;
         let _ = fs::create_dir_all(self.versions_dir()).await;
@@ -260,6 +261,18 @@ impl FileService {
         self.migrate_legacy_versions_locked().await;
         let _ = self.store.reconcile_blob_refs();
 
+        self.maintenance_pass_locked().await;
+    }
+
+    /// 周期维护（常驻后台任务按 `PERIODIC_MAINTENANCE_SECS` 调用；与启动维护共用同一实现）：
+    /// 按保留策略裁剪历史版本/回收站、清理过期上传会话与登录会话、按保留天数裁剪访问日志与
+    /// 变更日志，并清理过宽限期的零引用对象与无主对象文件（崩溃残留）。
+    pub async fn periodic_maintenance(&self) {
+        let _g = self.lock.lock().await;
+        self.maintenance_pass_locked().await;
+    }
+
+    async fn maintenance_pass_locked(&self) {
         // 历史版本：逐个路径按数量与天数裁剪
         if let Ok(paths) = self.store.distinct_version_paths() {
             let max = self.retention.version_max_per_file as usize;
@@ -293,6 +306,15 @@ impl FileService {
             }
         }
         let _ = self.store.delete_expired_sessions();
+        // 访问日志 / 变更日志：按保留天数裁剪（0 = 永久保留；变更裁剪会推进游标失效水位）
+        if self.retention.log_retain_days > 0 {
+            let cutoff = now - self.retention.log_retain_days as i64 * 86400;
+            let _ = self.store.prune_logs_before(cutoff);
+        }
+        if self.retention.change_retain_days > 0 {
+            let cutoff = now - self.retention.change_retain_days as i64 * 86400;
+            let _ = self.store.prune_changes_before(cutoff);
+        }
         // 对象库：清理过宽限期的零引用对象与无主对象文件（崩溃残留）
         self.sweep_objects_locked(now_ts() - OBJECT_GRACE_SECS).await;
     }
@@ -1479,6 +1501,53 @@ mod tests {
             .create_user("alice", "pass1234", false, &[PermInfo { path: "/".into(), perm: "ro".into() }])
             .unwrap();
         assert_eq!(u.username, "alice");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn periodic_maintenance_prunes_old_logs_and_changes() {
+        let (svc, dir, _share) = service();
+        svc.startup_maintenance().await;
+        svc.store.add_log(Some("alice"), "GET", "/old-log", 200, "10.0.0.1");
+        svc.store.add_change("/old.txt", "put", "alice", "");
+        let old = crate::store::now_ts() - 120 * 86400;
+        {
+            let conn = rusqlite::Connection::open(dir.join("test.db")).unwrap();
+            conn.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+            conn.execute("UPDATE logs SET ts = ?1", rusqlite::params![old]).unwrap();
+            conn.execute("UPDATE changes SET ts = ?1", rusqlite::params![old]).unwrap();
+        }
+
+        svc.periodic_maintenance().await;
+        assert_eq!(svc.store.list_logs(10, 0, None, None).unwrap().0, 0, "超过默认 90 天保留期的访问日志被清理");
+        assert!(svc.store.list_changes(0, 10).unwrap().is_empty(), "过期变更日志被清理");
+        assert!(svc.store.changes_purged_seq() > 0, "裁剪推进游标失效水位");
+
+        // 未过期的日志/变更不受影响
+        svc.store.add_log(Some("bob"), "PUT", "/new.txt", 201, "10.0.0.2");
+        svc.store.add_change("/new.txt", "put", "bob", "");
+        svc.periodic_maintenance().await;
+        assert_eq!(svc.store.list_logs(10, 0, None, None).unwrap().0, 1);
+        assert_eq!(svc.store.list_changes(0, 10).unwrap().len(), 1);
+
+        // 保留天数设为 0 = 永久保留：不清理
+        drop(svc);
+        let store = Store::open(&dir.join("test.db")).unwrap();
+        let mut retention = RetentionSettings::default();
+        retention.log_retain_days = 0;
+        retention.change_retain_days = 0;
+        let svc2 = FileService::new(store, dir.join("cld-data"), retention, dir.join("share"));
+        let old = crate::store::now_ts() - 1000 * 86400;
+        {
+            let conn = rusqlite::Connection::open(dir.join("test.db")).unwrap();
+            conn.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+            conn.execute("UPDATE logs SET ts = ?1", rusqlite::params![old]).unwrap();
+            conn.execute("UPDATE changes SET ts = ?1", rusqlite::params![old]).unwrap();
+        }
+        svc2.periodic_maintenance().await;
+        assert_eq!(svc2.store.list_logs(10, 0, None, None).unwrap().0, 1);
+        assert_eq!(svc2.store.list_changes(0, 10).unwrap().len(), 1);
+        drop(svc2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

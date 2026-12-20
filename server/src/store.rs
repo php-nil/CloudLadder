@@ -2,9 +2,11 @@ use anyhow::{anyhow, bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use rusqlite::OpenFlags;
+use std::ops::Deref;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub fn now_ts() -> i64 {
     SystemTime::now()
@@ -222,15 +224,88 @@ pub struct ChangeRow {
 
 #[derive(Clone)]
 pub struct Store {
+    /// 写连接：所有写操作与迁移串行化（单写者）。
     conn: Arc<Mutex<Connection>>,
+    /// 只读连接池：WAL 下读不阻塞写、写不阻塞读。
+    readers: Arc<ReadPool>,
+}
+
+/// 所有连接的 SQLite 锁等待上限。
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// 只读连接池最多缓存的空闲连接数（超出直接关闭）。
+const MAX_IDLE_READERS: usize = 8;
+
+/// 只读连接池（按需创建、用完归还、空闲上限 `MAX_IDLE_READERS`）。
+struct ReadPool {
+    path: PathBuf,
+    idle: Mutex<Vec<Connection>>,
+}
+
+impl ReadPool {
+    fn new(path: &Path) -> Self {
+        Self { path: path.to_path_buf(), idle: Mutex::new(Vec::new()) }
+    }
+
+    fn checkout(&self) -> Result<Connection> {
+        if let Some(conn) = self.idle.lock().unwrap_or_else(|e| e.into_inner()).pop() {
+            return Ok(conn);
+        }
+        let conn = Connection::open_with_flags(
+            &self.path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .with_context(|| format!("open sqlite reader {}", self.path.display()))?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        Ok(conn)
+    }
+
+    fn checkin(&self, conn: Connection) {
+        let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+        if idle.len() < MAX_IDLE_READERS {
+            idle.push(conn);
+        }
+    }
+}
+
+enum ReadSource<'a> {
+    Pooled { pool: &'a ReadPool, conn: Option<Connection> },
+    /// 读连接打开失败时退回写连接（保证可用性，不改变调用方语义）。
+    Writer(std::sync::MutexGuard<'a, Connection>),
+}
+
+/// 读连接租借守卫：`Deref<Target = Connection>`，归还由 `Drop` 完成。
+struct ReadConn<'a> {
+    source: ReadSource<'a>,
+}
+
+impl Deref for ReadConn<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        match &self.source {
+            ReadSource::Pooled { conn, .. } => conn.as_ref().expect("pooled reader present"),
+            ReadSource::Writer(guard) => guard,
+        }
+    }
+}
+
+impl Drop for ReadConn<'_> {
+    fn drop(&mut self) {
+        if let ReadSource::Pooled { pool, conn } = &mut self.source {
+            if let Some(conn) = conn.take() {
+                (*pool).checkin(conn);
+            }
+        }
+    }
 }
 
 /// 当前数据库结构版本（写入 `PRAGMA user_version`）。
 /// 1 = 基线（users/perms/sessions/logs/meta）；2 = M2 功能表（版本/回收站/共享/上传会话/配额/设备/变更日志）；
 /// 3 = 文件归属索引 file_owners（配额用量统计与用户维度归属）；
 /// 4 = 角色与权限（roles/role_perms/user_roles；存量用户按 is_admin 映射到内置角色）；
-/// 5 = 历史版本内容对象库（objects/blob_refs；版本 blob 去重与引用计数，`versions.blob_id` 改存 sha256）。
-pub const SCHEMA_VERSION: i64 = 5;
+/// 5 = 历史版本内容对象库（objects/blob_refs；版本 blob 去重与引用计数，`versions.blob_id` 改存 sha256）；
+/// 6 = 表治理索引（logs 按用户/方法过滤、changes 按时间裁剪）。
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// M2 功能表。所有表在 v2 一次性建好，各功能按需接入；表结构稳定后再单独演进。
 const M2_SCHEMA: &str = r#"
@@ -393,6 +468,13 @@ CREATE TABLE IF NOT EXISTS blob_refs (
 CREATE INDEX IF NOT EXISTS idx_blob_refs_sha ON blob_refs(sha256);
 "#;
 
+/// v6：日志与变更日志的表治理索引（按用户/方法过滤日志、按时间裁剪变更日志）。
+/// `idx_changes_ts` 在迁移时按 changes 表存在与否条件创建（极简模拟库可能没有该表）。
+const M6_SCHEMA: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_logs_user_id ON logs(username, id DESC);
+CREATE INDEX IF NOT EXISTS idx_logs_method_id ON logs(method, id DESC);
+"#;
+
 /// 内置系统角色说明（初始数据）。
 pub const BUILTIN_ROLE_ADMIN: &str = "admin";
 pub const BUILTIN_ROLE_MEMBER: &str = "member";
@@ -435,6 +517,17 @@ fn migrate(conn: &Connection) -> Result<()> {
                 tx.execute_batch(
                     "CREATE INDEX IF NOT EXISTS idx_versions_blob ON versions(blob_id);",
                 )?;
+            }
+        }
+        if version < 6 {
+            tx.execute_batch(M6_SCHEMA)?;
+            let has_changes: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'changes'",
+                [],
+                |r| r.get(0),
+            )?;
+            if has_changes > 0 {
+                tx.execute_batch("CREATE INDEX IF NOT EXISTS idx_changes_ts ON changes(ts);")?;
             }
         }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -526,6 +619,7 @@ impl Store {
             }
         }
         let conn = Connection::open(path).with_context(|| format!("open sqlite {}", path.display()))?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.execute_batch(
             r#"
             PRAGMA journal_mode = WAL;
@@ -567,13 +661,16 @@ impl Store {
             "#,
         )?;
         migrate(&conn)?;
-        Ok(Self { conn: Arc::new(Mutex::new(conn)) })
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+            readers: Arc::new(ReadPool::new(path)),
+        })
     }
 
     /// 数据库结构版本（`PRAGMA user_version`）。
     #[allow(dead_code)]
     pub fn schema_version(&self) -> i64 {
-        self.lock()
+        self.reader()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap_or(0)
     }
@@ -581,7 +678,7 @@ impl Store {
     /// 指定表是否存在（供迁移测试与运维诊断使用）。
     #[cfg(test)]
     fn has_table(&self, name: &str) -> bool {
-        self.lock()
+        self.reader()
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
                 params![name],
@@ -591,13 +688,31 @@ impl Store {
             .unwrap_or(false)
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
+    /// 写连接（写操作与需要一致读写的路径）。
+    fn writer(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 只读连接（来自只读连接池；打开失败时退回写连接）。
+    fn reader(&self) -> ReadConn<'_> {
+        match self.readers.checkout() {
+            Ok(conn) => ReadConn {
+                source: ReadSource::Pooled {
+                    pool: &self.readers,
+                    conn: Some(conn),
+                },
+            },
+            Err(_) => ReadConn {
+                source: ReadSource::Writer(
+                    self.conn.lock().unwrap_or_else(|e| e.into_inner()),
+                ),
+            },
+        }
     }
 
     // ---------- meta ----------
     pub fn get_meta(&self, key: &str) -> Option<String> {
-        self.lock()
+        self.reader()
             .query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| r.get(0))
             .optional()
             .ok()
@@ -605,7 +720,7 @@ impl Store {
     }
 
     pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
-        self.lock().execute(
+        self.writer().execute(
             "INSERT INTO meta(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![key, value],
         )?;
@@ -614,7 +729,7 @@ impl Store {
 
     // ---------- users ----------
     pub fn user_count(&self) -> i64 {
-        self.lock()
+        self.reader()
             .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
             .unwrap_or(0)
     }
@@ -657,7 +772,7 @@ impl Store {
         }
         let perms = normalize_perm_list(perms)?;
         let hash = hash_password(password)?;
-        let conn = self.lock();
+        let conn = self.writer();
         let role_ids: Vec<i64> = match role_ids {
             Some(ids) => {
                 let mut v: Vec<i64> = Vec::new();
@@ -716,7 +831,7 @@ impl Store {
     }
 
     pub fn get_user(&self, username: &str) -> Option<UserInfo> {
-        let conn = self.lock();
+        let conn = self.reader();
         let (id, username, is_admin, created_at): (i64, String, i64, i64) = conn
             .query_row(
                 "SELECT id, username, is_admin, created_at FROM users WHERE username = ?1",
@@ -732,7 +847,7 @@ impl Store {
 
     pub fn get_user_by_id(&self, id: i64) -> Option<UserInfo> {
         let username: String = {
-            let conn = self.lock();
+            let conn = self.reader();
             conn.query_row("SELECT username FROM users WHERE id = ?1", params![id], |r| r.get(0))
                 .optional()
                 .ok()
@@ -742,7 +857,7 @@ impl Store {
     }
 
     pub fn verify_password(&self, username: &str, password: &str) -> Option<SessionUser> {
-        let conn = self.lock();
+        let conn = self.reader();
         let row: Option<(i64, String, String, i64)> = conn
             .query_row(
                 "SELECT id, username, password_hash, is_admin FROM users WHERE username = ?1",
@@ -762,7 +877,7 @@ impl Store {
     }
 
     pub fn list_users(&self) -> Result<Vec<UserInfo>> {
-        let conn = self.lock();
+        let conn = self.reader();
         let mut stmt = conn.prepare("SELECT id, username, is_admin, created_at FROM users ORDER BY id")?;
         let rows: Vec<(i64, String, i64, i64)> = stmt
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
@@ -801,7 +916,7 @@ impl Store {
         perms: Option<&[PermInfo]>,
         role_ids: Option<&[i64]>,
     ) -> Result<UserInfo> {
-        let conn = self.lock();
+        let conn = self.writer();
         let existing: Option<i64> = conn
             .query_row("SELECT id FROM users WHERE id = ?1", params![id], |r| r.get(0))
             .optional()?;
@@ -903,7 +1018,7 @@ impl Store {
     }
 
     pub fn delete_user(&self, id: i64) -> Result<()> {
-        let conn = self.lock();
+        let conn = self.writer();
         if let Some(aid) = builtin_role_id(&conn, BUILTIN_ROLE_ADMIN)? {
             let is_admin_member: i64 = conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM user_roles WHERE user_id = ?1 AND role_id = ?2)",
@@ -932,7 +1047,7 @@ impl Store {
     /// 管理员（属于 admin 角色）固定拥有根目录读写权限；普通用户使用「角色并集 + 个人附加权限」
     /// 合并后的有效规则，无任何有效规则的用户不加入。
     pub fn auth_accounts(&self) -> Result<Vec<AuthAccount>> {
-        let conn = self.lock();
+        let conn = self.reader();
         let users: Vec<(i64, String, String)> = {
             let mut stmt = conn.prepare("SELECT id, username, password_hash FROM users ORDER BY id")?;
             let rows = stmt
@@ -966,7 +1081,7 @@ impl Store {
 
     // ---------- roles (RBAC) ----------
     pub fn list_roles(&self) -> Result<Vec<RoleInfo>> {
-        let conn = self.lock();
+        let conn = self.reader();
         let ids: Vec<i64> = {
             let mut stmt = conn.prepare(
                 "SELECT id FROM roles ORDER BY CASE builtin_key WHEN 'admin' THEN 0 WHEN 'member' THEN 1 ELSE 2 END, id",
@@ -986,12 +1101,12 @@ impl Store {
     }
 
     pub fn get_role(&self, id: i64) -> Result<Option<RoleInfo>> {
-        let conn = self.lock();
+        let conn = self.reader();
         role_from_conn(&conn, id)
     }
 
     pub fn role_members(&self, role_id: i64) -> Result<Vec<UserRef>> {
-        let conn = self.lock();
+        let conn = self.reader();
         let mut stmt = conn.prepare(
             "SELECT u.id, u.username FROM user_roles ur JOIN users u ON u.id = ur.user_id
              WHERE ur.role_id = ?1 ORDER BY u.id",
@@ -1006,7 +1121,7 @@ impl Store {
 
     /// 用户所属角色（内置角色在前）。
     pub fn user_roles(&self, user_id: i64) -> Result<Vec<RoleSummary>> {
-        let conn = self.lock();
+        let conn = self.reader();
         let mut stmt = conn.prepare(
             "SELECT r.id, r.name, r.builtin_key FROM user_roles ur JOIN roles r ON r.id = ur.role_id
              WHERE ur.user_id = ?1
@@ -1022,7 +1137,7 @@ impl Store {
 
     /// 用户有效权限：管理员角色 → admin；否则角色权限 + 个人附加权限按路径合并（同路径取宽 rw > ro）。
     pub fn effective_perms(&self, user_id: i64) -> Result<EffectivePerms> {
-        let conn = self.lock();
+        let conn = self.reader();
         effective_perms_conn(&conn, user_id)
     }
 
@@ -1030,7 +1145,7 @@ impl Store {
         let name = normalize_role_name(name)?;
         let description = normalize_role_desc(description)?;
         let perms = normalize_perm_list(perms)?;
-        let conn = self.lock();
+        let conn = self.writer();
         if role_name_exists(&conn, &name, None)? {
             bail!("角色名称「{name}」已存在");
         }
@@ -1066,7 +1181,7 @@ impl Store {
         description: Option<&str>,
         perms: Option<&[PermInfo]>,
     ) -> Result<RoleInfo> {
-        let conn = self.lock();
+        let conn = self.writer();
         let cur = role_from_conn(&conn, id)?.ok_or_else(|| anyhow!("角色不存在: {id}"))?;
         let is_admin_role = cur.builtin_key.as_deref() == Some(BUILTIN_ROLE_ADMIN);
         let new_name = match name {
@@ -1129,7 +1244,7 @@ impl Store {
         let target_name = match name {
             Some(n) => normalize_role_name(n)?,
             None => {
-                let conn = self.lock();
+                let conn = self.reader();
                 let mut candidate = default_copy_name(&src.name, None);
                 let mut n = 2usize;
                 while role_name_exists(&conn, &candidate, None)? {
@@ -1147,7 +1262,7 @@ impl Store {
 
     /// 删除自定义角色：成员仅解除该角色；仅属于该角色的用户自动转入「普通成员」并返回其用户名。
     pub fn delete_role(&self, id: i64) -> Result<Vec<String>> {
-        let conn = self.lock();
+        let conn = self.writer();
         let cur = role_from_conn(&conn, id)?.ok_or_else(|| anyhow!("角色不存在: {id}"))?;
         if cur.builtin_key.is_some() {
             bail!("系统角色不可删除");
@@ -1192,7 +1307,7 @@ impl Store {
 
     /// 全量替换角色成员（旧字段角色页双列表保存）。校验：管理员角色至少 1 人、成员移除后不得零角色。
     pub fn set_role_members(&self, role_id: i64, user_ids: &[i64]) -> Result<()> {
-        let conn = self.lock();
+        let conn = self.writer();
         let role = role_from_conn(&conn, role_id)?.ok_or_else(|| anyhow!("角色不存在: {role_id}"))?;
         let mut new_ids: Vec<i64> = Vec::new();
         for id in user_ids {
@@ -1248,7 +1363,7 @@ impl Store {
     /// 全量替换用户角色（用户编辑抽屉/新建接口）。至少一个角色；移除最后一名管理员被拒绝。
     #[allow(dead_code)]
     pub fn set_user_roles(&self, user_id: i64, role_ids: &[i64]) -> Result<()> {
-        let conn = self.lock();
+        let conn = self.writer();
         if !user_exists(&conn, user_id)? {
             bail!("用户不存在: {user_id}");
         }
@@ -1300,7 +1415,7 @@ impl Store {
             uuid::Uuid::new_v4().simple()
         );
         let now = now_ts();
-        self.lock().execute(
+        self.writer().execute(
             "INSERT INTO sessions(token, user_id, expires_at, created_at) VALUES(?1, ?2, ?3, ?4)",
             params![token, user_id, now + ttl_secs, now],
         )?;
@@ -1308,7 +1423,7 @@ impl Store {
     }
 
     pub fn get_session(&self, token: &str) -> Option<SessionUser> {
-        let conn = self.lock();
+        let conn = self.reader();
         let now = now_ts();
         let row: Option<(i64, String, i64, i64)> = conn
             .query_row(
@@ -1321,40 +1436,60 @@ impl Store {
             .flatten();
         let (id, username, is_admin, expires_at) = row?;
         if expires_at < now {
-            let _ = conn.execute("DELETE FROM sessions WHERE token = ?1", params![token]);
+            drop(conn);
+            self.delete_session(token);
             return None;
         }
         Some(SessionUser { id, username, is_admin: is_admin != 0 })
     }
 
     pub fn delete_session(&self, token: &str) {
-        let _ = self.lock().execute("DELETE FROM sessions WHERE token = ?1", params![token]);
+        let _ = self.writer().execute("DELETE FROM sessions WHERE token = ?1", params![token]);
     }
 
     // ---------- logs ----------
     pub fn add_log(&self, username: Option<&str>, method: &str, path: &str, status: u16, ip: &str) {
-        let _ = self.lock().execute(
+        let _ = self.writer().execute(
             "INSERT INTO logs(ts, username, method, path, status, ip) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
             params![now_ts(), username.unwrap_or(""), method, path, status as i64, ip],
         );
     }
 
+    /// 分页查询访问日志。过滤条件动态拼接，让 SQLite 能命中
+    /// `idx_logs_user_id(username, id DESC)` / `idx_logs_method_id(method, id DESC)`，
+    /// 不再使用 `?1 = '' OR username = ?1`（优化器无法据此选索引）。
     pub fn list_logs(&self, limit: i64, offset: i64, filter_user: Option<&str>, filter_method: Option<&str>) -> Result<(i64, Vec<LogRow>)> {
-        let conn = self.lock();
-        let fu = filter_user.unwrap_or("").trim().to_string();
+        let conn = self.reader();
+        let fu = filter_user.unwrap_or("").trim();
         let fm = filter_method.unwrap_or("").trim().to_uppercase();
+        let mut cond = String::new();
+        let mut vals: Vec<rusqlite::types::Value> = Vec::new();
+        if !fu.is_empty() {
+            cond.push_str("username = ?");
+            vals.push(fu.to_string().into());
+        }
+        if !fm.is_empty() {
+            if !cond.is_empty() {
+                cond.push_str(" AND ");
+            }
+            cond.push_str("method = ?");
+            vals.push(fm.into());
+        }
+        let where_sql = if cond.is_empty() { String::new() } else { format!(" WHERE {cond}") };
         let total: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM logs WHERE (?1 = '' OR username = ?1) AND (?2 = '' OR method = ?2)",
-            params![fu, fm],
+            &format!("SELECT COUNT(*) FROM logs{where_sql}"),
+            rusqlite::params_from_iter(vals.iter()),
             |r| r.get(0),
         )?;
-        let mut stmt = conn.prepare(
-            "SELECT id, ts, username, method, path, status, ip FROM logs
-             WHERE (?1 = '' OR username = ?1) AND (?2 = '' OR method = ?2)
-             ORDER BY id DESC LIMIT ?3 OFFSET ?4",
-        )?;
+        let mut page_vals = vals;
+        page_vals.push(limit.into());
+        page_vals.push(offset.into());
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id, ts, username, method, path, status, ip FROM logs{where_sql}
+             ORDER BY id DESC LIMIT ? OFFSET ?"
+        ))?;
         let rows = stmt
-            .query_map(params![fu, fm, limit, offset], |r| {
+            .query_map(rusqlite::params_from_iter(page_vals.iter()), |r| {
                 Ok(LogRow {
                     id: r.get(0)?,
                     ts: r.get(1)?,
@@ -1370,8 +1505,16 @@ impl Store {
         Ok((total, rows))
     }
 
+    /// 清理 `ts < cutoff_ts` 的访问日志（按 `idx_logs_ts` 范围删除），返回删除行数。
+    pub fn prune_logs_before(&self, cutoff_ts: i64) -> Result<usize> {
+        let n = self
+            .writer()
+            .execute("DELETE FROM logs WHERE ts < ?1", params![cutoff_ts])?;
+        Ok(n)
+    }
+
     pub fn log_stats(&self) -> (i64, i64, i64) {
-        let conn = self.lock();
+        let conn = self.reader();
         let users: i64 = conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0)).unwrap_or(0);
         let logs: i64 = conn.query_row("SELECT COUNT(*) FROM logs", [], |r| r.get(0)).unwrap_or(0);
         let day_start = now_ts() - 86400;
@@ -1392,7 +1535,7 @@ impl Store {
         created_by: &str,
         note: &str,
     ) -> Result<VersionRow> {
-        let conn = self.lock();
+        let conn = self.writer();
         let tx = conn.unchecked_transaction()?;
         let version: i64 = tx.query_row(
             "SELECT COALESCE(MAX(version), 0) + 1 FROM versions WHERE path = ?1",
@@ -1426,7 +1569,7 @@ impl Store {
     }
 
     pub fn list_versions(&self, path: &str) -> Result<Vec<VersionRow>> {
-        let conn = self.lock();
+        let conn = self.reader();
         let mut stmt = conn.prepare(
             "SELECT id, path, version, blob_id, size, mtime, COALESCE(sha256, ''), created_by, created_at, note
              FROM versions WHERE path = ?1 ORDER BY version DESC",
@@ -1438,7 +1581,7 @@ impl Store {
     }
 
     pub fn get_version(&self, path: &str, version: i64) -> Result<Option<VersionRow>> {
-        let conn = self.lock();
+        let conn = self.reader();
         let row = conn
             .query_row(
                 "SELECT id, path, version, blob_id, size, mtime, COALESCE(sha256, ''), created_by, created_at, note
@@ -1451,7 +1594,7 @@ impl Store {
     }
 
     pub fn distinct_version_paths(&self) -> Result<Vec<String>> {
-        let conn = self.lock();
+        let conn = self.reader();
         let mut stmt = conn.prepare("SELECT DISTINCT path FROM versions")?;
         let rows = stmt
             .query_map([], |r| r.get::<_, String>(0))?
@@ -1466,7 +1609,7 @@ impl Store {
         max_keep: usize,
         cutoff_ts: Option<i64>,
     ) -> Result<Vec<VersionRow>> {
-        let conn = self.lock();
+        let conn = self.writer();
         let mut stmt = conn.prepare(
             "SELECT id, path, version, blob_id, size, mtime, COALESCE(sha256, ''), created_by, created_at, note
              FROM versions WHERE path = ?1 ORDER BY version DESC",
@@ -1498,7 +1641,7 @@ impl Store {
 
     /// 文件改名后把版本记录迁移到新路径（版本号整体偏移，保持递增且不冲突）。
     pub fn relabel_versions(&self, from: &str, to: &str) -> Result<usize> {
-        let conn = self.lock();
+        let conn = self.writer();
         let tx = conn.unchecked_transaction()?;
         let offset: i64 = tx.query_row(
             "SELECT COALESCE(MAX(version), 0) FROM versions WHERE path = ?1",
@@ -1569,7 +1712,7 @@ impl Store {
     /// 迁移用：把旧格式版本行（`blob_id = v_<uuid>`）改为引用对象库的 `sha256`。
     /// 幂等：重复调用不会重复计数（引用主键唯一）。
     pub fn adopt_version_object(&self, version_id: i64, sha256: &str) -> Result<()> {
-        let conn = self.lock();
+        let conn = self.writer();
         let tx = conn.unchecked_transaction()?;
         let size: i64 = tx.query_row(
             "SELECT size FROM versions WHERE id = ?1",
@@ -1587,7 +1730,7 @@ impl Store {
 
     /// 尚未迁移到对象库的旧版本行（`blob_id` 不是 64 位 sha256）。
     pub fn list_legacy_versions(&self) -> Result<Vec<VersionRow>> {
-        let conn = self.lock();
+        let conn = self.reader();
         let mut stmt = conn.prepare(
             "SELECT id, path, version, blob_id, size, mtime, COALESCE(sha256, ''), created_by, created_at, note
              FROM versions ORDER BY id",
@@ -1602,7 +1745,7 @@ impl Store {
 
     #[allow(dead_code)]
     pub fn get_object(&self, sha256: &str) -> Result<Option<ObjectRow>> {
-        let conn = self.lock();
+        let conn = self.reader();
         let row = conn
             .query_row(
                 "SELECT sha256, size, refcount, created_at, unlinked_at FROM objects WHERE sha256 = ?1",
@@ -1614,7 +1757,7 @@ impl Store {
     }
 
     pub fn list_objects(&self) -> Result<Vec<ObjectRow>> {
-        let conn = self.lock();
+        let conn = self.reader();
         let mut stmt = conn
             .prepare("SELECT sha256, size, refcount, created_at, unlinked_at FROM objects ORDER BY sha256")?;
         let rows = stmt
@@ -1625,7 +1768,7 @@ impl Store {
 
     /// 删除从未被引用（或已归零）的对象行（版本写入失败回滚时用）；返回是否删除。
     pub fn drop_object_if_unreferenced(&self, sha256: &str) -> Result<bool> {
-        let conn = self.lock();
+        let conn = self.writer();
         let n = conn.execute(
             "DELETE FROM objects WHERE sha256 = ?1 AND refcount <= 0",
             params![sha256],
@@ -1635,7 +1778,7 @@ impl Store {
 
     /// 删除引用归零且已过宽限期的对象行，返回其 sha256（调用方负责删除对象文件）。
     pub fn sweep_unlinked_objects(&self, cutoff_ts: i64) -> Result<Vec<String>> {
-        let conn = self.lock();
+        let conn = self.writer();
         let tx = conn.unchecked_transaction()?;
         let shas: Vec<String> = {
             let mut stmt = tx.prepare(
@@ -1658,7 +1801,7 @@ impl Store {
     /// 以 `versions` 为事实源重建 `blob_refs` 与 `objects.refcount`（启动对账，幂等）。
     /// 为缺少元数据行的对象补行；归零对象保留原 `unlinked_at`，新归零的记当前时间。
     pub fn reconcile_blob_refs(&self) -> Result<()> {
-        let conn = self.lock();
+        let conn = self.writer();
         let now = now_ts();
         let tx = conn.unchecked_transaction()?;
         tx.execute("DELETE FROM blob_refs", [])?;
@@ -1706,7 +1849,7 @@ impl Store {
         expires_at: Option<i64>,
         meta: &str,
     ) -> Result<()> {
-        self.lock().execute(
+        self.writer().execute(
             "INSERT INTO recycle(id, orig_path, kind, size, blob_id, deleted_by, deleted_at, expires_at, restored_at, meta)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9)",
             params![id, orig_path, kind, size, blob_id, deleted_by, deleted_at, expires_at, meta],
@@ -1715,7 +1858,7 @@ impl Store {
     }
 
     pub fn get_recycle(&self, id: &str) -> Result<Option<RecycleRow>> {
-        let conn = self.lock();
+        let conn = self.reader();
         let row = conn
             .query_row(
                 "SELECT id, orig_path, kind, size, blob_id, deleted_by, deleted_at, expires_at, restored_at, meta
@@ -1728,7 +1871,7 @@ impl Store {
     }
 
     pub fn list_recycle(&self) -> Result<Vec<RecycleRow>> {
-        let conn = self.lock();
+        let conn = self.reader();
         let mut stmt = conn.prepare(
             "SELECT id, orig_path, kind, size, blob_id, deleted_by, deleted_at, expires_at, restored_at, meta
              FROM recycle ORDER BY deleted_at DESC, rowid DESC",
@@ -1741,7 +1884,7 @@ impl Store {
 
     pub fn delete_recycle_row(&self, id: &str) -> Result<bool> {
         let n = self
-            .lock()
+            .writer()
             .execute("DELETE FROM recycle WHERE id = ?1", params![id])?;
         Ok(n > 0)
     }
@@ -1758,7 +1901,7 @@ impl Store {
         created_by: &str,
     ) -> Result<ShareRow> {
         let now = now_ts();
-        self.lock().execute(
+        self.writer().execute(
             "INSERT INTO shares(token, path, perm, password_hash, expires_at, max_downloads, downloads, created_by, created_at, revoked_at)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, NULL)",
             params![token, path, perm, password_hash, expires_at, max_downloads, created_by, now],
@@ -1778,7 +1921,7 @@ impl Store {
     }
 
     pub fn get_share(&self, token: &str) -> Result<Option<ShareRow>> {
-        let conn = self.lock();
+        let conn = self.reader();
         let row = conn
             .query_row(
                 "SELECT token, path, perm, password_hash, expires_at, max_downloads, downloads, created_by, created_at, revoked_at
@@ -1791,7 +1934,7 @@ impl Store {
     }
 
     pub fn list_shares(&self, created_by: Option<&str>) -> Result<Vec<ShareRow>> {
-        let conn = self.lock();
+        let conn = self.reader();
         let mut stmt = conn.prepare(
             "SELECT token, path, perm, password_hash, expires_at, max_downloads, downloads, created_by, created_at, revoked_at
              FROM shares WHERE (?1 = '' OR created_by = ?1) ORDER BY created_at DESC, token",
@@ -1803,7 +1946,7 @@ impl Store {
     }
 
     pub fn revoke_share(&self, token: &str) -> Result<bool> {
-        let n = self.lock().execute(
+        let n = self.writer().execute(
             "UPDATE shares SET revoked_at = ?1 WHERE token = ?2 AND revoked_at IS NULL",
             params![now_ts(), token],
         )?;
@@ -1813,7 +1956,7 @@ impl Store {
     /// 尝试消耗一次下载次数：仅在未撤销、未过期、未超过 max_downloads 时成功。
     pub fn consume_share_download(&self, token: &str) -> Result<bool> {
         let now = now_ts();
-        let n = self.lock().execute(
+        let n = self.writer().execute(
             "UPDATE shares SET downloads = downloads + 1
              WHERE token = ?1 AND revoked_at IS NULL
                AND (expires_at IS NULL OR expires_at > ?2)
@@ -1834,7 +1977,7 @@ impl Store {
         expires_at: Option<i64>,
     ) -> Result<UploadSessionRow> {
         let now = now_ts();
-        self.lock().execute(
+        self.writer().execute(
             "INSERT INTO upload_sessions(id, path, username, total_size, chunk_size, received_bytes, state, created_at, updated_at, expires_at)
              VALUES(?1, ?2, ?3, ?4, ?5, 0, 'open', ?6, ?6, ?7)",
             params![id, path, username, total_size, chunk_size, now, expires_at],
@@ -1854,7 +1997,7 @@ impl Store {
     }
 
     pub fn get_upload_session(&self, id: &str) -> Result<Option<UploadSessionRow>> {
-        let conn = self.lock();
+        let conn = self.reader();
         let row = conn
             .query_row(
                 "SELECT id, path, username, total_size, chunk_size, received_bytes, state, created_at, updated_at, expires_at
@@ -1867,7 +2010,7 @@ impl Store {
     }
 
     pub fn list_upload_sessions(&self, username: &str, state: &str) -> Result<Vec<UploadSessionRow>> {
-        let conn = self.lock();
+        let conn = self.reader();
         let mut stmt = conn.prepare(
             "SELECT id, path, username, total_size, chunk_size, received_bytes, state, created_at, updated_at, expires_at
              FROM upload_sessions WHERE username = ?1 AND (?2 = '' OR state = ?2)
@@ -1880,7 +2023,7 @@ impl Store {
     }
 
     pub fn list_expired_upload_sessions(&self, now: i64) -> Result<Vec<UploadSessionRow>> {
-        let conn = self.lock();
+        let conn = self.reader();
         let mut stmt = conn.prepare(
             "SELECT id, path, username, total_size, chunk_size, received_bytes, state, created_at, updated_at, expires_at
              FROM upload_sessions WHERE state = 'open' AND expires_at IS NOT NULL AND expires_at < ?1",
@@ -1899,7 +2042,7 @@ impl Store {
         size: i64,
         sha256: &str,
     ) -> Result<i64> {
-        let conn = self.lock();
+        let conn = self.writer();
         let tx = conn.unchecked_transaction()?;
         let now = now_ts();
         tx.execute(
@@ -1924,7 +2067,7 @@ impl Store {
     }
 
     pub fn list_upload_chunks(&self, session_id: &str) -> Result<Vec<UploadChunkRow>> {
-        let conn = self.lock();
+        let conn = self.reader();
         let mut stmt = conn.prepare(
             "SELECT session_id, idx, offset, size, COALESCE(sha256, ''), received_at
              FROM upload_chunks WHERE session_id = ?1 ORDER BY idx",
@@ -1945,7 +2088,7 @@ impl Store {
     }
 
     pub fn set_upload_state(&self, id: &str, state: &str) -> Result<()> {
-        self.lock().execute(
+        self.writer().execute(
             "UPDATE upload_sessions SET state = ?1, updated_at = ?2 WHERE id = ?3",
             params![state, now_ts(), id],
         )?;
@@ -1954,14 +2097,14 @@ impl Store {
 
     pub fn delete_upload_session(&self, id: &str) -> Result<bool> {
         let n = self
-            .lock()
+            .writer()
             .execute("DELETE FROM upload_sessions WHERE id = ?1", params![id])?;
         Ok(n > 0)
     }
 
     // ---------- quotas ----------
     pub fn list_quotas(&self) -> Result<Vec<QuotaRow>> {
-        let conn = self.lock();
+        let conn = self.reader();
         let mut stmt = conn.prepare(
             "SELECT id, scope, target, limit_bytes, updated_at FROM quotas ORDER BY scope, target",
         )?;
@@ -1980,7 +2123,7 @@ impl Store {
     }
 
     pub fn upsert_quota(&self, scope: &str, target: &str, limit_bytes: i64) -> Result<QuotaRow> {
-        let conn = self.lock();
+        let conn = self.writer();
         let now = now_ts();
         conn.execute(
             "INSERT INTO quotas(scope, target, limit_bytes, updated_at) VALUES(?1, ?2, ?3, ?4)
@@ -2004,13 +2147,13 @@ impl Store {
     }
 
     pub fn delete_quota(&self, id: i64) -> Result<bool> {
-        let n = self.lock().execute("DELETE FROM quotas WHERE id = ?1", params![id])?;
+        let n = self.writer().execute("DELETE FROM quotas WHERE id = ?1", params![id])?;
         Ok(n > 0)
     }
 
     // ---------- file owners / usage ----------
     pub fn set_file_owner(&self, path: &str, owner: &str, size: i64) -> Result<()> {
-        self.lock().execute(
+        self.writer().execute(
             "INSERT INTO file_owners(path, owner, size, updated_at) VALUES(?1, ?2, ?3, ?4)
              ON CONFLICT(path) DO UPDATE SET owner = excluded.owner, size = excluded.size, updated_at = excluded.updated_at",
             params![path, owner, size, now_ts()],
@@ -2019,7 +2162,7 @@ impl Store {
     }
 
     pub fn get_file_owner(&self, path: &str) -> Result<Option<(String, i64)>> {
-        let conn = self.lock();
+        let conn = self.reader();
         let row = conn
             .query_row(
                 "SELECT owner, size FROM file_owners WHERE path = ?1",
@@ -2031,7 +2174,7 @@ impl Store {
     }
 
     pub fn list_file_owner_paths(&self) -> Result<Vec<String>> {
-        let conn = self.lock();
+        let conn = self.reader();
         let mut stmt = conn.prepare("SELECT path FROM file_owners")?;
         let rows = stmt
             .query_map([], |r| r.get::<_, String>(0))?
@@ -2041,7 +2184,7 @@ impl Store {
 
     /// 删除单个文件（`is_dir=false`）或整个目录前缀（`is_dir=true`）的归属记录。
     pub fn remove_file_owner(&self, path: &str, is_dir: bool) -> Result<()> {
-        let conn = self.lock();
+        let conn = self.writer();
         if is_dir && path != "/" {
             conn.execute(
                 "DELETE FROM file_owners WHERE path = ?1 OR substr(path, 1, length(?1) + 1) = ?1 || '/'",
@@ -2056,14 +2199,14 @@ impl Store {
     }
 
     pub fn remove_file_owner_exact(&self, path: &str) -> Result<()> {
-        self.lock()
+        self.writer()
             .execute("DELETE FROM file_owners WHERE path = ?1", params![path])?;
         Ok(())
     }
 
     /// 移动/改名后同步归属记录；目标位置已有记录时先清除。
     pub fn rename_file_owner(&self, from: &str, to: &str, is_dir: bool) -> Result<()> {
-        let conn = self.lock();
+        let conn = self.writer();
         if is_dir && to != "/" {
             conn.execute(
                 "DELETE FROM file_owners WHERE path = ?1 OR substr(path, 1, length(?1) + 1) = ?1 || '/'",
@@ -2090,7 +2233,7 @@ impl Store {
     }
 
     pub fn file_owner_usage(&self, owner: &str) -> Result<i64> {
-        let total: i64 = self.lock().query_row(
+        let total: i64 = self.reader().query_row(
             "SELECT COALESCE(SUM(size), 0) FROM file_owners WHERE owner = ?1",
             params![owner],
             |r| r.get(0),
@@ -2100,16 +2243,27 @@ impl Store {
 
     /// 目录（前缀）下已跟踪文件的总大小；`/` 表示整个共享根。
     pub fn file_usage_under(&self, dir: &str) -> Result<i64> {
-        let conn = self.lock();
-        let total: i64 = if dir == "/" || dir.is_empty() {
-            conn.query_row("SELECT COALESCE(SUM(size), 0) FROM file_owners", [], |r| r.get(0))?
-        } else {
-            conn.query_row(
-                "SELECT COALESCE(SUM(size), 0) FROM file_owners WHERE path = ?1 OR substr(path, 1, length(?1) + 1) = ?1 || '/'",
-                params![dir],
+        let dir = dir.trim_end_matches('/');
+        let conn = self.reader();
+        if dir.is_empty() {
+            let total = conn.query_row(
+                "SELECT COALESCE(SUM(size), 0) FROM file_owners",
+                [],
                 |r| r.get(0),
-            )?
-        };
+            )?;
+            return Ok(total);
+        }
+        // 走 `path` 主键索引范围扫描：前缀 `dir + '/'` 的路径恰好落在 [dir+"/", dir+"0") 内
+        // （'/' 0x2f 的下一个字节是 '0' 0x30，默认 BINARY 排序），再并上精确路径 `dir` 本身。
+        // 旧写法 `substr(path,1,...)` 无法命中索引，每次配额校验都会全表 SUM。
+        let lower = format!("{dir}/");
+        let upper = format!("{dir}0");
+        let total: i64 = conn.query_row(
+            "SELECT COALESCE(SUM(size), 0) FROM file_owners
+             WHERE path = ?1 OR (path >= ?2 AND path < ?3)",
+            params![dir, lower, upper],
+            |r| r.get(0),
+        )?;
         Ok(total)
     }
 
@@ -2127,7 +2281,7 @@ impl Store {
         );
         let token_hash = hash_device_token(&token);
         let now = now_ts();
-        self.lock().execute(
+        self.writer().execute(
             "INSERT INTO devices(id, user_id, name, token_hash, created_at, last_seen_at, revoked_at)
              VALUES(?1, ?2, ?3, ?4, ?5, NULL, NULL)",
             params![id, user_id, name, token_hash, now],
@@ -2146,7 +2300,7 @@ impl Store {
     }
 
     pub fn list_devices(&self, user_id: i64) -> Result<Vec<DeviceRow>> {
-        let conn = self.lock();
+        let conn = self.reader();
         let mut stmt = conn.prepare(
             "SELECT id, user_id, name, created_at, last_seen_at, revoked_at
              FROM devices WHERE user_id = ?1 ORDER BY created_at DESC, id",
@@ -2167,7 +2321,7 @@ impl Store {
     }
 
     pub fn revoke_device(&self, user_id: Option<i64>, id: &str) -> Result<bool> {
-        let n = self.lock().execute(
+        let n = self.writer().execute(
             "UPDATE devices SET revoked_at = ?1
              WHERE id = ?2 AND revoked_at IS NULL AND (?3 IS NULL OR user_id = ?3)",
             params![now_ts(), id, user_id],
@@ -2178,7 +2332,7 @@ impl Store {
     /// 用设备令牌解析用户（`username` 为 `Some` 时要求令牌归属该用户，用于 Basic 密码位）。
     pub fn device_user_by_token(&self, token: &str, username: Option<&str>) -> Option<SessionUser> {
         let hash = hash_device_token(token);
-        let conn = self.lock();
+        let conn = self.reader();
         let row: Option<(i64, String, i64, String)> = conn
             .query_row(
                 "SELECT u.id, u.username, u.is_admin, d.id FROM devices d JOIN users u ON u.id = d.user_id
@@ -2192,7 +2346,7 @@ impl Store {
             .flatten();
         drop(conn);
         let (id, uname, is_admin, device_id) = row?;
-        let _ = self.lock().execute(
+        let _ = self.writer().execute(
             "UPDATE devices SET last_seen_at = ?1 WHERE id = ?2",
             params![now_ts(), device_id],
         );
@@ -2201,7 +2355,7 @@ impl Store {
 
     // ---------- sessions (list/revoke) ----------
     pub fn list_sessions(&self, user_id: i64) -> Result<Vec<SessionRow>> {
-        let conn = self.lock();
+        let conn = self.reader();
         let mut stmt = conn.prepare(
             "SELECT token, created_at, expires_at FROM sessions WHERE user_id = ?1 AND expires_at > ?2 ORDER BY created_at DESC",
         )?;
@@ -2215,7 +2369,7 @@ impl Store {
 
     /// 注销该用户除 `keep_token` 之外的全部网页会话（`None` 表示全部注销）。
     pub fn delete_other_sessions(&self, user_id: i64, keep_token: Option<&str>) -> Result<usize> {
-        let conn = self.lock();
+        let conn = self.writer();
         let n = match keep_token {
             Some(tok) => conn.execute(
                 "DELETE FROM sessions WHERE user_id = ?1 AND token <> ?2",
@@ -2228,21 +2382,21 @@ impl Store {
 
     pub fn delete_expired_sessions(&self) -> Result<usize> {
         let n = self
-            .lock()
+            .writer()
             .execute("DELETE FROM sessions WHERE expires_at <= ?1", params![now_ts()])?;
         Ok(n)
     }
 
     // ---------- changes ----------
     pub fn add_change(&self, path: &str, kind: &str, username: &str, detail: &str) {
-        let _ = self.lock().execute(
+        let _ = self.writer().execute(
             "INSERT INTO changes(ts, path, kind, username, detail) VALUES(?1, ?2, ?3, ?4, ?5)",
             params![now_ts(), path, kind, username, detail],
         );
     }
 
     pub fn list_changes(&self, since: i64, limit: i64) -> Result<Vec<ChangeRow>> {
-        let conn = self.lock();
+        let conn = self.reader();
         let mut stmt = conn.prepare(
             "SELECT seq, ts, path, kind, username, detail FROM changes WHERE seq > ?1 ORDER BY seq ASC LIMIT ?2",
         )?;
@@ -2261,10 +2415,69 @@ impl Store {
         Ok(rows)
     }
 
+    /// 当前游标水位：`MAX(changes.seq)` 与已裁剪水位 `changes_purged_seq` 的较大值。
+    /// 裁剪后表可能为空，水位不能回退——否则全量重扫后的游标会再次被判定为过期。
     pub fn latest_change_seq(&self) -> i64 {
-        self.lock()
+        let conn = self.reader();
+        let max_seq: i64 = conn
             .query_row("SELECT COALESCE(MAX(seq), 0) FROM changes", [], |r| r.get(0))
+            .unwrap_or(0);
+        let purged: i64 = conn
+            .query_row(
+                "SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'changes_purged_seq'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or(0);
+        max_seq.max(purged)
+    }
+
+    /// 已裁剪变更日志的最大 `seq`（0 表示从未裁剪）。游标小于该值的客户端错过了已删除的变更，
+    /// 服务端据此返回“游标过期，需全量重扫”，避免静默漏同步。
+    pub fn changes_purged_seq(&self) -> i64 {
+        self.reader()
+            .query_row(
+                "SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'changes_purged_seq'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
             .unwrap_or(0)
+    }
+
+    /// 清理 `ts < cutoff_ts` 的变更日志，并在同一事务内推进 `changes_purged_seq`（幂等）。
+    pub fn prune_changes_before(&self, cutoff_ts: i64) -> Result<usize> {
+        let conn = self.writer();
+        let tx = conn.unchecked_transaction()?;
+        let max_seq: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM changes WHERE ts < ?1",
+            params![cutoff_ts],
+            |r| r.get(0),
+        )?;
+        let n = tx.execute("DELETE FROM changes WHERE ts < ?1", params![cutoff_ts])?;
+        if max_seq > 0 {
+            let current: i64 = tx
+                .query_row(
+                    "SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'changes_purged_seq'",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(0);
+            let next = current.max(max_seq);
+            tx.execute(
+                "INSERT INTO meta(key, value) VALUES('changes_purged_seq', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![next.to_string()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(n)
     }
 }
 
@@ -3063,13 +3276,160 @@ mod tests {
 
         // 对账：人为改坏 refcount 后按 versions 表重建
         {
-            let conn = store.lock();
+            let conn = store.writer();
             conn.execute("UPDATE objects SET refcount = 99 WHERE sha256 = ?1", params![sha2])
                 .unwrap();
         }
         store.reconcile_blob_refs().unwrap();
         assert_eq!(store.get_object(&sha2).unwrap().unwrap().refcount, 1);
 
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rw_split_reads_visibility_and_reader_readonly() {
+        let dir = std::env::temp_dir().join(format!("cld-store-rw-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("t.db")).unwrap();
+        store.set_meta("k", "v").unwrap();
+        // 预热只读连接池（同时验证只读打开 WAL 库可用）
+        assert_eq!(store.get_meta("k").as_deref(), Some("v"));
+        {
+            // 持有写连接互斥锁期间，只读池连接仍可查询（读不被写阻塞）
+            let _w = store.writer();
+            assert_eq!(store.get_meta("k").as_deref(), Some("v"));
+        }
+        // 只读连接拒绝写入：误用读连接会直接报错而不是悄悄写坏数据
+        let reader = store.readers.checkout().unwrap();
+        assert!(reader
+            .execute("INSERT INTO meta(key, value) VALUES('x', 'y')", [])
+            .is_err());
+        drop(reader);
+        assert_eq!(store.get_meta("x"), None);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_usage_under_is_index_friendly_and_excludes_siblings() {
+        let dir = std::env::temp_dir().join(format!("cld-store-usage-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("t.db")).unwrap();
+        store.set_file_owner("/sub", "alice", 1).unwrap();
+        store.set_file_owner("/sub/a.bin", "alice", 10).unwrap();
+        store.set_file_owner("/sub/nested/b.bin", "alice", 20).unwrap();
+        store.set_file_owner("/sub.txt", "alice", 100).unwrap();
+        store.set_file_owner("/sub0/c.bin", "alice", 1000).unwrap();
+        store.set_file_owner("/sub-a/d.bin", "alice", 2000).unwrap();
+        assert_eq!(store.file_usage_under("/sub").unwrap(), 31, "含精确路径与子路径，不含 /sub.txt、/sub0、/sub-a");
+        assert_eq!(store.file_usage_under("/sub/").unwrap(), 31, "尾斜杠等价");
+        assert_eq!(store.file_usage_under("/").unwrap(), 3131);
+        assert_eq!(store.file_usage_under("").unwrap(), 3131);
+        assert_eq!(store.file_usage_under("/missing").unwrap(), 0);
+
+        // 查询计划必须命中 path 索引，不能退化为全表扫描
+        let conn = store.reader();
+        let mut stmt = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT COALESCE(SUM(size), 0) FROM file_owners
+                 WHERE path = ?1 OR (path >= ?2 AND path < ?3)",
+            )
+            .unwrap();
+        let plan: Vec<String> = stmt
+            .query_map(params!["/sub", "/sub/", "/sub0"], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let plan_text = plan.join("\n");
+        assert!(plan_text.contains("USING INDEX") || plan_text.contains("USING COVERING INDEX"), "{plan_text}");
+        assert!(!plan_text.contains("SCAN file_owners"), "{plan_text}");
+        drop(stmt);
+        drop(conn);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_logs_filters_and_retention_prune() {
+        let dir = std::env::temp_dir().join(format!("cld-store-logs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("t.db")).unwrap();
+        store.add_log(Some("alice"), "PUT", "/a.txt", 201, "10.0.0.1");
+        store.add_log(Some("bob"), "GET", "/b.txt", 200, "10.0.0.2");
+        store.add_log(Some("alice"), "GET", "/c.txt", 200, "10.0.0.3");
+        store.add_log(Some("alice"), "GET", "/d.txt", 200, "10.0.0.4");
+
+        let (total, rows) = store.list_logs(10, 0, Some("alice"), Some("GET")).unwrap();
+        assert_eq!(total, 2);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.username == "alice" && r.method == "GET"));
+        let (total, rows) = store.list_logs(1, 1, Some("alice"), Some("GET")).unwrap();
+        assert_eq!(total, 2);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].path, "/c.txt", "按 id 倒序：/d 第一、/c 第二");
+        assert_eq!(store.list_logs(10, 0, None, Some("PUT")).unwrap().0, 1);
+        assert_eq!(store.list_logs(10, 0, Some("bob"), None).unwrap().0, 1);
+        assert_eq!(store.list_logs(10, 0, None, None).unwrap().0, 4);
+        assert_eq!(store.list_logs(10, 0, Some("nobody"), None).unwrap().0, 0);
+
+        // 保留期清理：只删 ts < cutoff 的行
+        let old_ts = now_ts() - 100 * 86400;
+        store
+            .writer()
+            .execute("UPDATE logs SET ts = ?1 WHERE path = '/a.txt'", params![old_ts])
+            .unwrap();
+        assert_eq!(store.prune_logs_before(now_ts() - 90 * 86400).unwrap(), 1);
+        let (left, _) = store.list_logs(10, 0, None, None).unwrap();
+        assert_eq!(left, 3);
+        assert_eq!(store.prune_logs_before(now_ts() - 90 * 86400).unwrap(), 0, "重复裁剪幂等");
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prune_changes_tracks_purged_watermark_idempotently() {
+        let dir = std::env::temp_dir().join(format!("cld-store-changes-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("t.db")).unwrap();
+        store.add_change("/a.txt", "put", "alice", "");
+        let old_seq = store.latest_change_seq();
+        store
+            .writer()
+            .execute("UPDATE changes SET ts = 1 WHERE seq = ?1", params![old_seq])
+            .unwrap();
+        store.add_change("/b.txt", "put", "bob", "");
+        let new_seq = store.latest_change_seq();
+        assert!(new_seq > old_seq);
+        assert_eq!(store.changes_purged_seq(), 0);
+
+        assert_eq!(store.prune_changes_before(1000).unwrap(), 1);
+        assert_eq!(store.changes_purged_seq(), old_seq);
+        let rows = store.list_changes(0, 100).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].seq, new_seq);
+        // 幂等：再裁剪无新删除，水位不变
+        assert_eq!(store.prune_changes_before(1000).unwrap(), 0);
+        assert_eq!(store.changes_purged_seq(), old_seq);
+        // 新写入的变更正常追加，继续裁剪推进水位
+        store.add_change("/c.txt", "put", "carol", "");
+        let c_seq = store.latest_change_seq();
+        assert!(c_seq > new_seq);
+        store
+            .writer()
+            .execute("UPDATE changes SET ts = 2 WHERE seq = ?1", params![new_seq])
+            .unwrap();
+        assert_eq!(store.prune_changes_before(1000).unwrap(), 1);
+        assert_eq!(store.changes_purged_seq(), new_seq);
+        // 再裁掉剩余行：表已空，但游标水位不回退（否则全量重扫拿到的游标仍被判过期）
+        store
+            .writer()
+            .execute("UPDATE changes SET ts = 3 WHERE seq = ?1", params![c_seq])
+            .unwrap();
+        assert_eq!(store.prune_changes_before(1000).unwrap(), 1);
+        assert_eq!(store.changes_purged_seq(), c_seq);
+        assert_eq!(store.latest_change_seq(), c_seq);
+        assert!(store.list_changes(0, 100).unwrap().is_empty());
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }

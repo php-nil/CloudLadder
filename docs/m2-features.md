@@ -6,13 +6,15 @@
 
 ## 1. 存储与数据目录
 
-- SQLite `PRAGMA user_version = 3`（2026-12-20 起为 v4 新增角色表，见 `docs/admin-role-permission-design.md` §11；v5 新增 `objects` / `blob_refs` 版本内容对象库，见 `docs/nas-expansion-feasibility.md` §6）：在 v2 的 `versions` / `recycle` / `shares` / `upload_sessions` / `upload_chunks` / `quotas` / `devices` / `changes` 之上新增 **`file_owners`**（`path` PK、`owner`、`size`、`updated_at`）作为用量/归属索引；启动时 `FileService::index_existing_files()` 扫描共享目录补齐存量文件（owner 留空），并清理已不存在记录。
+- SQLite `PRAGMA user_version = 3`（2026-12-20 起为 v4 新增角色表，见 `docs/admin-role-permission-design.md` §11；v5 新增 `objects` / `blob_refs` 版本内容对象库，`docs/nas-expansion-feasibility.md` §6；v6 新增 `logs(username, id DESC)` / `logs(method, id DESC)` / `changes(ts)` 治理索引，§4.4）：在 v2 的 `versions` / `recycle` / `shares` / `upload_sessions` / `upload_chunks` / `quotas` / `devices` / `changes` 之上新增 **`file_owners`**（`path` PK、`owner`、`size`、`updated_at`）作为用量/归属索引；启动时 `FileService::index_existing_files()` 扫描共享目录补齐存量文件（owner 留空），并清理已不存在记录。
 - `<data-dir>/` 下实际使用的子目录（2026-12-20 起 schema v5 对象库，见 `docs/nas-expansion-feasibility.md` §6）：
   - `objects/`：历史版本内容对象库（CAS，`objects/<sha 前 2 位>/<sha256>`，相同内容只存一份；`versions.blob_id` 新行存 sha256；引用计数 `objects`/`blob_refs`；零引用宽限 24 小时后清理）；
   - `versions/`：旧格式历史版本 blob（`v_<uuid>`；启动维护时迁移入 `objects/`，迁移后仅作兼容残留）；
   - `recycle/`：回收站载荷（删除改为移入此处，目录整体移动；暂未并入对象库）；
   - `uploads/`：分块上传会话临时分片（`<session>/<idx>.part`）。
-- `[retention]` 四项策略在写入/删除时即时裁剪，并在服务启动后由后台 `startup_maintenance()` 清理过期版本、过期回收站、过期上传会话与过期登录会话。
+- `[retention]` 策略：版本/回收站四项在写入/删除时即时裁剪；`log-retain-days` / `change-retain-days`（默认 90，0 = 永久）为 2026-12-20 新增。服务启动执行 `startup_maintenance()`（迁移 + 对账 + 一轮清理），此后每小时执行 `periodic_maintenance()`（两者共用 `maintenance_pass_locked`）：清理过期版本、回收站、上传会话、登录会话、访问日志与变更日志（推进 `meta.changes_purged_seq` 水位），并清扫零引用对象。
+- 变更日志裁剪后，旧游标请求 `GET /.cld/api/changes?cursor=` 返回 `{"items":[],"next_cursor":<水位>,"expired":true}`；`cld-cli sync pull` 检测到后自动改走全量重扫（`--json` 输出 `cursor_expired:true`），`cld-cli changes` 给出提示。
+- 数据层（2026-12-20，schema v6）：`Store` = 单写连接 + 只读连接池（WAL 下读不阻塞写）；`file_usage_under` 改用 `path` 主键范围扫描（`[dir+"/", dir+"0")`）；`list_logs` 动态条件命中 `idx_logs_user_id`/`idx_logs_method_id`；所有连接 `busy_timeout=5s`。详见 `docs/nas-expansion-feasibility.md` §4.4。
 - `data-dir` 隔离自检不变：数据目录与共享目录不得互相包含，启动时拒绝。
 
 ## 2. HTTP 接口（均位于 `/.cld/api`，走统一登录态）

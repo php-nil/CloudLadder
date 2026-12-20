@@ -51,6 +51,10 @@ pub struct RetentionSettings {
     /// 回收站容量上限；超过后从最旧的条目开始清理（0 = 不限制）
     #[serde(deserialize_with = "deserialize_size")]
     pub trash_max_bytes: u64,
+    /// 访问日志保留天数（0 = 永久保留）
+    pub log_retain_days: u32,
+    /// 变更日志保留天数（0 = 永久保留；裁剪后旧游标客户端会被要求全量重扫）
+    pub change_retain_days: u32,
 }
 
 impl Default for RetentionSettings {
@@ -60,6 +64,8 @@ impl Default for RetentionSettings {
             version_retain_days: 30,
             trash_retain_days: 30,
             trash_max_bytes: 5 * 1024 * 1024 * 1024,
+            log_retain_days: 90,
+            change_retain_days: 90,
         }
     }
 }
