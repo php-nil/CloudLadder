@@ -1,5 +1,8 @@
 # 通云梯 CI：单元测试 + 全量构建 + 端到端冒烟
 # 说明：仓库为 Windows 优先（MSVC 工具链 + WinFsp 客户端 + 安装器），故统一在 windows-latest 上跑。
+# 覆盖：服务端/客户端/CLI 单元测试；构建 + CLI 端到端 + 安装器 + 客户端挂载盘冒烟；
+#       Web UI CDP 冒烟（ui_test / ui_test_flows）；SMB 双路与 HTTP/2 冒烟
+#       （h2_check / smoke-smb 内嵌网关 / run_corpus 回放语料）。
 name: CI
 
 on:
@@ -8,9 +11,13 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
-    name: 单元测试（server / cli）
+    name: 单元测试（server / winfsp 客户端 / cli）
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,11 +30,24 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: 服务端单元测试（cargo test --release）
+      - name: 安装 WinFsp（clients/windows-winfsp 编译期需要注册表 InstallDir 与链接库）
+        shell: pwsh
+        run: |
+          $msi = (Get-ChildItem clients/windows-winfsp/vendor/winfsp-*.msi | Select-Object -First 1).FullName
+          if (-not $msi) { throw "未找到 vendor 内的 WinFsp MSI" }
+          $p = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart ADDLOCAL=ALL" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "WinFsp 安装失败，退出码 $($p.ExitCode)" }
+          Write-Host "WinFsp 就绪"
+
+      - name: 服务端单元测试
         working-directory: server
         run: cargo test --release
 
-      - name: CLI 客户端单元测试（cargo test）
+      - name: Windows 客户端单元测试（cache / config）
+        working-directory: clients/windows-winfsp
+        run: cargo test --release
+
+      - name: CLI 客户端单元测试
         working-directory: clients/cli
         run: cargo test
 
@@ -40,6 +60,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -71,6 +95,10 @@ jobs:
         shell: pwsh
         run: pwsh -NoProfile -File tests/test-installer.ps1
 
+      - name: 客户端挂载盘端到端冒烟（服务端 + 客户端 + WinFsp 挂载 + 21 项读写 + 本地代理 UI）
+        shell: pwsh
+        run: pwsh -NoProfile -File tests/ci-mount-smoke.ps1
+
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
         with:
@@ -83,3 +111,179 @@ jobs:
             dist/config.toml.example
           if-no-files-found: error
           retention-days: 7
+
+      - name: 冒烟失败时上传截图与日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-debug
+          path: |
+            tmpshare/shots
+            tmpshare/**/client.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  web-ui:
+    name: Web UI 冒烟（CDP）
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 构建服务端
+        working-directory: server
+        run: cargo build --release
+
+      - name: 启动隔离服务端并跑 Web UI 冒烟（ui_test + ui_test_flows）
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tmp = Join-Path $env:RUNNER_TEMP 'cld-ui'
+          $share = Join-Path $tmp 'share'
+          New-Item -ItemType Directory -Force -Path $share | Out-Null
+          $exe = (Get-Item server/target/release/cld-server.exe).FullName
+          $proc = Start-Process -FilePath $exe `
+            -ArgumentList @("`"$share`"", '-b', '127.0.0.1', '-p', '5055', '--db', "`"$(Join-Path $tmp 'ui.sqlite')`"", '--admin-password', 'admin123') `
+            -PassThru -WindowStyle Hidden
+          try {
+            # 等待服务端就绪
+            $deadline = (Get-Date).AddSeconds(60)
+            while ($true) {
+              try { Invoke-RestMethod -Uri 'http://127.0.0.1:5055/.cld/health' -TimeoutSec 3 | Out-Null; break } catch {}
+              if ((Get-Date) -gt $deadline) { throw '等待服务端启动超时' }
+              Start-Sleep -Milliseconds 500
+            }
+            Write-Host '服务端就绪'
+            node tests/ui/ui_test.mjs
+            if ($LASTEXITCODE -ne 0) { throw "ui_test.mjs 失败（exit $LASTEXITCODE）" }
+            node tests/ui/ui_test_flows.mjs
+            if ($LASTEXITCODE -ne 0) { throw "ui_test_flows.mjs 失败（exit $LASTEXITCODE）" }
+            Write-Host '=== Web UI 冒烟通过 ==='
+          }
+          finally {
+            if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+          }
+
+      - name: 上传 UI 截图
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-shots
+          path: tmpshare/shots
+          if-no-files-found: ignore
+          retention-days: 7
+
+  smb-protocol:
+    name: SMB 双路与 HTTP/2 冒烟
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 构建服务端
+        working-directory: server
+        run: cargo build --release
+
+      - name: 准备 Python venv（impacket + h2）
+        shell: pwsh
+        run: |
+          python -m venv gateways/smb/.venv
+          & gateways/smb/.venv/Scripts/python.exe -m pip install --quiet --disable-pip-version-check `
+            -r gateways/smb/requirements.txt h2
+
+      - name: 启动带内嵌 SMB 的隔离服务端
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tmp = Join-Path $env:RUNNER_TEMP 'cld-smb'
+          $share = Join-Path $tmp 'share'
+          $data = Join-Path $tmp 'cld-data'
+          New-Item -ItemType Directory -Force -Path $share, $data | Out-Null
+          $cfgPath = Join-Path $tmp 'config.toml'
+          $shareT = $share -replace '\\', '/'
+          $dbT = ($tmp -replace '\\', '/') + '/smb.sqlite'
+          $dataT = $data -replace '\\', '/'
+          @"
+          serve-path = "$shareT"
+          bind = "127.0.0.1"
+          port = 5011
+          db = "$dbT"
+          data-dir = "$dataT"
+          admin-password = "admin123"
+
+          [smb]
+          enabled = true
+          listen = "127.0.0.1"
+          port = 1445
+          share = "share"
+
+          [[smb.accounts]]
+          user = "smbshare"
+          password = "change-me"
+          map-to = "admin"
+          "@ | Set-Content -Path $cfgPath -Encoding utf8
+          Write-Host "配置已写入 $cfgPath"
+          $exe = (Get-Item server/target/release/cld-server.exe).FullName
+          $proc = Start-Process -FilePath $exe -ArgumentList @('--config', "`"$cfgPath`"") -PassThru -WindowStyle Hidden
+          $proc.Id | Set-Content (Join-Path $tmp 'server.pid')
+          # 等待 Web 端口就绪
+          $deadline = (Get-Date).AddSeconds(60)
+          while ($true) {
+            try { Invoke-RestMethod -Uri 'http://127.0.0.1:5011/.cld/health' -TimeoutSec 3 | Out-Null; break } catch {}
+            if ($proc.HasExited) { throw '服务端进程提前退出（检查 SMB 监听/配置）' }
+            if ((Get-Date) -gt $deadline) { throw '等待服务端启动超时' }
+            Start-Sleep -Milliseconds 500
+          }
+          Write-Host '服务端就绪（Web 5011 / SMB 1445）'
+
+      - name: HTTP/2 冒烟（h2_check）
+        shell: pwsh
+        run: |
+          & gateways/smb/.venv/Scripts/python.exe tests/h2_check.py http://127.0.0.1:5011 admin admin123
+          if ($LASTEXITCODE -ne 0) { throw "h2_check.py 失败（exit $LASTEXITCODE）" }
+
+      - name: 内嵌 SMB 网关冒烟（smoke-smb，10 项）
+        shell: pwsh
+        run: |
+          $out = & gateways/smb/.venv/Scripts/python.exe tests/smoke-smb.py `
+            --host 127.0.0.1 --port 1445 --user smbshare --password change-me --share share
+          $out | ForEach-Object { Write-Host $_ }
+          $summary = ($out | Select-Object -Last 1)
+          if ($summary -notmatch '=== (\d+)/\1 passed ===') {
+            throw "smoke-smb.py 未全部通过：$summary"
+          }
+
+      - name: SMB 回放语料（run_corpus，12 条用例）
+        shell: pwsh
+        run: |
+          $tmp = Join-Path $env:RUNNER_TEMP 'cld-smb'
+          & gateways/smb/.venv/Scripts/python.exe tests/corpus/run_corpus.py `
+            --upstream http://127.0.0.1:5011 `
+            --gap-log (Join-Path $tmp 'gaps.jsonl') `
+            --report (Join-Path $tmp 'corpus-report.json')
+          if ($LASTEXITCODE -ne 0) { throw "run_corpus.py 失败（exit $LASTEXITCODE）" }
+
+      - name: 停止服务端
+        if: always()
+        shell: pwsh
+        run: |
+          $tmp = Join-Path $env:RUNNER_TEMP 'cld-smb'
+          $pidFile = Join-Path $tmp 'server.pid'
+          if (Test-Path $pidFile) {
+            $procId = Get-Content $pidFile
+            try { Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue } catch {}
+          }
