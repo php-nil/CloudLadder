@@ -5,6 +5,7 @@
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
+use crate::vpath::basename_of;
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::{Client, Method};
 use std::time::{Duration, SystemTime};
@@ -196,10 +197,6 @@ pub fn encoded_path(vpath: &str) -> String {
     } else {
         out
     }
-}
-
-fn basename_of(vpath: &str) -> &str {
-    vpath.rsplit('/').next().unwrap_or("")
 }
 
 fn map_reqwest(e: reqwest::Error) -> NTSTATUS {

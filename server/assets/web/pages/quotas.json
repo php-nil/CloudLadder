@@ -37,14 +37,16 @@
                   "body": [
                     {
                       "type": "select",
-                      "props": {
-                        "name": "scope",
-                        "label": "配额类型",
-                        "required": true,
+                      "data": {
                         "items": [
                           { "label": "目录配额（按路径前缀统计）", "value": "path" },
                           { "label": "用户配额（按文件归属统计）", "value": "user" }
                         ]
+                      },
+                      "props": {
+                        "name": "scope",
+                        "label": "配额类型",
+                        "required": true
                       }
                     },
                     {
@@ -85,7 +87,6 @@
     {
       "type": "table",
       "props": {
-        "items": "${items ?? []}",
         "rowKey": "id",
         "pagination": false,
         "density": "compact",

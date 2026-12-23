@@ -8,6 +8,8 @@ mod fs;
 mod mount;
 mod proxy;
 #[cfg(windows)]
+mod vpath;
+#[cfg(windows)]
 mod webdav;
 
 use config::{load_config, Config, DEFAULT_PORT};

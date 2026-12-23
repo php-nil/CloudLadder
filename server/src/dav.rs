@@ -2,7 +2,7 @@
 
 use crate::auth::AccessPaths;
 use crate::error::DufsErrorCode;
-use crate::file_service::QuotaExceeded;
+use crate::file_service::{sha256_file_async, QuotaExceeded};
 use crate::http_utils::{body_full, IncomingStream, LengthLimitedStream};
 use crate::listing::etag_from_metadata;
 use crate::server::{HeadRequest, Response, Server, BUF_SIZE};
@@ -24,7 +24,6 @@ use hyper::{
     },
     StatusCode,
 };
-use sha2::{Digest, Sha256};
 use std::fs::Metadata;
 use std::io::SeekFrom;
 use std::path::Path;
@@ -40,6 +39,7 @@ impl Server {
         path: &Path,
         upload_offset: Option<u64>,
         size: u64,
+        actor: &str,
         body: Incoming,
         res: &mut Response,
     ) -> Result<()> {
@@ -52,8 +52,7 @@ impl Server {
         // （cld.exe / cld-cli）一律走 `/.cld/api/uploads` 分块续传。若未来有
         // 依赖 PATCH 的场景，应先把原位写收敛进 FileService（补快照/配额）。
         let Some(offset) = upload_offset else {
-            let actor = self.actor();
-            let mut staged = self.files.begin_write(path, &actor).await?;
+            let mut staged = self.files.begin_write(path, actor).await?;
             let stream = IncomingStream::new(body);
             let body_reader = StreamReader::new(stream.map_err(io::Error::other));
             pin_mut!(body_reader);
@@ -96,8 +95,14 @@ impl Server {
         Ok(())
     }
 
-    pub(crate) async fn handle_delete(&self, path: &Path, is_dir: bool, res: &mut Response) -> Result<()> {
-        self.files.remove_entry(path, is_dir, &self.actor()).await?;
+    pub(crate) async fn handle_delete(
+        &self,
+        path: &Path,
+        is_dir: bool,
+        actor: &str,
+        res: &mut Response,
+    ) -> Result<()> {
+        self.files.remove_entry(path, is_dir, actor).await?;
         status_no_content(res);
         Ok(())
     }
@@ -270,7 +275,7 @@ impl Server {
         head_only: bool,
         res: &mut Response,
     ) -> Result<()> {
-        let output = sha256_file(path).await?;
+        let output = sha256_file_async(path).await?;
         res.headers_mut()
             .typed_insert(ContentType::from(mime_guess::mime::TEXT_HTML_UTF_8));
         res.headers_mut()
@@ -378,13 +383,19 @@ impl Server {
         Ok(())
     }
 
-    pub(crate) async fn handle_mkcol(&self, path: &Path, res: &mut Response) -> Result<()> {
-        self.files.create_dir(path, &self.actor()).await?;
+    pub(crate) async fn handle_mkcol(&self, path: &Path, actor: &str, res: &mut Response) -> Result<()> {
+        self.files.create_dir(path, actor).await?;
         *res.status_mut() = StatusCode::CREATED;
         Ok(())
     }
 
-    pub(crate) async fn handle_copy(&self, path: &Path, req: &HeadRequest, res: &mut Response) -> Result<()> {
+    pub(crate) async fn handle_copy(
+        &self,
+        path: &Path,
+        actor: &str,
+        req: &HeadRequest,
+        res: &mut Response,
+    ) -> Result<()> {
         let dest = match self.extract_dest(req, res).await {
             Some(dest) => dest,
             None => {
@@ -417,7 +428,7 @@ impl Server {
 
         if let Err(err) = self
             .files
-            .copy_file(path, &dest, &self.actor())
+            .copy_file(path, &dest, actor)
             .await
         {
             if err.downcast_ref::<QuotaExceeded>().is_some() {
@@ -436,7 +447,13 @@ impl Server {
         Ok(())
     }
 
-    pub(crate) async fn handle_move(&self, path: &Path, req: &HeadRequest, res: &mut Response) -> Result<()> {
+    pub(crate) async fn handle_move(
+        &self,
+        path: &Path,
+        actor: &str,
+        req: &HeadRequest,
+        res: &mut Response,
+    ) -> Result<()> {
         let dest = match self.extract_dest(req, res).await {
             Some(dest) => dest,
             None => {
@@ -480,7 +497,7 @@ impl Server {
         ensure_path_parent(&dest).await?;
 
         self.files
-            .rename_entry(path, &dest, &self.actor())
+            .rename_entry(path, &dest, actor)
             .await?;
 
         status_no_content(res);
@@ -770,21 +787,4 @@ pub(crate) fn parse_upload_offset(headers: &HeaderMap<HeaderValue>, size: u64) -
     let ranges = parse_range(value, size).ok_or_else(err)?;
     let (start, _) = ranges.first().ok_or_else(err)?;
     Ok(Some(*start))
-}
-
-async fn sha256_file(path: &Path) -> Result<String> {
-    let mut file = fs::File::open(path).await?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 8192];
-
-    loop {
-        let bytes_read = file.read(&mut buffer).await?;
-        if bytes_read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..bytes_read]);
-    }
-
-    let result = hasher.finalize();
-    Ok(hex::encode(result))
 }

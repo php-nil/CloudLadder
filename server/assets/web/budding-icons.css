@@ -30,6 +30,10 @@
   content: "\F0028";
 }
 
+.mdi-alert-circle-outline::before {
+  content: "\F05D6";
+}
+
 .mdi-apple-keyboard-command::before {
   content: "\F0633";
 }
@@ -204,6 +208,10 @@
 
 .mdi-image-outline::before {
   content: "\F0976";
+}
+
+.mdi-inbox-outline::before {
+  content: "\F1274";
 }
 
 .mdi-information::before {

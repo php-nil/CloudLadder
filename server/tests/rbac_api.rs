@@ -3,96 +3,12 @@
 //! 启动真实 `cld-server` 进程（隔离临时共享目录与 SQLite），经 `/.cld/api` 与 WebDAV
 //! 验证角色 CRUD / 用户多角色 / 保护规则 / 错误码 / 权限热生效 / 旧字段兼容。
 
-use reqwest::blocking::{Client, Response};
 use reqwest::Method;
 use serde_json::{json, Value};
 use std::io::Read;
-use std::net::TcpListener;
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
 
-struct TestServer {
-    child: Child,
-    base: String,
-    root: PathBuf,
-}
-
-impl TestServer {
-    fn start() -> Self {
-        let root = std::env::temp_dir().join(format!("cld-rbac-it-{}", uuid::Uuid::new_v4()));
-        let share = root.join("share");
-        std::fs::create_dir_all(share.join("docs/internal")).unwrap();
-        std::fs::create_dir_all(share.join("public")).unwrap();
-        std::fs::create_dir_all(share.join("gallery/2024")).unwrap();
-        std::fs::write(share.join("docs/a.txt"), "a").unwrap();
-        std::fs::write(share.join("public/b.txt"), "b").unwrap();
-        std::fs::write(share.join("root.txt"), "r").unwrap();
-
-        let port = {
-            let l = TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap().port()
-        };
-        let exe = env!("CARGO_BIN_EXE_cld-server");
-        let child = Command::new(exe)
-            .arg(&share)
-            .args(["-b", "127.0.0.1", "-p", &port.to_string(), "--admin-password", "admin123"])
-            .arg("--db")
-            .arg(root.join("test.db"))
-            .arg("--data-dir")
-            .arg(root.join("data"))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn cld-server");
-        let srv = Self {
-            child,
-            base: format!("http://127.0.0.1:{port}"),
-            root,
-        };
-        srv.wait_ready();
-        srv
-    }
-
-    fn wait_ready(&self) {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while Instant::now() < deadline {
-            if let Ok(r) = reqwest::blocking::get(format!("{}/.cld/health", self.base)) {
-                if r.status().is_success() {
-                    return;
-                }
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        panic!("服务端未在 20s 内就绪");
-    }
-
-}
-
-impl Drop for TestServer {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
-
-fn client() -> Client {
-    Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(10))
-        .build()
-        .unwrap()
-}
-
-fn cookie_from(resp: &Response) -> String {
-    resp.headers()
-        .get("set-cookie")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(';').next())
-        .unwrap_or("")
-        .to_string()
-}
+mod common;
+use common::{client, cookie_from, TestServer};
 
 fn login(base: &str, username: &str, password: &str) -> String {
     let resp = client()
@@ -179,7 +95,14 @@ fn user_by_name(users: &Value, name: &str) -> Value {
 
 #[test]
 fn rbac_http_end_to_end() {
-    let srv = TestServer::start();
+    let srv = TestServer::start("rbac", |share| {
+        std::fs::create_dir_all(share.join("docs/internal")).unwrap();
+        std::fs::create_dir_all(share.join("public")).unwrap();
+        std::fs::create_dir_all(share.join("gallery/2024")).unwrap();
+        std::fs::write(share.join("docs/a.txt"), "a").unwrap();
+        std::fs::write(share.join("public/b.txt"), "b").unwrap();
+        std::fs::write(share.join("root.txt"), "r").unwrap();
+    });
     let base = srv.base.as_str();
     let admin = login(base, "admin", "admin123");
 
@@ -235,6 +158,7 @@ fn rbac_http_end_to_end() {
     let project_id = project["id"].as_i64().unwrap();
     assert_eq!(project["builtin_key"], Value::Null);
     assert_eq!(project["member_count"], 0);
+    assert_eq!(project["member_ids"], json!([]));
 
     // 重名 409；不存在 404
     assert_eq!(api(base, &admin, Method::POST, "/admin/roles", Some(json!({"name": "项目组"}))).0, 409);
@@ -288,6 +212,14 @@ fn rbac_http_end_to_end() {
     assert_eq!(find_eff("/docs/internal").unwrap()["sources"], json!([format!("role:{project_id}")]));
     assert!(find_eff("/gallery").is_none());
 
+    // 角色列表携带 member_ids（成员管理弹窗初始化）
+    let roles2 = api_ok(base, &admin, Method::GET, "/admin/roles", None);
+    let role_rows = roles2["items"].as_array().unwrap();
+    let proj_row = role_rows.iter().find(|r| r["id"] == project_id).unwrap();
+    assert_eq!(proj_row["member_ids"], json!([alice_id]));
+    let member_row = role_rows.iter().find(|r| r["id"] == member_role).unwrap();
+    assert!(member_row["member_ids"].as_array().unwrap().contains(&json!(alice_id)));
+
     let dirs = api_ok(base, &admin, Method::GET, "/admin/dirs?path=/", None);
     let names: Vec<&str> = dirs["children"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
     assert!(names.contains(&"docs") && names.contains(&"public") && names.contains(&"gallery"));
@@ -296,6 +228,22 @@ fn rbac_http_end_to_end() {
     let docs_dirs = api_ok(base, &admin, Method::GET, "/admin/dirs?path=/docs", None);
     assert_eq!(docs_dirs["children"].as_array().unwrap()[0]["path"], "/docs/internal");
     assert_eq!(api(base, &admin, Method::GET, "/admin/dirs?path=/not-exist", None).0, 404);
+    // 递归整树：一次取回嵌套 children（tree-view 数据源）
+    let tree = api_ok(base, &admin, Method::GET, "/admin/dirs?recursive=1", None);
+    assert_eq!(tree["path"], "/");
+    assert_eq!(tree["has_children"], true);
+    let docs_node = tree["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "docs")
+        .expect("递归树应包含 docs");
+    assert_eq!(docs_node["children"][0]["path"], "/docs/internal");
+    assert_eq!(docs_node["children"][0]["has_children"], false);
+    assert_eq!(docs_node["children"][0]["children"], json!([]));
+    assert!(!serde_json::to_string(&tree).unwrap().contains("root.txt"));
+    assert_eq!(api(base, &admin, Method::GET, "/admin/dirs?path=/&recursive=1", None).0, 200);
+    assert_eq!(api(base, &admin, Method::GET, "/admin/dirs?path=/not-exist&recursive=1", None).0, 404);
 
     // ---- 非管理员 403 + 权限热生效（旧会话立即生效） ----
     let alice_cookie = login(base, "alice", "pass1234");
@@ -376,6 +324,4 @@ fn rbac_http_end_to_end() {
     // 清理：删除测试用户
     assert_eq!(api(base, &admin, Method::DELETE, &format!("/admin/users/{bob_id}"), None).0, 200);
     assert_eq!(api(base, &admin, Method::DELETE, &format!("/admin/users/{alice_id}"), None).0, 200);
-
-    let _ = &srv.root;
 }

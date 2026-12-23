@@ -49,7 +49,8 @@ pub async fn session_user_from_headers(store: &Store, headers: &HeaderMap<Header
     store.resolve_session(token).await
 }
 
-async fn basic_user(server: &Server, req: &Request<()>) -> Option<SessionUser> {
+/// 解析 `Authorization: Basic` 请求头为 `(用户名, 密码/令牌)`；非 Basic 或缺冒号返回 None。
+fn basic_credentials(req: &Request<()>) -> Option<(String, String)> {
     let a = req.headers().get(AUTHORIZATION)?.to_str().ok()?.trim();
     if a.len() < 6 || !a[..6].eq_ignore_ascii_case("basic ") {
         return None;
@@ -57,34 +58,23 @@ async fn basic_user(server: &Server, req: &Request<()>) -> Option<SessionUser> {
     let raw = STANDARD.decode(a[6..].trim()).ok()?;
     let s = String::from_utf8(raw).ok()?;
     let (u, p) = s.split_once(':')?;
+    Some((u.to_string(), p.to_string()))
+}
+
+async fn basic_user(server: &Server, req: &Request<()>) -> Option<SessionUser> {
+    let (u, p) = basic_credentials(req)?;
     // 密码位也接受设备凭据令牌（用户名保持为登录名），客户端无需保存真实密码。
-    if let Some(user) = server
-        .store
-        .verify_password_async(u.to_string(), p.to_string())
-        .await
-    {
+    if let Some(user) = server.store.verify_password_async(u.clone(), p.clone()).await {
         return Some(user);
     }
-    server
-        .store
-        .resolve_device_token(p.to_string(), Some(u.to_string()))
-        .await
+    server.store.resolve_device_token(p, Some(u)).await
 }
 
 /// 仅解析 Basic 密码位为设备凭据令牌（用户名须与令牌归属一致）。
 /// WebDAV 路由常规密码仍由 `AccessControl::guard` 校验，这里补上设备令牌这一路。
 pub(crate) async fn device_basic_user(server: &Server, req: &Request<()>) -> Option<SessionUser> {
-    let a = req.headers().get(AUTHORIZATION)?.to_str().ok()?.trim();
-    if a.len() < 6 || !a[..6].eq_ignore_ascii_case("basic ") {
-        return None;
-    }
-    let raw = STANDARD.decode(a[6..].trim()).ok()?;
-    let s = String::from_utf8(raw).ok()?;
-    let (u, p) = s.split_once(':')?;
-    server
-        .store
-        .resolve_device_token(p.to_string(), Some(u.to_string()))
-        .await
+    let (u, p) = basic_credentials(req)?;
+    server.store.resolve_device_token(p, Some(u)).await
 }
 
 /// 当前登录用户：显式 Authorization（Bearer / Basic）优先，其次会话 Cookie。

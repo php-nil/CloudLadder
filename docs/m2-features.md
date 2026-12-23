@@ -103,8 +103,8 @@
 ## 3. Web 页面
 
 - 新增 JSON 页面（Budding）：`pages/recycle.json`（回收站）、`pages/shares.json`（共享链接）、`pages/devices.json`（设备与安全）、`pages/quotas.json`（容量配额，仅管理员）、`pages/changes.json`（变更日志，仅管理员）。
-- 新增静态页：`/.cld/web/versions.html`（历史版本查看/恢复，文件列表行操作「历史版本」进入）、`/.cld/web/upload.html`（分块上传/续传会话管理，文件列表工具栏「大文件上传」进入）。
-- `app.js` 路由：普通用户新增 `/shares`、`/recycle`、`/devices`；管理员额外 `/quotas`、`/changes`（以及 RBAC 的 `/roles`、`/users`，见 `docs/admin-role-permission-design.md` §11）。新增 helper `absUrl` 与自定义动作 `openPage`（整页跳转）、`createDevice`（生成设备令牌弹窗）。
+- 历史版本与分块上传页（2026-12-22 起）已改为 Budding 声明式页面：`/.cld/web/pages/versions.json`（路由 `#/versions?path=...`，列表/恢复版本）与 `/.cld/web/pages/upload.json`（路由 `#/upload`，新建上传/进度/未完成会话续传与取消）；旧的独立静态页 `versions.html`、`upload.html` 已删除。
+- `app.js` 路由：普通用户新增 `/shares`、`/recycle`、`/devices`；管理员额外 `/quotas`、`/changes`（以及 RBAC 的 `/roles`、`/users`，见 `docs/admin-role-permission-design.md` §11）；`/versions`、`/upload` 为隐藏路由（`hidden: true`，不进侧栏）。新增 helper `absUrl`；自定义动作：`createDevice`（设备令牌弹窗内生成一次性令牌，已改为 Budding dialog + 作用域动作，不再用 `window.prompt/alert`）、`upStart`/`upAbort`/`upResume`（分块上传/续传）。
 
 ## 4. 验证
 

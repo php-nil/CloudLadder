@@ -612,7 +612,7 @@ fn test_data_dir_cli_overrides_config() {
 
 #[test]
 fn test_storage_settings_defaults_and_config() {
-    use super::{StorageSettings, SynchronousMode, TempStoreMode};
+    use crate::store::{SynchronousMode, TempStoreMode};
     let tmpdir = assert_fs::TempDir::new().unwrap();
     let config_file = tmpdir.child("config.toml");
     config_file.write_str("port = 8080\n").unwrap();

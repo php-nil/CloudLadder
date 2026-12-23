@@ -2,87 +2,12 @@
 //! 访问日志异步批量落库 + 键集分页 + 缓存总数、`/api/admin/metrics` 指标、
 //! 会话缓存注销即时失效、Basic 密码校验缓存与默认 `[storage]` PRAGMA。
 
-use reqwest::blocking::{Client, Response};
+use reqwest::blocking::Response;
 use serde_json::{json, Value};
-use std::net::TcpListener;
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-struct TestServer {
-    child: Child,
-    base: String,
-    root: PathBuf,
-}
-
-impl TestServer {
-    fn start() -> Self {
-        let root = std::env::temp_dir().join(format!("cld-data-it-{}", uuid::Uuid::new_v4()));
-        let share = root.join("share");
-        std::fs::create_dir_all(&share).unwrap();
-        let port = {
-            let l = TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap().port()
-        };
-        let exe = env!("CARGO_BIN_EXE_cld-server");
-        let child = Command::new(exe)
-            .arg(&share)
-            .args(["-b", "127.0.0.1", "-p", &port.to_string(), "--admin-password", "admin123"])
-            .arg("--db")
-            .arg(root.join("test.db"))
-            .arg("--data-dir")
-            .arg(root.join("data"))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn cld-server");
-        let srv = Self {
-            child,
-            base: format!("http://127.0.0.1:{port}"),
-            root,
-        };
-        srv.wait_ready();
-        srv
-    }
-
-    fn wait_ready(&self) {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while Instant::now() < deadline {
-            if let Ok(r) = reqwest::blocking::get(format!("{}/.cld/health", self.base)) {
-                if r.status().is_success() {
-                    return;
-                }
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        panic!("服务端未在 20s 内就绪");
-    }
-}
-
-impl Drop for TestServer {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
-
-fn client() -> Client {
-    Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(10))
-        .build()
-        .unwrap()
-}
-
-fn cookie_from(resp: &Response) -> String {
-    resp.headers()
-        .get("set-cookie")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(';').next())
-        .unwrap_or("")
-        .to_string()
-}
+mod common;
+use common::{client, cookie_from, TestServer};
 
 fn api_json(resp: Response) -> Value {
     let status = resp.status();
@@ -95,7 +20,7 @@ fn api_json(resp: Response) -> Value {
 
 #[test]
 fn logs_keyset_metrics_auth_cache_and_storage_pragmas() {
-    let srv = TestServer::start();
+    let srv = TestServer::start("data", |_| {});
     let c = client();
 
     // 0) WebDAV 初始准备与 6 次读取（Basic 走 auth_digest 哈希校验缓存；访问日志走异步队列）

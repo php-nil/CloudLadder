@@ -490,10 +490,10 @@ async fn dir_listing(
         let size_text = if is_dir {
             "—".to_string()
         } else {
-            crate::api_common::fmt_size(size)
+            crate::utils::fmt_size(size)
         };
         let time_text = if mtime > 0 {
-            crate::api_common::fmt_time(mtime)
+            crate::utils::fmt_time(mtime)
         } else {
             String::new()
         };

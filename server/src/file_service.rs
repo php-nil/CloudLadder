@@ -17,10 +17,13 @@
 //! 路径解析与鉴权仍由入口（`server.rs` / `api.rs` / `auth.rs`）完成，这里只接收已授权的
 //! 文件系统路径；`serve_root` 仅用于把物理路径反推为虚拟路径（`/a/b`）。
 
-use crate::args::RetentionSettings;
+mod maintenance;
+mod objects;
+
 use crate::store::{looks_like_sha256, now_ts, RecycleRow, Store, VersionRow};
 
 use anyhow::{anyhow, bail, Context, Result};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fmt;
@@ -28,6 +31,38 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use tokio::fs;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+
+/// M2 数据保留策略（`[retention]` 配置段）。回收站与历史版本共用这一组默认值。
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct RetentionSettings {
+    /// 每个文件保留的历史版本数（0 = 不保留版本）
+    pub version_max_per_file: u32,
+    /// 历史版本保留天数（0 = 永久保留）
+    pub version_retain_days: u32,
+    /// 回收站保留天数（0 = 永久保留）
+    pub trash_retain_days: u32,
+    /// 回收站容量上限；超过后从最旧的条目开始清理（0 = 不限制）
+    #[serde(deserialize_with = "crate::utils::deserialize_size")]
+    pub trash_max_bytes: u64,
+    /// 访问日志保留天数（0 = 永久保留）
+    pub log_retain_days: u32,
+    /// 变更日志保留天数（0 = 永久保留；裁剪后旧游标客户端会被要求全量重扫）
+    pub change_retain_days: u32,
+}
+
+impl Default for RetentionSettings {
+    fn default() -> Self {
+        Self {
+            version_max_per_file: 20,
+            version_retain_days: 30,
+            trash_retain_days: 30,
+            trash_max_bytes: 5 * 1024 * 1024 * 1024,
+            log_retain_days: 90,
+            change_retain_days: 90,
+        }
+    }
+}
 
 /// 原子写入临时文件前缀（保留名，拒绝通过 HTTP 路径直接访问）。
 pub const TEMP_FILE_PREFIX: &str = ".cld-tmp-";
@@ -103,65 +138,8 @@ impl FileService {
         }
     }
 
-    /// M2 数据目录（回收站 / 版本 / 上传会话的落盘根）。
-    #[allow(dead_code)]
-    pub fn data_dir(&self) -> &Path {
-        &self.data_dir
-    }
-
-    /// 回收站与历史版本保留策略。
-    #[allow(dead_code)]
-    pub fn retention(&self) -> &RetentionSettings {
-        &self.retention
-    }
-
     pub fn versions_dir(&self) -> PathBuf {
         self.data_dir.join("versions")
-    }
-
-    /// 内容对象库根目录（schema v5，CAS）。
-    pub fn objects_dir(&self) -> PathBuf {
-        self.data_dir.join(crate::data_layout::OBJECTS_SUBDIR)
-    }
-
-    /// 对象路径：`objects/<sha 前 2 位>/<sha256>`。
-    pub fn object_path(&self, sha256: &str) -> PathBuf {
-        let prefix = sha256.get(..2).unwrap_or("xx");
-        self.objects_dir().join(prefix).join(sha256)
-    }
-
-    /// 版本内容路径：新格式（64 位 sha256）走对象库，旧格式（`v_<uuid>`）走 `versions/`。
-    fn version_blob_path(&self, row: &VersionRow) -> PathBuf {
-        if looks_like_sha256(&row.blob_id) {
-            self.object_path(&row.blob_id)
-        } else {
-            self.versions_dir().join(&row.blob_id)
-        }
-    }
-
-    /// 把 `src` 内容复制进对象库（目标对象已存在则跳过，天然去重）。
-    async fn store_object_copy(&self, src: &Path, sha256: &str) -> Result<()> {
-        let obj = self.object_path(sha256);
-        if fs::symlink_metadata(&obj).await.map(|m| m.is_file()).unwrap_or(false) {
-            return Ok(());
-        }
-        let dir = obj.parent().ok_or_else(|| anyhow!("无效对象路径: {}", obj.display()))?;
-        fs::create_dir_all(dir).await?;
-        let tmp = dir.join(format!("{TEMP_FILE_PREFIX}{}", uuid::Uuid::new_v4().simple()));
-        fs::copy(src, &tmp)
-            .await
-            .with_context(|| format!("保存内容对象失败: {}", src.display()))?;
-        match fs::rename(&tmp, &obj).await {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                let _ = fs::remove_file(&tmp).await;
-                if fs::symlink_metadata(&obj).await.map(|m| m.is_file()).unwrap_or(false) {
-                    Ok(())
-                } else {
-                    Err(e).with_context(|| format!("放置内容对象失败: {}", obj.display()))
-                }
-            }
-        }
     }
 
     pub fn recycle_dir(&self) -> PathBuf {
@@ -256,159 +234,6 @@ impl FileService {
         }
     }
 
-    /// 启动维护（一次性）：迁移旧版本 blob 到对象库、对账引用，再执行一轮周期维护。
-    pub async fn startup_maintenance(&self) {
-        let _g = self.lock.lock().await;
-        let _ = fs::create_dir_all(self.versions_dir()).await;
-        let _ = fs::create_dir_all(self.recycle_dir()).await;
-        let _ = fs::create_dir_all(self.uploads_dir()).await;
-        let _ = fs::create_dir_all(self.objects_dir()).await;
-
-        // 历史版本：旧 `versions/v_<uuid>` blob 迁入对象库；按 versions 表重建引用计数
-        self.migrate_legacy_versions_locked().await;
-        let _ = self.store.reconcile_blob_refs();
-
-        self.maintenance_pass_locked().await;
-    }
-
-    /// 周期维护（常驻后台任务按 `PERIODIC_MAINTENANCE_SECS` 调用；与启动维护共用同一实现）：
-    /// 按保留策略裁剪历史版本/回收站、清理过期上传会话与登录会话、按保留天数裁剪访问日志与
-    /// 变更日志，并清理过宽限期的零引用对象与无主对象文件（崩溃残留）。
-    pub async fn periodic_maintenance(&self) {
-        let _g = self.lock.lock().await;
-        self.maintenance_pass_locked().await;
-    }
-
-    async fn maintenance_pass_locked(&self) {
-        // 历史版本：逐个路径按数量与天数裁剪
-        if let Ok(paths) = self.store.distinct_version_paths() {
-            let max = self.retention.version_max_per_file as usize;
-            let cutoff = retention_cutoff(self.retention.version_retain_days);
-            for p in paths {
-                if let Ok(removed) = self.store.prune_versions(&p, max, cutoff) {
-                    self.remove_version_blobs(&removed).await;
-                }
-            }
-        }
-        // 回收站
-        let _ = self.prune_recycle_inner_locked().await;
-        // 上传会话：过期会话连同分片目录一起删除；孤立目录也清理
-        let now = now_ts();
-        if let Ok(expired) = self.store.list_expired_upload_sessions(now) {
-            for s in expired {
-                let _ = fs::remove_dir_all(self.uploads_dir().join(&s.id)).await;
-                let _ = self.store.delete_upload_session(&s.id);
-            }
-        }
-        if let Ok(mut rd) = fs::read_dir(self.uploads_dir()).await {
-            while let Ok(Some(ent)) = rd.next_entry().await {
-                let name = ent.file_name().to_string_lossy().to_string();
-                let keep = matches!(
-                    self.store.get_upload_session(&name),
-                    Ok(Some(s)) if s.state == "open"
-                );
-                if !keep {
-                    let _ = fs::remove_dir_all(ent.path()).await;
-                }
-            }
-        }
-        let _ = self.store.delete_expired_sessions();
-        // 访问日志 / 变更日志：按保留天数裁剪（0 = 永久保留；变更裁剪会推进游标失效水位）
-        if self.retention.log_retain_days > 0 {
-            let cutoff = now - self.retention.log_retain_days as i64 * 86400;
-            let _ = self.store.prune_logs_before(cutoff);
-        }
-        if self.retention.change_retain_days > 0 {
-            let cutoff = now - self.retention.change_retain_days as i64 * 86400;
-            let _ = self.store.prune_changes_before(cutoff);
-        }
-        // 对象库：清理过宽限期的零引用对象与无主对象文件（崩溃残留）
-        self.sweep_objects_locked(now_ts() - OBJECT_GRACE_SECS).await;
-        // 让 SQLite 按近期查询模式更新统计信息（PRAGMA optimize，开销很小）
-        self.store.optimize();
-    }
-
-    /// 把旧格式版本行（`versions/v_<uuid>`）迁入对象库（CAS），幂等、可中断续跑。
-    /// 先复制到对象库并登记引用，成功后再删除旧 blob——任一步中断后重跑都能收敛。
-    async fn migrate_legacy_versions_locked(&self) {
-        let rows = match self.store.list_legacy_versions() {
-            Ok(r) => r,
-            Err(_) => return,
-        };
-        for row in rows {
-            let legacy = self.versions_dir().join(&row.blob_id);
-            let legacy_exists = fs::symlink_metadata(&legacy)
-                .await
-                .map(|m| m.is_file())
-                .unwrap_or(false);
-            let sha = if looks_like_sha256(&row.sha256) {
-                row.sha256.clone()
-            } else if legacy_exists {
-                match sha256_file_async(&legacy).await {
-                    Ok(s) => s,
-                    Err(_) => continue,
-                }
-            } else {
-                continue;
-            };
-            let obj_exists = fs::symlink_metadata(self.object_path(&sha))
-                .await
-                .map(|m| m.is_file())
-                .unwrap_or(false);
-            if !obj_exists {
-                if !legacy_exists || self.store_object_copy(&legacy, &sha).await.is_err() {
-                    continue;
-                }
-            }
-            if self.store.adopt_version_object(row.id, &sha).is_err() {
-                continue;
-            }
-            if legacy_exists {
-                let _ = fs::remove_file(&legacy).await;
-            }
-        }
-    }
-
-    /// 清理对象库：零引用且过宽限期的对象（删行 + 删文件），以及无 DB 记录且过宽限期的孤儿文件。
-    async fn sweep_objects_locked(&self, cutoff_ts: i64) {
-        if let Ok(shas) = self.store.sweep_unlinked_objects(cutoff_ts) {
-            for sha in shas {
-                let _ = fs::remove_file(self.object_path(&sha)).await;
-            }
-        }
-        let known: HashSet<String> = match self.store.list_objects() {
-            Ok(rows) => rows.into_iter().map(|o| o.sha256).collect(),
-            Err(_) => return,
-        };
-        let mut stack = vec![self.objects_dir()];
-        while let Some(dir) = stack.pop() {
-            let Ok(mut rd) = fs::read_dir(&dir).await else { continue };
-            while let Ok(Some(ent)) = rd.next_entry().await {
-                let path = ent.path();
-                let Ok(ft) = ent.file_type().await else { continue };
-                if ft.is_dir() {
-                    stack.push(path);
-                    continue;
-                }
-                let name = ent.file_name().to_string_lossy().to_string();
-                if known.contains(&name) {
-                    continue;
-                }
-                let old_enough = ent
-                    .metadata()
-                    .await
-                    .ok()
-                    .and_then(|m| m.modified().ok())
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs() as i64 <= cutoff_ts)
-                    .unwrap_or(false);
-                if old_enough {
-                    let _ = fs::remove_file(&path).await;
-                }
-            }
-        }
-    }
-
     /// 创建目标文件的暂存写入器；`finish()` 原子改名到目标路径，`abort()` 放弃。
     /// 父目录不存在时自动创建（与原先 `ensure_path_parent` 行为一致）。
     pub async fn begin_write(&self, dest: &Path, actor: &str) -> Result<StagedWrite> {
@@ -493,18 +318,6 @@ impl FileService {
             self.remove_version_blobs(&removed).await;
         }
         Ok(())
-    }
-
-    /// 清理被裁剪版本遗留的旧格式 `versions/v_<uuid>` blob；
-    /// 对象库版本的引用释放已在 `Store::prune_versions` 事务内完成，文件由宽限期后的
-    /// `sweep_objects_locked` 回收。
-    async fn remove_version_blobs(&self, rows: &[VersionRow]) {
-        let vdir = self.versions_dir();
-        for r in rows {
-            if !looks_like_sha256(&r.blob_id) {
-                let _ = fs::remove_file(vdir.join(&r.blob_id)).await;
-            }
-        }
     }
 
     /// 配额校验（调用方已持有 `lock`）；超限返回 [`QuotaExceeded`]。
@@ -690,7 +503,9 @@ impl FileService {
         let row = self
             .store
             .get_version(&vpath, version)?
-            .ok_or_else(|| anyhow!("历史版本不存在: {vpath} v{version}"))?;
+            .ok_or_else(|| {
+                crate::store::StoreError::not_found(format!("历史版本不存在: {vpath} v{version}"))
+            })?;
         let blob = self.version_blob_path(&row);
         if !blob.is_file() {
             bail!("历史版本内容文件缺失: v{version}");
@@ -1008,7 +823,7 @@ fn fmt_bytes(n: i64) -> String {
     }
 }
 
-async fn sha256_file_async(path: &Path) -> Result<String> {
+pub(crate) async fn sha256_file_async(path: &Path) -> Result<String> {
     let mut file = fs::File::open(path).await?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 16384];

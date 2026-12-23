@@ -15,27 +15,6 @@ use hyper::header::{HeaderValue, CONTENT_TYPE};
 use hyper::StatusCode;
 
 const WEB_INDEX_HTML: &str = include_str!("../assets/web/index.html");
-const WEB_APP_JS: &str = include_str!("../assets/web/app.js");
-const WEB_RBAC_JS: &str = include_str!("../assets/web/rbac.js");
-const WEB_RBAC_CSS: &str = include_str!("../assets/web/rbac.css");
-const WEB_BUDDING_JS: &[u8] = include_bytes!("../assets/web/budding.js");
-const WEB_BUDDING_CSS: &[u8] = include_bytes!("../assets/web/budding.css");
-const WEB_ICONS_CSS: &[u8] = include_bytes!("../assets/web/budding-icons.css");
-const WEB_ICONS_WOFF2: &[u8] = include_bytes!("../assets/web/budding-icons.woff2");
-const WEB_FAVICON_ICO: &[u8] = include_bytes!("../../assets/brand/app.ico");
-const WEB_PAGE_LOGIN: &str = include_str!("../assets/web/pages/login.json");
-const WEB_PAGE_FILES: &str = include_str!("../assets/web/pages/files.json");
-const WEB_PAGE_OVERVIEW: &str = include_str!("../assets/web/pages/admin-overview.json");
-const WEB_PAGE_USERS: &str = include_str!("../assets/web/pages/admin-users.json");
-const WEB_PAGE_ROLES: &str = include_str!("../assets/web/pages/roles.json");
-const WEB_PAGE_LOGS: &str = include_str!("../assets/web/pages/admin-logs.json");
-const WEB_PAGE_RECYCLE: &str = include_str!("../assets/web/pages/recycle.json");
-const WEB_PAGE_SHARES: &str = include_str!("../assets/web/pages/shares.json");
-const WEB_PAGE_DEVICES: &str = include_str!("../assets/web/pages/devices.json");
-const WEB_PAGE_QUOTAS: &str = include_str!("../assets/web/pages/quotas.json");
-const WEB_PAGE_CHANGES: &str = include_str!("../assets/web/pages/changes.json");
-const WEB_VERSIONS_HTML: &str = include_str!("../assets/web/versions.html");
-const WEB_UPLOAD_HTML: &str = include_str!("../assets/web/upload.html");
 
 /// 根路径 `/` 的浏览器入口：直接返回内置 Web 首页（200，不再 302）。
 pub fn handle_index(
@@ -56,6 +35,58 @@ pub fn handle_index(
     Ok(())
 }
 
+/// 静态资源表：新增页面/资源只需在此登记一行（文本资源在响应前替换 `{{CLD_BASE}}/{{CLD_ROOT}}`）。
+enum AssetBody {
+    Text(&'static str),
+    Bytes(&'static [u8]),
+}
+
+struct AssetEntry {
+    path: &'static str,
+    body: AssetBody,
+    ctype: &'static str,
+    cache: &'static str,
+}
+
+impl AssetEntry {
+    const fn text(path: &'static str, body: &'static str, ctype: &'static str) -> Self {
+        Self { path, body: AssetBody::Text(body), ctype, cache: "no-cache" }
+    }
+
+    const fn bytes(path: &'static str, body: &'static [u8], ctype: &'static str, cache: &'static str) -> Self {
+        Self { path, body: AssetBody::Bytes(body), ctype, cache }
+    }
+}
+
+const WEB_TEXT: &str = "application/json; charset=utf-8";
+const WEB_JS: &str = "application/javascript; charset=utf-8";
+const WEB_CSS: &str = "text/css; charset=utf-8";
+
+const ASSETS: &[AssetEntry] = &[
+    AssetEntry::text("index.html", WEB_INDEX_HTML, "text/html; charset=utf-8"),
+    AssetEntry::text("app.js", include_str!("../assets/web/app.js"), WEB_JS),
+    AssetEntry::text("rbac.js", include_str!("../assets/web/rbac.js"), WEB_JS),
+    AssetEntry::text("rbac.css", include_str!("../assets/web/rbac.css"), WEB_CSS),
+    AssetEntry::bytes("budding.js", include_bytes!("../assets/web/budding.js"), WEB_JS, "no-cache"),
+    AssetEntry::bytes("budding.css", include_bytes!("../assets/web/budding.css"), WEB_CSS, "no-cache"),
+    AssetEntry::bytes("budding-icons.css", include_bytes!("../assets/web/budding-icons.css"), WEB_CSS, "no-cache"),
+    AssetEntry::bytes("budding-icons.woff2", include_bytes!("../assets/web/budding-icons.woff2"), "font/woff2", "no-cache"),
+    AssetEntry::bytes("favicon.ico", include_bytes!("../../assets/brand/app.ico"), "image/x-icon", "public, max-age=86400"),
+    AssetEntry::text("pages/login.json", include_str!("../assets/web/pages/login.json"), WEB_TEXT),
+    AssetEntry::text("pages/files.json", include_str!("../assets/web/pages/files.json"), WEB_TEXT),
+    AssetEntry::text("pages/admin-overview.json", include_str!("../assets/web/pages/admin-overview.json"), WEB_TEXT),
+    AssetEntry::text("pages/admin-users.json", include_str!("../assets/web/pages/admin-users.json"), WEB_TEXT),
+    AssetEntry::text("pages/roles.json", include_str!("../assets/web/pages/roles.json"), WEB_TEXT),
+    AssetEntry::text("pages/admin-logs.json", include_str!("../assets/web/pages/admin-logs.json"), WEB_TEXT),
+    AssetEntry::text("pages/recycle.json", include_str!("../assets/web/pages/recycle.json"), WEB_TEXT),
+    AssetEntry::text("pages/shares.json", include_str!("../assets/web/pages/shares.json"), WEB_TEXT),
+    AssetEntry::text("pages/devices.json", include_str!("../assets/web/pages/devices.json"), WEB_TEXT),
+    AssetEntry::text("pages/quotas.json", include_str!("../assets/web/pages/quotas.json"), WEB_TEXT),
+    AssetEntry::text("pages/changes.json", include_str!("../assets/web/pages/changes.json"), WEB_TEXT),
+    AssetEntry::text("pages/versions.json", include_str!("../assets/web/pages/versions.json"), WEB_TEXT),
+    AssetEntry::text("pages/upload.json", include_str!("../assets/web/pages/upload.json"), WEB_TEXT),
+];
+
 /// `/.cld/web/<path>` 静态资源分发。`path` 为相对子路径（无前导斜杠）。
 pub fn handle_web(
     path: &str,
@@ -65,88 +96,22 @@ pub fn handle_web(
 ) -> Result<()> {
     let base = routes::base_url(path_prefix);
     let root = routes::root_url(path_prefix);
-    let text = |tpl: &str, ctype: &'static str, cache: &'static str, res: &mut Response| {
-        render_text(tpl, ctype, cache, &base, &root, head_only, res);
-    };
-    match path {
-        "index.html" => text(WEB_INDEX_HTML, "text/html; charset=utf-8", "no-cache", res),
-        "app.js" => write_bytes(
-            WEB_APP_JS.as_bytes(),
-            "application/javascript; charset=utf-8",
-            "no-cache",
-            head_only,
-            res,
-        ),
-        "rbac.js" => write_bytes(
-            WEB_RBAC_JS.as_bytes(),
-            "application/javascript; charset=utf-8",
-            "no-cache",
-            head_only,
-            res,
-        ),
-        "rbac.css" => write_bytes(
-            WEB_RBAC_CSS.as_bytes(),
-            "text/css; charset=utf-8",
-            "no-cache",
-            head_only,
-            res,
-        ),
-        "budding.js" => write_bytes(
-            WEB_BUDDING_JS,
-            "application/javascript; charset=utf-8",
-            "public, max-age=86400",
-            head_only,
-            res,
-        ),
-        "budding.css" => write_bytes(
-            WEB_BUDDING_CSS,
-            "text/css; charset=utf-8",
-            "public, max-age=86400",
-            head_only,
-            res,
-        ),
-        "budding-icons.css" => write_bytes(
-            WEB_ICONS_CSS,
-            "text/css; charset=utf-8",
-            "public, max-age=86400",
-            head_only,
-            res,
-        ),
-        "budding-icons.woff2" => write_bytes(
-            WEB_ICONS_WOFF2,
-            "font/woff2",
-            "public, max-age=86400",
-            head_only,
-            res,
-        ),
-        "favicon.ico" => write_bytes(
-            WEB_FAVICON_ICO,
-            "image/x-icon",
-            "public, max-age=86400",
-            head_only,
-            res,
-        ),
-        "pages/login.json" => text(WEB_PAGE_LOGIN, "application/json; charset=utf-8", "no-cache", res),
-        "pages/files.json" => text(WEB_PAGE_FILES, "application/json; charset=utf-8", "no-cache", res),
-        "pages/admin-overview.json" => text(WEB_PAGE_OVERVIEW, "application/json; charset=utf-8", "no-cache", res),
-        "pages/admin-users.json" => text(WEB_PAGE_USERS, "application/json; charset=utf-8", "no-cache", res),
-        "pages/roles.json" => text(WEB_PAGE_ROLES, "application/json; charset=utf-8", "no-cache", res),
-        "pages/admin-logs.json" => text(WEB_PAGE_LOGS, "application/json; charset=utf-8", "no-cache", res),
-        "pages/recycle.json" => text(WEB_PAGE_RECYCLE, "application/json; charset=utf-8", "no-cache", res),
-        "pages/shares.json" => text(WEB_PAGE_SHARES, "application/json; charset=utf-8", "no-cache", res),
-        "pages/devices.json" => text(WEB_PAGE_DEVICES, "application/json; charset=utf-8", "no-cache", res),
-        "pages/quotas.json" => text(WEB_PAGE_QUOTAS, "application/json; charset=utf-8", "no-cache", res),
-        "pages/changes.json" => text(WEB_PAGE_CHANGES, "application/json; charset=utf-8", "no-cache", res),
-        "versions.html" => text(WEB_VERSIONS_HTML, "text/html; charset=utf-8", "no-cache", res),
-        "upload.html" => text(WEB_UPLOAD_HTML, "text/html; charset=utf-8", "no-cache", res),
-        _ => {
-            res.headers_mut().insert(
-                CONTENT_TYPE,
-                HeaderValue::from_static("text/plain; charset=utf-8"),
-            );
-            *res.status_mut() = StatusCode::NOT_FOUND;
-            *res.body_mut() = body_full("not found");
+    if let Some(asset) = ASSETS.iter().find(|a| a.path == path) {
+        match asset.body {
+            AssetBody::Text(tpl) => {
+                render_text(tpl, asset.ctype, asset.cache, &base, &root, head_only, res);
+            }
+            AssetBody::Bytes(bytes) => {
+                write_bytes(bytes, asset.ctype, asset.cache, head_only, res);
+            }
         }
+    } else {
+        res.headers_mut().insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static("text/plain; charset=utf-8"),
+        );
+        *res.status_mut() = StatusCode::NOT_FOUND;
+        *res.body_mut() = body_full("not found");
     }
     Ok(())
 }

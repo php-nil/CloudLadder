@@ -11,6 +11,7 @@
 //! （默认元数据 1s / 内容 2s）。TTL 取值与服务端多客户端并发编辑场景做了保守权衡：
 //! 短到不产生可感知的脏读窗口，长到足以覆盖资源管理器一次操作风暴。
 
+use crate::vpath::parent_of;
 use crate::webdav::DavEntry;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -101,14 +102,6 @@ impl MetaCache {
         let parent = parent_of(path);
         self.stat_map.remove(parent);
         self.list_map.remove(parent);
-    }
-}
-
-fn parent_of(vpath: &str) -> &str {
-    match vpath.rfind('/') {
-        Some(0) => "/",
-        Some(i) => &vpath[..i],
-        None => "/",
     }
 }
 

@@ -7,8 +7,6 @@ use anyhow::{bail, Context, Result};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use crate::Args;
-
 /// 未显式配置 `data-dir` 时，数据库同级目录下使用的默认子目录名。
 pub const DEFAULT_DATA_DIR_NAME: &str = "cld-data";
 pub const VERSIONS_SUBDIR: &str = "versions";
@@ -18,13 +16,12 @@ pub const UPLOADS_SUBDIR: &str = "uploads";
 pub const OBJECTS_SUBDIR: &str = "objects";
 
 /// 解析生效的数据目录：显式 `data-dir` 优先，否则取数据库所在目录下的 `cld-data`。
-pub fn effective_data_dir(args: &Args) -> PathBuf {
-    if let Some(dir) = &args.data_dir {
-        return dir.clone();
+pub fn effective_data_dir(data_dir: Option<&Path>, db_path: Option<&Path>) -> PathBuf {
+    if let Some(dir) = data_dir {
+        return dir.to_path_buf();
     }
-    let db = args
-        .db_path
-        .clone()
+    let db = db_path
+        .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("cld-server.db"));
     match db.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.join(DEFAULT_DATA_DIR_NAME),
@@ -110,20 +107,23 @@ mod tests {
 
     #[test]
     fn default_data_dir_next_to_db() {
-        let mut args = Args::default();
-        args.db_path = Some(PathBuf::from("/srv/cld-server.db"));
-        assert_eq!(effective_data_dir(&args), PathBuf::from("/srv/cld-data"));
-
-        args.db_path = Some(PathBuf::from("cld-server.db"));
-        assert_eq!(effective_data_dir(&args), PathBuf::from("cld-data"));
+        assert_eq!(
+            effective_data_dir(None, Some(Path::new("/srv/cld-server.db"))),
+            PathBuf::from("/srv/cld-data")
+        );
+        assert_eq!(
+            effective_data_dir(None, Some(Path::new("cld-server.db"))),
+            PathBuf::from("cld-data")
+        );
+        assert_eq!(effective_data_dir(None, None), PathBuf::from("cld-data"));
     }
 
     #[test]
     fn explicit_data_dir_wins() {
-        let mut args = Args::default();
-        args.db_path = Some(PathBuf::from("/srv/cld-server.db"));
-        args.data_dir = Some(PathBuf::from("/data/cld"));
-        assert_eq!(effective_data_dir(&args), PathBuf::from("/data/cld"));
+        assert_eq!(
+            effective_data_dir(Some(Path::new("/data/cld")), Some(Path::new("/srv/cld-server.db"))),
+            PathBuf::from("/data/cld")
+        );
     }
 
     #[test]
@@ -163,7 +163,7 @@ mod tests {
         let tmp = temp_dir("init");
         let data = tmp.join("cld-data");
         init_data_dirs(&data).unwrap();
-        for sub in ["", VERSIONS_SUBDIR, RECYCLE_SUBDIR, UPLOADS_SUBDIR] {
+        for sub in ["", VERSIONS_SUBDIR, RECYCLE_SUBDIR, UPLOADS_SUBDIR, OBJECTS_SUBDIR] {
             let p = if sub.is_empty() { data.clone() } else { data.join(sub) };
             assert!(p.is_dir(), "missing {}", p.display());
         }

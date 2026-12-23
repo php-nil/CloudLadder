@@ -12,6 +12,7 @@
 use crate::cache::{ContentCache, MetaCache};
 use crate::config::Config;
 use crate::log_line;
+use crate::vpath::{basename_of, parent_of};
 use crate::webdav::{DavClient, DavEntry};
 use std::future::Future;
 use std::sync::{Arc, Mutex};
@@ -65,18 +66,6 @@ fn join_vpath(dir: &str, name: &str) -> String {
     } else {
         format!("{dir}/{name}")
     }
-}
-
-fn parent_of(vpath: &str) -> &str {
-    match vpath.rfind('/') {
-        Some(0) => "/",
-        Some(i) => &vpath[..i],
-        None => "/",
-    }
-}
-
-fn basename_of(vpath: &str) -> &str {
-    vpath.rsplit('/').next().unwrap_or("")
 }
 
 fn now_filetime() -> u64 {

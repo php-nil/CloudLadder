@@ -15,9 +15,7 @@ use crate::utils::{decode_uri, encode_uri, get_file_name, uses_windows_short_nam
 use crate::Args;
 
 use anyhow::{anyhow, Result};
-use bytes::Bytes;
 use headers::{AccessControlAllowOrigin, ContentLength, ContentType, HeaderMap, HeaderMapExt};
-use http_body_util::combinators::BoxBody;
 use hyper::{
     body::Incoming,
     header::{HeaderValue, AUTHORIZATION, CONNECTION, EXPECT},
@@ -30,14 +28,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use tokio::fs;
 
-tokio::task_local! {
-    /// 当前请求已认证的用户名，由 handle() 写入、call() 读取后记录操作日志。
-    pub static REQ_USER: std::cell::RefCell<Option<String>>;
-}
-
 pub type Request = hyper::Request<Incoming>;
 pub(crate) type HeadRequest = hyper::Request<()>;
-pub type Response = hyper::Response<BoxBody<Bytes, anyhow::Error>>;
+pub type Response = crate::http_utils::BoxResponse;
 
 pub(crate) const BUF_SIZE: usize = 65536;
 
@@ -74,7 +67,12 @@ impl Server {
         let data_dir = args
             .data_dir
             .clone()
-            .unwrap_or_else(|| crate::data_layout::effective_data_dir(&args));
+            .unwrap_or_else(|| {
+                crate::data_layout::effective_data_dir(
+                    args.data_dir.as_deref(),
+                    args.db_path.as_deref(),
+                )
+            });
         let serve_root = if args.path_is_file {
             args.serve_path
                 .parent()
@@ -122,37 +120,27 @@ impl Server {
         let head_req = hyper::Request::from_parts(parts, ());
         let mut body = Some(body);
 
-        let (mut res, log_user) = {
-            let scoped = REQ_USER
-                .scope(std::cell::RefCell::new(None::<String>), async {
-                    let result = self.clone().handle(head_req, &mut body).await;
-                    let user = REQ_USER.with(|c| c.borrow().clone());
-                    (result, user)
-                })
-                .await;
-            let (result, user) = scoped;
-            let res = match result {
-                Ok(res) => {
-                    http_log_data.insert("status".to_string(), res.status().as_u16().to_string());
-                    self.args.http_logger.log(&http_log_data, None);
-                    res
+        // 访问日志用户名由 handle() 显式回传（不再依赖任务局部状态）。
+        let (mut res, log_user) = match self.clone().handle(head_req, &mut body).await {
+            Ok((res, user)) => {
+                http_log_data.insert("status".to_string(), res.status().as_u16().to_string());
+                self.args.http_logger.log(&http_log_data, None);
+                (res, user)
+            }
+            Err(err) => {
+                let mut res = Response::default();
+                let status = StatusCode::INTERNAL_SERVER_ERROR;
+                *res.status_mut() = status;
+                if body.is_none() && req_version == hyper::Version::HTTP_11 {
+                    res.headers_mut()
+                        .insert(CONNECTION, HeaderValue::from_static("close"));
                 }
-                Err(err) => {
-                    let mut res = Response::default();
-                    let status = StatusCode::INTERNAL_SERVER_ERROR;
-                    *res.status_mut() = status;
-                    if body.is_none() && req_version == hyper::Version::HTTP_11 {
-                        res.headers_mut()
-                            .insert(CONNECTION, HeaderValue::from_static("close"));
-                    }
-                    http_log_data.insert("status".to_string(), status.as_u16().to_string());
-                    self.args
-                        .http_logger
-                        .log(&http_log_data, Some(err.to_string()));
-                    res
-                }
-            };
-            (res, user)
+                http_log_data.insert("status".to_string(), status.as_u16().to_string());
+                self.args
+                    .http_logger
+                    .log(&http_log_data, Some(err.to_string()));
+                (res, None)
+            }
         };
 
         {
@@ -197,11 +185,12 @@ impl Server {
         Ok(res)
     }
 
+    /// 处理请求并返回 `(响应, 访问日志用户名)`；用户名在鉴权/会话解析处显式返回。
     pub async fn handle(
         self: Arc<Self>,
         req: HeadRequest,
         body: &mut Option<Incoming>,
-    ) -> Result<Response> {
+    ) -> Result<(Response, Option<String>)> {
         let mut res = Response::default();
 
         let req_path = req.uri().path();
@@ -213,30 +202,30 @@ impl Server {
             res.headers_mut()
                 .insert(hyper::header::LOCATION, HeaderValue::try_from(location)?);
             *res.status_mut() = StatusCode::PERMANENT_REDIRECT;
-            return Ok(res);
+            return Ok((res, None));
         }
 
         let relative_path = match self.resolve_path(req_path) {
             Some(v) => v,
             None => {
                 DufsErrorCode::InvalidPath.respond(&mut res);
-                return Ok(res);
+                return Ok((res, None));
             }
         };
         if uses_windows_short_name(&self.args.serve_path, &relative_path).await {
             DufsErrorCode::InvalidPath.respond(&mut res);
-            return Ok(res);
+            return Ok((res, None));
         }
 
         // 服务端保留命名空间：`/.cld/{web,api,share,ext,health}`
         if let Some((seg, sub)) = routes::split_reserved(&relative_path) {
-            self.handle_reserved(seg, sub, &req, body, &mut res).await?;
-            return Ok(res);
+            let log_user = self.handle_reserved(seg, sub, &req, body, &mut res).await?;
+            return Ok((res, log_user));
         }
         // 顶层保留名的大小写 / 尾点空格变体不得落入用户文件空间
         if routes::is_reserved_rel(&relative_path) {
             DufsErrorCode::InvalidPath.respond(&mut res);
-            return Ok(res);
+            return Ok((res, None));
         }
 
         let head_only = method == Method::HEAD || method == Method::OPTIONS;
@@ -250,7 +239,7 @@ impl Server {
             let base = routes::base_url(&self.args.path_prefix);
             let root = routes::root_url(&self.args.path_prefix);
             crate::web::handle_index(&base, &root, method == Method::HEAD, &mut res)?;
-            return Ok(res);
+            return Ok((res, None));
         }
 
         // `/favicon.ico` 为保留路径：浏览器请求跳到内置图标，不落入用户文件空间
@@ -262,7 +251,7 @@ impl Server {
             res.headers_mut()
                 .insert(hyper::header::LOCATION, HeaderValue::try_from(target)?);
             *res.status_mut() = StatusCode::FOUND;
-            return Ok(res);
+            return Ok((res, None));
         }
 
         let user_agent = headers
@@ -340,18 +329,16 @@ impl Server {
                 .await
         };
 
-        if let Some(u) = &user {
-            let _ = REQ_USER.try_with(|c| *c.borrow_mut() = Some(u.clone()));
-        }
+        let log_user = user.clone();
 
         let (user, access_paths) = match (user, access_paths) {
             (None, None) => {
                 self.auth_reject(&mut res, stale)?;
-                return Ok(res);
+                return Ok((res, log_user));
             }
             (Some(_), None) => {
                 DufsErrorCode::Forbidden.respond(&mut res);
-                return Ok(res);
+                return Ok((res, log_user));
             }
             (x, Some(y)) => (x, y),
         };
@@ -369,10 +356,10 @@ impl Server {
                     }
                 }
             }
-            return Ok(res);
+            return Ok((res, log_user));
         } else if method.as_str() == "LOGOUT" {
             self.auth_reject(&mut res, false)?;
-            return Ok(res);
+            return Ok((res, log_user));
         }
 
         if has_query_flag(&query_params, "tokengen") {
@@ -380,11 +367,11 @@ impl Server {
             // short-lived link could be renewed forever regardless of expiry.
             if via_token {
                 self.auth_reject(&mut res, false)?;
-                return Ok(res);
+                return Ok((res, log_user));
             }
             self.handle_tokengen(&relative_path, user, head_only, &mut res)
                 .await?;
-            return Ok(res);
+            return Ok((res, log_user));
         }
 
         if self.args.path_is_file {
@@ -406,24 +393,24 @@ impl Server {
                     .await
                 {
                     DufsErrorCode::Forbidden.respond(&mut res);
-                    return Ok(res);
+                    return Ok((res, log_user));
                 }
                 self.handle_send_file(&self.args.serve_path, headers, head_only, &mut res)
                     .await?;
             } else {
                 status_not_found(&mut res);
             }
-            return Ok(res);
+            return Ok((res, log_user));
         }
         let path = match self.resolve_fs_path(&relative_path).await {
             FsPathResolution::Found(path) => path,
             FsPathResolution::Alias => {
                 DufsErrorCode::Forbidden.respond(&mut res);
-                return Ok(res);
+                return Ok((res, log_user));
             }
             FsPathResolution::Invalid => {
                 DufsErrorCode::InvalidPath.respond(&mut res);
-                return Ok(res);
+                return Ok((res, log_user));
             }
         };
         let path = path.as_path();
@@ -438,8 +425,11 @@ impl Server {
 
         if self.guard_root_contained(path).await {
             status_not_found(&mut res);
-            return Ok(res);
+            return Ok((res, log_user));
         }
+
+        // 文件变更的操作者（版本/回收站/归属/变更日志的 actor）显式传入，不再依赖任务局部状态。
+        let actor = user.as_deref().unwrap_or("");
 
         match method {
             Method::GET | Method::HEAD => {
@@ -491,7 +481,7 @@ impl Server {
                     let body = body
                         .take()
                         .ok_or_else(|| anyhow!("request body already consumed"))?;
-                    self.handle_upload(path, None, size, body, &mut res).await?;
+                    self.handle_upload(path, None, size, actor, body, &mut res).await?;
                 }
             }
             Method::PATCH => {
@@ -503,18 +493,18 @@ impl Server {
                         Err(err) => {
                             DufsErrorCode::InvalidUploadOffset
                                 .respond_with(&mut res, &err.to_string());
-                            return Ok(res);
+                            return Ok((res, log_user));
                         }
                     };
                     match offset {
                         Some(offset) => {
                             if !check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
-                                return Ok(res);
+                                return Ok((res, log_user));
                             }
                             let body = body
                                 .take()
                                 .ok_or_else(|| anyhow!("request body already consumed"))?;
-                            self.handle_upload(path, Some(offset), size, body, &mut res)
+                            self.handle_upload(path, Some(offset), size, actor, body, &mut res)
                                 .await?;
                         }
                         None => {
@@ -528,7 +518,7 @@ impl Server {
                     if is_dir && Self::has_restricted_descendant(&access_paths) {
                         DufsErrorCode::ReadonlyDescendant.respond(&mut res);
                     } else if check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
-                        self.handle_delete(path, is_dir, &mut res).await?
+                        self.handle_delete(path, is_dir, actor, &mut res).await?
                     }
                 } else {
                     status_not_found(&mut res);
@@ -545,7 +535,7 @@ impl Server {
                                 access_paths
                             };
                         if !check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
-                            return Ok(res);
+                            return Ok((res, log_user));
                         }
                         self.handle_propfind_dir(
                             path,
@@ -558,10 +548,10 @@ impl Server {
                     } else if is_file {
                         if access_paths.perm().indexonly() {
                             DufsErrorCode::Forbidden.respond(&mut res);
-                            return Ok(res);
+                            return Ok((res, log_user));
                         }
                         if !check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
-                            return Ok(res);
+                            return Ok((res, log_user));
                         }
                         self.handle_propfind_file(path, &mut res).await?;
                     } else {
@@ -581,14 +571,14 @@ impl Server {
                     if !is_miss {
                         DufsErrorCode::AlreadyExists.respond(&mut res);
                     } else if check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
-                        self.handle_mkcol(path, &mut res).await?;
+                        self.handle_mkcol(path, actor, &mut res).await?;
                     }
                 }
                 "COPY" => {
                     if is_miss {
                         status_not_found(&mut res);
                     } else if check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
-                        self.handle_copy(path, &req, &mut res).await?
+                        self.handle_copy(path, actor, &req, &mut res).await?
                     }
                 }
                 "MOVE" => {
@@ -597,7 +587,7 @@ impl Server {
                     } else if is_dir && Self::has_restricted_descendant(&access_paths) {
                         DufsErrorCode::ReadonlyDescendant.respond(&mut res);
                     } else if check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
-                        self.handle_move(path, &req, &mut res).await?
+                        self.handle_move(path, actor, &req, &mut res).await?
                     }
                 }
                 "LOCK" => {
@@ -620,7 +610,7 @@ impl Server {
                 }
             },
         }
-        Ok(res)
+        Ok((res, log_user))
     }
 
     /// Whether a recursive write on the guarded path would also affect a path
@@ -642,17 +632,18 @@ impl Server {
         req: &HeadRequest,
         body: &mut Option<Incoming>,
         res: &mut Response,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         let method = req.method().clone();
         let head_only = method == Method::HEAD;
         let root = routes::root_url(&self.args.path_prefix);
+        let mut log_user = None;
         match seg {
             // `/.cld` 自身：浏览器跳到根
             "" => {
                 if method == Method::GET || method == Method::HEAD {
                     redirect(res, &root)?;
                 } else {
-                    json_error(res, StatusCode::NOT_FOUND, "not found");
+                    crate::http_utils::json_error(res, StatusCode::NOT_FOUND, "not found");
                 }
             }
             routes::SEG_WEB => {
@@ -660,14 +651,14 @@ impl Server {
                     if method == Method::GET || method == Method::HEAD {
                         redirect(res, &root)?;
                     } else {
-                        json_error(res, StatusCode::NOT_FOUND, "not found");
+                        crate::http_utils::json_error(res, StatusCode::NOT_FOUND, "not found");
                     }
                 } else {
                     crate::web::handle_web(sub, head_only, &self.args.path_prefix, res)?;
                 }
             }
             routes::SEG_API => {
-                crate::api::handle_api(self, req, body, sub, res).await?;
+                log_user = crate::api::handle_api(self, req, body, sub, res).await?;
             }
             routes::SEG_SHARE => {
                 crate::share::handle_share(self, req, body, sub, res).await?;
@@ -683,16 +674,16 @@ impl Server {
                         *res.body_mut() = body_full(body);
                     }
                 } else {
-                    json_error(res, StatusCode::NOT_FOUND, "not found");
+                    crate::http_utils::json_error(res, StatusCode::NOT_FOUND, "not found");
                 }
             }
             // 扩展控制面预留：当前统一返回 404（不实现业务）
             routes::SEG_EXT => {
-                json_error(res, StatusCode::NOT_FOUND, "扩展接口未实现");
+                crate::http_utils::json_error(res, StatusCode::NOT_FOUND, "扩展接口未实现");
             }
-            _ => json_error(res, StatusCode::NOT_FOUND, "not found"),
+            _ => crate::http_utils::json_error(res, StatusCode::NOT_FOUND, "not found"),
         }
-        Ok(())
+        Ok(log_user)
     }
 
     /// 保留命名空间下多余尾斜杠的 308 归一（保留 query）。
@@ -727,15 +718,6 @@ impl Server {
         www_authenticate(res, &self.args, stale)?;
         *res.status_mut() = StatusCode::UNAUTHORIZED;
         Ok(())
-    }
-
-    /// 当前请求的操作用户名（用于版本/回收站/归属/变更日志的 actor）。
-    pub(crate) fn actor(&self) -> String {
-        REQ_USER
-            .try_with(|c| c.borrow().clone())
-            .ok()
-            .flatten()
-            .unwrap_or_default()
     }
 
     pub(crate) async fn guard_root_contained(&self, path: &Path) -> bool {
@@ -882,24 +864,6 @@ fn redirect(res: &mut Response, location: &str) -> Result<()> {
     Ok(())
 }
 
-fn json_error(res: &mut Response, status: StatusCode, msg: &str) {
-    let data = serde_json::to_vec(&serde_json::json!({
-        "code": status.as_u16(),
-        "msg": msg,
-        "data": null
-    }))
-    .unwrap_or_else(|_| b"{\"code\":500,\"msg\":\"serialize error\",\"data\":null}".to_vec());
-    res.headers_mut().insert(
-        hyper::header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json; charset=utf-8"),
-    );
-    res.headers_mut()
-        .insert("cache-control", HeaderValue::from_static("no-store"));
-    res.headers_mut().typed_insert(ContentLength(data.len() as u64));
-    *res.status_mut() = status;
-    *res.body_mut() = body_full(Bytes::from(data));
-}
-
 /// 启动自检：共享根下不允许已存在顶层保留名 `.cld`（含大小写与 Windows 尾点/空格变体）。
 /// 保留根是虚拟路由，磁盘上存在同名项意味着用户数据会被路由吞掉，拒绝启动并提示改名。
 fn reject_reserved_root(args: &Args) -> Result<()> {
@@ -926,7 +890,8 @@ fn reject_reserved_root(args: &Args) -> Result<()> {
     Ok(())
 }
 
-fn add_cors(res: &mut Response) {    // A wildcard origin cannot be combined with credentialed requests, so the
+fn add_cors(res: &mut Response) {
+    // A wildcard origin cannot be combined with credentialed requests, so the
     // credentials header is deliberately omitted. dufs authenticates with
     // Basic/Digest rather than cookies, and CORS stays as permissive as
     // possible for every other request.

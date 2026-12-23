@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use crate::auth::{AccessControl, AuthHandle};
 use crate::http_logger::HttpLogger;
+use crate::utils::parse_size;
 
 use super::{Args, BindAddr};
 
@@ -80,80 +81,12 @@ fn parse_duration(value: &str) -> Result<Duration> {
     Ok(total)
 }
 
-fn parse_size(value: &str) -> Result<u64> {
-    let value = value.trim();
-    let bytes = value.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() && bytes[i].is_ascii_digit() {
-        i += 1;
-    }
-    if i == 0 {
-        bail!("Invalid size `{value}`, expected e.g. 4m, 20m, 1g");
-    }
-    let num: u64 = value[..i]
-        .parse()
-        .with_context(|| format!("Invalid size `{value}`"))?;
-    let unit = value[i..].to_ascii_lowercase();
-    let factor = match unit.as_str() {
-        "" | "b" => 1,
-        "k" | "kb" | "kib" => 1024,
-        "m" | "mb" | "mib" => 1024 * 1024,
-        "g" | "gb" | "gib" => 1024 * 1024 * 1024,
-        "t" | "tb" | "tib" => 1024 * 1024 * 1024 * 1024,
-        _ => bail!("Invalid size `{value}`, unknown unit `{unit}` (expected b, k, m, g, t)"),
-    };
-    num.checked_mul(factor)
-        .ok_or_else(|| anyhow!("Invalid size `{value}`, value is too large"))
-}
-
 pub(super) fn deserialize_duration<'de, D>(deserializer: D) -> Result<Duration, D::Error>
 where
     D: Deserializer<'de>,
 {
     let value: String = Deserialize::deserialize(deserializer)?;
     parse_duration(&value).map_err(serde::de::Error::custom)
-}
-
-pub(super) fn deserialize_size<'de, D>(deserializer: D) -> Result<u64, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    struct SizeVisitor;
-
-    impl serde::de::Visitor<'_> for SizeVisitor {
-        type Value = u64;
-
-        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-            formatter.write_str("a size string (e.g. 4m) or byte count")
-        }
-
-        fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-        where
-            E: serde::de::Error,
-        {
-            parse_size(value).map_err(serde::de::Error::custom)
-        }
-
-        fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
-        where
-            E: serde::de::Error,
-        {
-            Ok(value)
-        }
-
-        fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
-        where
-            E: serde::de::Error,
-        {
-            if value < 0 {
-                Err(serde::de::Error::custom("size must not be negative"))
-            } else {
-                Ok(value as u64)
-            }
-        }
-    }
-
-    deserializer.deserialize_any(SizeVisitor)
 }
 
 pub(super) fn deserialize_bind_addrs<'de, D>(deserializer: D) -> Result<Vec<BindAddr>, D::Error>

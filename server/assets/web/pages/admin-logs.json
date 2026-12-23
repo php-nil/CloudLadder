@@ -96,50 +96,25 @@
           },
           {
             "type": "select",
+            "data": {
+              "items": [
+                { "label": "GET", "value": "GET" },
+                { "label": "HEAD", "value": "HEAD" },
+                { "label": "PUT", "value": "PUT" },
+                { "label": "POST", "value": "POST" },
+                { "label": "DELETE", "value": "DELETE" },
+                { "label": "PROPFIND", "value": "PROPFIND" },
+                { "label": "MKCOL", "value": "MKCOL" },
+                { "label": "COPY", "value": "COPY" },
+                { "label": "MOVE", "value": "MOVE" }
+              ]
+            },
             "props": {
               "name": "method",
               "label": "方法",
               "placeholder": "全部方法",
               "clearable": true,
-              "density": "compact",
-              "items": [
-                {
-                  "label": "GET",
-                  "value": "GET"
-                },
-                {
-                  "label": "HEAD",
-                  "value": "HEAD"
-                },
-                {
-                  "label": "PUT",
-                  "value": "PUT"
-                },
-                {
-                  "label": "POST",
-                  "value": "POST"
-                },
-                {
-                  "label": "DELETE",
-                  "value": "DELETE"
-                },
-                {
-                  "label": "PROPFIND",
-                  "value": "PROPFIND"
-                },
-                {
-                  "label": "MKCOL",
-                  "value": "MKCOL"
-                },
-                {
-                  "label": "COPY",
-                  "value": "COPY"
-                },
-                {
-                  "label": "MOVE",
-                  "value": "MOVE"
-                }
-              ]
+              "density": "compact"
             },
             "style": {
               "width": "160px"

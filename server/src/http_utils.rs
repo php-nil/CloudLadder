@@ -1,17 +1,22 @@
 use bytes::{Bytes, BytesMut};
 use futures_util::Stream;
+use headers::{ContentLength, HeaderMapExt};
 use http_body_util::{combinators::BoxBody, BodyExt, Full};
 use hyper::{
     body::{Body, Incoming},
-    header::{HeaderValue, CONNECTION},
-    Response, Version,
+    header::{HeaderValue, CONTENT_TYPE, CONNECTION},
+    Response, StatusCode, Version,
 };
+use serde_json::Value;
 use std::{
     pin::Pin,
     task::{Context, Poll},
 };
 use tokio::io::AsyncRead;
 use tokio_util::io::poll_read_buf;
+
+/// 统一响应体类型：`BoxBody<Bytes, anyhow::Error>`（`server::Response` 的别名源）。
+pub type BoxResponse = Response<BoxBody<Bytes, anyhow::Error>>;
 
 #[derive(Debug)]
 pub struct IncomingStream {
@@ -106,6 +111,31 @@ pub fn body_full(content: impl Into<hyper::body::Bytes>) -> BoxBody<Bytes, anyho
     Full::new(content.into())
         .map_err(anyhow::Error::new)
         .boxed()
+}
+
+/// 写出 JSON 响应：统一 `code/msg/data` 包裹、`application/json; charset=utf-8`、`no-store`。
+pub fn json_reply(res: &mut BoxResponse, status: StatusCode, body: &Value) {
+    let data = serde_json::to_vec(body).unwrap_or_else(|_| {
+        b"{\"code\":500,\"msg\":\"serialize error\",\"data\":null}".to_vec()
+    });
+    res.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    res.headers_mut()
+        .insert("cache-control", HeaderValue::from_static("no-store"));
+    res.headers_mut().typed_insert(ContentLength(data.len() as u64));
+    *res.status_mut() = status;
+    *res.body_mut() = body_full(Bytes::from(data));
+}
+
+/// 写出统一错误 JSON：`{"code": <HTTP 状态码>, "msg": <消息>, "data": null}`。
+pub fn json_error(res: &mut BoxResponse, status: StatusCode, msg: &str) {
+    json_reply(
+        res,
+        status,
+        &serde_json::json!({"code": status.as_u16(), "msg": msg, "data": null}),
+    );
 }
 
 const MAX_DRAIN_BYTES: usize = 64 * 1024;

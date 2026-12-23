@@ -1,5 +1,6 @@
 use anyhow::{anyhow, Context, Result};
 use headers::LastModified;
+use serde::Deserializer;
 use unicode_normalization::UnicodeNormalization;
 
 #[cfg(feature = "tls")]
@@ -380,6 +381,99 @@ pub fn parse_range(range: &str, size: u64) -> Option<Vec<(u64, u64)>> {
 
 pub fn is_ipv6_available() -> bool {
     std::net::TcpListener::bind("[::]:0").is_ok() && std::net::TcpListener::bind("[::1]:0").is_ok()
+}
+
+/// 解析带单位的人读容量（`1g` / `500m` / `1024`），返回字节数。
+pub fn parse_size(value: &str) -> Result<u64> {
+    let value = value.trim();
+    let bytes = value.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == 0 {
+        return Err(anyhow!("Invalid size `{value}`, expected e.g. 4m, 20m, 1g"));
+    }
+    let num: u64 = value[..i]
+        .parse()
+        .with_context(|| format!("Invalid size `{value}`"))?;
+    let unit = value[i..].to_ascii_lowercase();
+    let factor = match unit.as_str() {
+        "" | "b" => 1,
+        "k" | "kb" | "kib" => 1024,
+        "m" | "mb" | "mib" => 1024 * 1024,
+        "g" | "gb" | "gib" => 1024 * 1024 * 1024,
+        "t" | "tb" | "tib" => 1024 * 1024 * 1024 * 1024,
+        _ => return Err(anyhow!("Invalid size `{value}`, unknown unit `{unit}` (expected b, k, m, g, t)")),
+    };
+    num.checked_mul(factor)
+        .ok_or_else(|| anyhow!("Invalid size `{value}`, value is too large"))
+}
+
+/// serde 反序列化辅助：接受带单位的大小字符串或字节数（用于 `[retention]` 等配置段）。
+pub fn deserialize_size<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct SizeVisitor;
+
+    impl serde::de::Visitor<'_> for SizeVisitor {
+        type Value = u64;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("a size string (e.g. 4m) or byte count")
+        }
+
+        fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            parse_size(value).map_err(serde::de::Error::custom)
+        }
+
+        fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(value)
+        }
+
+        fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            if value < 0 {
+                Err(serde::de::Error::custom("size must not be negative"))
+            } else {
+                Ok(value as u64)
+            }
+        }
+    }
+
+    deserializer.deserialize_any(SizeVisitor)
+}
+
+/// Unix 秒 → 本地时间 `YYYY-MM-DD HH:MM`（展示用）。
+pub fn fmt_time(ts: i64) -> String {
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_opt(ts, 0)
+        .single()
+        .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
+        .unwrap_or_default()
+}
+
+/// 字节数 → 人读大小（展示用）。
+pub fn fmt_size(n: u64) -> String {
+    if n < 1024 {
+        format!("{n} B")
+    } else if n < 1024 * 1024 {
+        format!("{:.1} KB", n as f64 / 1024.0)
+    } else if n < 1024 * 1024 * 1024 {
+        format!("{:.1} MB", n as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.2} GB", n as f64 / (1024.0 * 1024.0 * 1024.0))
+    }
 }
 
 #[cfg(test)]

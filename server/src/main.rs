@@ -78,7 +78,8 @@ async fn main() -> Result<()> {
     let mut args = Args::parse(matches)?;
     reject_data_files_inside_share(&args)?;
     // M2 数据目录：默认在数据库同级 cld-data，启动时创建 versions/recycle/uploads 子目录。
-    let data_dir = data_layout::effective_data_dir(&args);
+    let data_dir =
+        data_layout::effective_data_dir(args.data_dir.as_deref(), args.db_path.as_deref());
     data_layout::init_data_dirs(&data_dir)?;
     args.data_dir = Some(data_dir);
     logger::init(args.log_file.clone()).map_err(|e| anyhow!("Failed to init logger, {e}"))?;
@@ -326,7 +327,8 @@ fn start_smb_gateway(server: &Arc<Server>) -> Result<JoinHandle<()>> {
 async fn handle_stream<T>(handle: Arc<Server>, stream: TokioIo<T>, addr: Option<SocketAddr>)
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
-{    let hyper_service =
+{
+    let hyper_service =
         service_fn(move |request: Request<Incoming>| handle.clone().call(request, addr));
 
     match Builder::new(TokioExecutor::new())
@@ -490,6 +492,9 @@ fn reject_data_files_inside_share(args: &Args) -> Result<()> {
             );
         }
     }
-    data_layout::check_data_dir_isolated(&args.serve_path, &data_layout::effective_data_dir(args))?;
+    data_layout::check_data_dir_isolated(
+        &args.serve_path,
+        &data_layout::effective_data_dir(args.data_dir.as_deref(), args.db_path.as_deref()),
+    )?;
     Ok(())
 }

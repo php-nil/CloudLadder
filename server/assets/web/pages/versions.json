@@ -1,0 +1,276 @@
+{
+  "type": "page",
+  "id": "versionsPage",
+  "source": {
+    "method": "GET",
+    "url": "{{CLD_BASE}}/api/files/versions",
+    "params": {
+      "path": "${$route.query.path ?? ''}"
+    },
+    "sendOn": "${!!($route.query.path)}",
+    "reloadOn": "${$route.query.path ?? ''}"
+  },
+  "props": {
+    "title": "历史版本",
+    "subtitle": "文件每次被覆盖前的旧内容会自动保存；恢复版本时当前内容也会先保存为新版本",
+    "maxWidth": 1200
+  },
+  "body": [
+    {
+      "type": "flex",
+      "props": {
+        "align": "center",
+        "gap": 8,
+        "wrap": true
+      },
+      "body": [
+        {
+          "type": "button",
+          "props": {
+            "text": "返回文件列表",
+            "variant": "text",
+            "size": "small",
+            "prependIcon": "mdi-arrow-left",
+            "density": "compact"
+          },
+          "onEvent": {
+            "click": {
+              "actions": [
+                {
+                  "type": "navigate",
+                  "props": {
+                    "path": "/",
+                    "query": {
+                      "path": "${parentPath($route.query.path ?? '/')}"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "form",
+      "id": "verLookup",
+      "props": {
+        "initialValues": {
+          "q": "${$route.query.path ?? ''}"
+        },
+        "submitMode": "event"
+      },
+      "onEvent": {
+        "submit": {
+          "actions": [
+            {
+              "type": "navigate",
+              "props": {
+                "path": "/versions",
+                "query": {
+                  "path": "${filePath(q)}"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "body": [
+        {
+          "type": "flex",
+          "props": {
+            "align": "center",
+            "gap": 8,
+            "wrap": true,
+            "noMargin": true
+          },
+          "body": [
+            {
+              "type": "input-text",
+              "props": {
+                "name": "q",
+                "label": "文件路径",
+                "placeholder": "文件路径，例如 /docs/report.pdf",
+                "density": "compact",
+                "hideDetails": true
+              },
+              "style": {
+                "flex": "1 1 320px",
+                "maxWidth": "520px"
+              }
+            },
+            {
+              "type": "button",
+              "className": "cld-ver-lookup",
+              "props": {
+                "text": "查看版本",
+                "variant": "tonal",
+                "color": "primary",
+                "size": "small",
+                "prependIcon": "mdi-magnify",
+                "density": "compact"
+              },
+              "action": {
+                "type": "submit"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "alert",
+      "visibleOn": "${!($route.query.path)}",
+      "props": {
+        "type": "info",
+        "variant": "tonal",
+        "density": "compact",
+        "text": "在上方输入文件路径并点击「查看版本」，或从文件列表的「历史版本」按钮进入。"
+      }
+    },
+    {
+      "type": "flex",
+      "visibleOn": "${!!($route.query.path)}",
+      "props": {
+        "direction": "column",
+        "gap": 10
+      },
+      "body": [
+        {
+          "type": "text",
+          "props": {
+            "text": "文件：${$route.query.path} · 共 ${items ? items.length : 0} 个历史版本",
+            "size": "small",
+            "color": "medium-emphasis"
+          }
+        },
+        {
+          "type": "table",
+          "props": {
+            "rowKey": "version",
+            "pagination": false,
+            "density": "compact",
+            "emptyText": "该文件还没有历史版本",
+            "actionsLabel": "操作",
+            "columns": [
+              {
+                "key": "version",
+                "label": "版本",
+                "width": 90,
+                "body": {
+                  "type": "chip",
+                  "props": {
+                    "text": "v${record.version}",
+                    "size": "small",
+                    "variant": "tonal",
+                    "color": "primary"
+                  }
+                }
+              },
+              {
+                "key": "created_text",
+                "label": "保存时间",
+                "width": 180
+              },
+              {
+                "key": "created_by",
+                "label": "作者",
+                "width": 130,
+                "body": {
+                  "type": "text",
+                  "props": {
+                    "text": "${record.created_by || '—'}",
+                    "size": "small"
+                  }
+                }
+              },
+              {
+                "key": "size_text",
+                "label": "大小",
+                "align": "end",
+                "width": 110
+              },
+              {
+                "key": "sha256_short",
+                "label": "SHA-256",
+                "width": 130,
+                "body": {
+                  "type": "text",
+                  "props": {
+                    "text": "${record.sha256_short || '—'}",
+                    "size": "small"
+                  }
+                }
+              },
+              {
+                "key": "note",
+                "label": "备注",
+                "body": {
+                  "type": "text",
+                  "props": {
+                    "text": "${record.note || ''}",
+                    "size": "small"
+                  }
+                }
+              }
+            ]
+          },
+          "content": {
+            "rowActions": [
+              {
+                "type": "button",
+                "props": {
+                  "text": "恢复此版本",
+                  "variant": "tonal",
+                  "size": "small",
+                  "color": "primary",
+                  "prependIcon": "mdi-cached",
+                  "density": "compact"
+                },
+                "onEvent": {
+                  "click": {
+                    "actions": [
+                      {
+                        "type": "confirm",
+                        "props": {
+                          "title": "恢复历史版本",
+                          "content": "将「${$route.query.path}」恢复到版本 v${record.version}？当前内容会先保存为新的历史版本。",
+                          "confirmText": "恢复",
+                          "cancelText": "取消"
+                        }
+                      },
+                      {
+                        "type": "request",
+                        "props": {
+                          "api": {
+                            "method": "POST",
+                            "url": "{{CLD_BASE}}/api/files/versions/restore",
+                            "data": {
+                              "path": "${$route.query.path}",
+                              "version": "${record.version}"
+                            }
+                          },
+                          "messages": {
+                            "success": "已恢复到版本 v${record.version}",
+                            "error": "恢复失败"
+                          }
+                        }
+                      },
+                      {
+                        "type": "invoke",
+                        "props": {
+                          "component": "versionsPage",
+                          "command": "reload"
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

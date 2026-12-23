@@ -1,18 +1,15 @@
 //! `/.cld/api` JSON 接口的共享辅助函数。
 //!
 //! 由 `api.rs`（管理/用户/文件接口）与 `m2_api.rs`（M2 功能接口）共用，
-//! `share.rs` 也复用其中的格式化辅助；避免两个 dispatch 模块互相引用。
+//! 避免两个 dispatch 模块互相引用；展示格式化统一在 `utils`。
 
 use crate::fs_path::{
     guard_root_contained, is_valid_request_component, resolve_fs_path, uses_short_name_alias,
     FsPathResolution,
 };
-use crate::http_utils::body_full;
+use crate::http_utils::json_reply;
 use crate::server::{Response, Server};
-use bytes::Bytes;
-use headers::{ContentLength, HeaderMapExt};
 use hyper::body::Incoming;
-use hyper::header::{HeaderValue, CONTENT_TYPE};
 use hyper::{Method, Request, StatusCode};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -20,12 +17,7 @@ use std::path::PathBuf;
 // ---------------- 响应与解析 ----------------
 
 pub(crate) fn send_json(res: &mut Response, status: StatusCode, body: &Value) {
-    let data = serde_json::to_vec(body).unwrap_or_else(|_| b"{\"code\":500,\"msg\":\"serialize error\",\"data\":null}".to_vec());
-    res.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8"));
-    res.headers_mut().insert("cache-control", HeaderValue::from_static("no-store"));
-    res.headers_mut().typed_insert(ContentLength(data.len() as u64));
-    *res.status_mut() = status;
-    *res.body_mut() = body_full(Bytes::from(data));
+    json_reply(res, status, body);
 }
 
 pub(crate) fn ok(res: &mut Response, data: Value) {
@@ -33,11 +25,7 @@ pub(crate) fn ok(res: &mut Response, data: Value) {
 }
 
 pub(crate) fn fail(res: &mut Response, status: StatusCode, msg: impl Into<String>) {
-    send_json(
-        res,
-        status,
-        &json!({"code": status.as_u16(), "msg": msg.into(), "data": null}),
-    );
+    crate::http_utils::json_error(res, status, &msg.into());
 }
 
 pub(crate) fn bad(msg: String) -> (StatusCode, String) {
@@ -73,6 +61,16 @@ pub(crate) async fn read_json_body(body: &mut Option<Incoming>) -> Result<Value,
         return Ok(Value::Null);
     }
     serde_json::from_slice(&bytes).map_err(|e| format!("请求体不是合法 JSON: {e}"))
+}
+
+/// 读取并反序列化 JSON 请求体（空体按缺失字段报错）。
+pub(crate) async fn parse_json<T: serde::de::DeserializeOwned>(
+    body: &mut Option<Incoming>,
+) -> Result<T, (StatusCode, String)> {
+    read_json_body(body)
+        .await
+        .and_then(|v| serde_json::from_value::<T>(v).map_err(|e| format!("参数错误: {e}")))
+        .map_err(bad)
 }
 
 // ---------------- 路径与权限 ----------------
@@ -151,36 +149,36 @@ pub(crate) async fn can(server: &Server, user: &str, rel: &str, method: &Method)
         .await
 }
 
-/// 把文件服务层错误映射为 API 错误：配额超限 -> 507，保留名 -> 400，其余 -> 500。
+/// 把文件服务层 / Store 业务错误映射为 API 错误：
+/// 配额超限 -> 507，保留名 -> 400，恢复冲突 -> 409，`StoreError` 按变体映射，其余 -> 500。
 pub(crate) fn map_file_error(err: anyhow::Error) -> (StatusCode, String) {
     if err.downcast_ref::<crate::file_service::QuotaExceeded>().is_some() {
-        (StatusCode::INSUFFICIENT_STORAGE, err.to_string())
-    } else if err.downcast_ref::<crate::file_service::ReservedPath>().is_some() {
-        bad(err.to_string())
-    } else {
-        internal(err)
+        return (StatusCode::INSUFFICIENT_STORAGE, err.to_string());
     }
-}
-
-// ---------------- 展示格式化 ----------------
-
-pub(crate) fn fmt_time(ts: i64) -> String {
-    use chrono::TimeZone;
-    chrono::Local
-        .timestamp_opt(ts, 0)
-        .single()
-        .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
-        .unwrap_or_default()
-}
-
-pub(crate) fn fmt_size(n: u64) -> String {
-    if n < 1024 {
-        format!("{n} B")
-    } else if n < 1024 * 1024 {
-        format!("{:.1} KB", n as f64 / 1024.0)
-    } else if n < 1024 * 1024 * 1024 {
-        format!("{:.1} MB", n as f64 / (1024.0 * 1024.0))
-    } else {
-        format!("{:.2} GB", n as f64 / (1024.0 * 1024.0 * 1024.0))
+    if err.downcast_ref::<crate::file_service::ReservedPath>().is_some() {
+        return bad(err.to_string());
     }
+    if err.downcast_ref::<crate::file_service::RestoreConflict>().is_some() {
+        return (StatusCode::CONFLICT, err.to_string());
+    }
+    if let Some(kind) = err.downcast_ref::<crate::store::StoreError>() {
+        let msg = err.to_string();
+        return match kind {
+            crate::store::StoreError::NotFound(_) => (StatusCode::NOT_FOUND, msg),
+            crate::store::StoreError::Conflict(_) => (StatusCode::CONFLICT, msg),
+            crate::store::StoreError::Invalid(_) => bad(msg),
+            crate::store::StoreError::Internal(_) => internal(anyhow::anyhow!(msg)),
+        };
+    }
+    internal(err)
 }
+
+/// 管理端接口统一守卫：非管理员一律 403。
+pub(crate) fn require_admin(user: &crate::store::SessionUser) -> Result<(), (StatusCode, String)> {
+    if !user.is_admin {
+        return Err((StatusCode::FORBIDDEN, "需要管理员权限".into()));
+    }
+    Ok(())
+}
+
+

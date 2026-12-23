@@ -35,7 +35,6 @@
     {
       "type": "table",
       "props": {
-        "items": "${items ?? []}",
         "rowKey": "seq",
         "pagination": false,
         "density": "compact",

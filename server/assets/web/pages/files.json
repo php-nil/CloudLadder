@@ -44,8 +44,15 @@
           }
         },
         {
-          "type": "link",
-          "props": { "text": "大文件上传", "href": "{{CLD_BASE}}/web/upload.html", "color": "primary" }
+          "type": "button",
+          "props": { "text": "大文件上传", "variant": "text", "size": "small", "color": "primary", "prependIcon": "mdi-cloud-upload", "density": "compact" },
+          "onEvent": {
+            "click": {
+              "actions": [
+                { "type": "navigate", "props": { "path": "/upload", "query": { "path": "${path}" } } }
+              ]
+            }
+          }
         },
         {
           "type": "button",
@@ -128,7 +135,6 @@
     {
       "type": "table",
       "props": {
-        "items": "${items ?? []}",
         "rowKey": "path",
         "pagination": false,
         "density": "compact",
@@ -223,7 +229,7 @@
             "onEvent": {
               "click": {
                 "actions": [
-                  { "type": "custom", "props": { "name": "openPage", "args": { "url": "{{CLD_BASE}}/web/versions.html?path=${enc(record.path)}" } } }
+                  { "type": "navigate", "props": { "path": "/versions", "query": { "path": "${record.path}" } } }
                 ]
               }
             }

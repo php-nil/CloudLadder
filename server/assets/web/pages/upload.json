@@ -1,0 +1,289 @@
+{
+  "type": "page",
+  "id": "uploadPage",
+  "source": {
+    "method": "GET",
+    "url": "{{CLD_BASE}}/api/uploads"
+  },
+  "props": {
+    "title": "大文件上传",
+    "subtitle": "分片上传到服务端上传会话，断网 / 刷新后可按已上传分片继续；完成后一次性原子合并为文件（保留历史版本）",
+    "maxWidth": 1200
+  },
+  "body": [
+    {
+      "type": "flex",
+      "props": { "align": "center", "gap": 8, "wrap": true },
+      "body": [
+        {
+          "type": "button",
+          "props": { "text": "返回文件列表", "variant": "text", "size": "small", "prependIcon": "mdi-arrow-left", "density": "compact" },
+          "onEvent": {
+            "click": {
+              "actions": [
+                { "type": "navigate", "props": { "path": "/", "query": { "path": "${parentPath($route.query.path ?? '/')}" } } }
+              ]
+            }
+          }
+        },
+        {
+          "type": "button",
+          "props": { "text": "刷新会话列表", "variant": "text", "size": "small", "prependIcon": "mdi-cached", "density": "compact" },
+          "onEvent": {
+            "click": {
+              "actions": [
+                { "type": "invoke", "props": { "component": "uploadPage", "command": "reload" } }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "form",
+      "id": "upForm",
+      "props": {
+        "initialValues": {
+          "pickedFile": null,
+          "chunkSize": "4194304",
+          "target": "",
+          "uploading": false,
+          "upPercent": 0,
+          "upText": "",
+          "upErr": ""
+        }
+      },
+      "body": [
+        {
+          "type": "card",
+          "props": { "variant": "outlined", "density": "compact", "noMargin": true },
+          "body": [
+            {
+              "type": "text",
+              "props": { "text": "新建上传", "weight": "bold", "size": "medium" },
+              "style": { "marginBottom": "8px" }
+            },
+            {
+              "type": "flex",
+              "props": { "align": "start", "gap": 10, "wrap": true },
+              "body": [
+                {
+                  "type": "file",
+                  "props": {
+                    "name": "pickedFile",
+                    "label": "选择文件",
+                    "density": "compact",
+                    "hint": "选择后点击「开始上传」，按分片大小依次上传"
+                  },
+                  "style": { "flex": "1 1 280px", "minWidth": "240px" }
+                },
+                {
+                  "type": "select",
+                  "data": {
+                    "items": [
+                      { "label": "分片 1 MB", "value": "1048576" },
+                      { "label": "分片 4 MB", "value": "4194304" },
+                      { "label": "分片 8 MB", "value": "8388608" }
+                    ]
+                  },
+                  "props": {
+                    "name": "chunkSize",
+                    "label": "分片大小",
+                    "density": "compact",
+                    "disabledOn": "${!!uploading}"
+                  },
+                  "style": { "flex": "0 1 180px" }
+                }
+              ]
+            },
+            {
+              "type": "flex",
+              "props": { "align": "center", "gap": 8, "wrap": true },
+              "style": { "marginTop": "8px" },
+              "body": [
+                {
+                  "type": "input-text",
+                  "props": {
+                    "name": "target",
+                    "label": "目标路径（含文件名，留空 = /原文件名）",
+                    "placeholder": "例如：/docs/report.bin",
+                    "density": "compact",
+                    "disabledOn": "${!!uploading}"
+                  },
+                  "style": { "flex": "1 1 300px", "maxWidth": "520px" }
+                },
+                {
+                  "type": "button",
+                  "className": "cld-up-start",
+                  "props": {
+                    "text": "开始上传",
+                    "color": "primary",
+                    "variant": "tonal",
+                    "size": "small",
+                    "prependIcon": "mdi-cloud-upload",
+                    "density": "compact",
+                    "disabledOn": "${!!uploading}"
+                  },
+                  "onEvent": {
+                    "click": {
+                      "actions": [
+                        { "type": "custom", "props": { "name": "upStart" } },
+                        { "type": "invoke", "props": { "component": "uploadPage", "command": "reload" } }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "type": "button",
+                  "className": "cld-up-abort",
+                  "visibleOn": "${!!uploading}",
+                  "props": {
+                    "text": "取消当前上传",
+                    "color": "error",
+                    "variant": "outlined",
+                    "size": "small",
+                    "prependIcon": "mdi-close",
+                    "density": "compact"
+                  },
+                  "onEvent": {
+                    "click": {
+                      "actions": [
+                        { "type": "custom", "props": { "name": "upAbort" } }
+                      ]
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "type": "flex",
+              "className": "cld-up-progress",
+              "visibleOn": "${uploading || upPercent > 0}",
+              "props": { "align": "center", "gap": 10, "wrap": true },
+              "style": { "marginTop": "10px" },
+              "body": [
+                {
+                  "type": "progress",
+                  "props": {
+                    "modelValue": "${upPercent}",
+                    "height": 8,
+                    "color": "primary",
+                    "roundedBar": true,
+                    "ariaLabel": "当前上传进度"
+                  },
+                  "style": { "flex": "0 1 220px", "minWidth": "160px" }
+                },
+                {
+                  "type": "text",
+                  "className": "cld-up-text",
+                  "props": { "text": "${upText}", "size": "small", "color": "medium-emphasis" }
+                }
+              ]
+            },
+            {
+              "type": "alert",
+              "visibleOn": "${!!upErr}",
+              "props": {
+                "type": "error",
+                "variant": "tonal",
+                "density": "compact",
+                "noMargin": true,
+                "text": "${upErr}"
+              },
+              "style": { "marginTop": "10px" }
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "props": { "text": "未完成的上传会话（可续传）", "weight": "bold", "size": "medium" },
+          "style": { "marginTop": "18px", "marginBottom": "6px" }
+        },
+        {
+          "type": "table",
+          "props": {
+            "rowKey": "id",
+            "pagination": false,
+            "density": "compact",
+            "emptyText": "没有未完成的上传会话",
+            "actionsLabel": "操作",
+            "columns": [
+              { "key": "path", "label": "目标路径" },
+              {
+                "key": "received_bytes",
+                "label": "进度",
+                "width": 240,
+                "body": { "type": "text", "props": { "text": "${uploadText(record)}", "size": "small" } }
+              },
+              {
+                "key": "uploaded_count",
+                "label": "分片",
+                "width": 100,
+                "body": { "type": "text", "props": { "text": "${record.uploaded_count} / ${record.chunk_count}", "size": "small" } }
+              }
+            ]
+          },
+          "content": {
+            "rowActions": [
+              {
+                "type": "button",
+                "className": "cld-up-resume",
+                "props": {
+                  "text": "选择原文件续传",
+                  "variant": "tonal",
+                  "size": "small",
+                  "color": "primary",
+                  "prependIcon": "mdi-cached",
+                  "density": "compact",
+                  "disabledOn": "${!!uploading}"
+                },
+                "onEvent": {
+                  "click": {
+                    "actions": [
+                      { "type": "custom", "props": { "name": "upResume", "args": { "session": "${record}" } } },
+                      { "type": "invoke", "props": { "component": "uploadPage", "command": "reload" } }
+                    ]
+                  }
+                }
+              },
+              {
+                "type": "button",
+                "props": {
+                  "text": "取消",
+                  "variant": "text",
+                  "size": "small",
+                  "color": "error",
+                  "density": "compact"
+                },
+                "onEvent": {
+                  "click": {
+                    "actions": [
+                      {
+                        "type": "confirm",
+                        "props": {
+                          "title": "取消上传会话",
+                          "content": "确定取消「${record.path}」的上传会话？已上传的分片会被删除。",
+                          "confirmText": "取消上传",
+                          "cancelText": "保留",
+                          "color": "error"
+                        }
+                      },
+                      {
+                        "type": "request",
+                        "props": {
+                          "api": { "method": "DELETE", "url": "{{CLD_BASE}}/api/uploads/${record.id}" },
+                          "messages": { "success": "已取消上传会话", "error": "取消失败" }
+                        }
+                      },
+                      { "type": "invoke", "props": { "component": "uploadPage", "command": "reload" } }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

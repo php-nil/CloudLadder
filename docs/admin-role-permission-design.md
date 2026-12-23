@@ -13,7 +13,7 @@
 | 鉴权构建 | `Store::auth_accounts()`：管理员固定注入 `/` rw；普通用户仅当 `perms` 非空时加入账号，逐条 `add_rule(path, perm)` 构建 `AccessPaths`（每个用户一棵权限树），再交给 `AccessControl` 热更新。 |
 | 权限语义 | `AccessPaths::resolve_from` 逐级匹配：**未命中的目录继承最近祖先规则；命中子路径规则则覆盖祖先（更具体优先，可收紧也可放宽）**；中间节点为 index-only 索引入口；没有任何命中规则即不可访问（ReadOnly 以下视为无权）。 |
 | 运行期 | 任何账号/权限写操作后 `refresh_auth(server)` 重建 `AccessControl`，已登录会话立即生效（无需重登）。 |
-| 管理入口 | `server/assets/web/pages/admin-users.json`：新建/编辑用户对话框内用 `textarea` 填写 `perms_text`（每行 `/路径:ro` 或 `/路径:rw`）；后端 `api.rs::parse_perms_text` → `validate_perms` → `normalize_perm_path`。 |
+| 管理入口 | `server/assets/web/pages/admin-users.json`：新建/编辑用户对话框内用 `textarea` 填写 `perms_text`（每行 `/路径:ro` 或 `/路径:rw`）；后端 `api/users.rs::parse_perms_text` → `validate_perms` → `normalize_perm_path`。 |
 | 列表展示 | 用户表“目录权限”列显示 `permSummary` 拼接文本（`/docs · 只读　/newdir · 读写`）。 |
 
 ### 1.2 痛点诊断
@@ -300,7 +300,7 @@ CREATE INDEX IF NOT EXISTS idx_user_roles_role ON user_roles(role_id);
 ## 10. 附录
 
 - **交互原型**：`docs/prototypes/admin-role-permission.html`（无外部依赖；演示数据：系统管理员、普通成员、财务部、研发团队、只读访客 5 个角色与 7 位用户；覆盖新建/编辑角色、目录选择器多选与搜索、手动输入校验、子路径覆盖提示、成员双列移动、实时有效权限预览与目录测试器、新建/编辑用户、删除角色影响确认等）。
-- **现有代码索引**：`server/src/store.rs`（`users/perms/auth_accounts/SCHEMA_VERSION`）、`server/src/api.rs`（`user_json/resolve_role/resolve_update_perms/parse_perms_text/validate_perms`）、`server/src/auth.rs`（`AccessPaths/AccessPerm/guard`）、`server/assets/web/pages/admin-users.json`、`server/assets/web/app.js`、`tests/ui/ui_test_flows.mjs`。
+- **现有代码索引**：`server/src/store/`（`users.rs` 的 `users/perms/auth_accounts`、`schema.rs` 的 `SCHEMA_VERSION`）、`server/src/api/users.rs`（`user_json/resolve_role/resolve_update_perms/parse_perms_text/validate_perms`）与 `api/roles.rs`、`server/src/auth.rs`（`AccessPaths/AccessPerm/guard`）、`server/assets/web/pages/admin-users.json`、`server/assets/web/app.js`、`tests/ui/ui_test_flows.mjs`。
 - **语义测试向量（建议直接转成单测）**：
   1. 规则 `/a ro` + `/a/b rw` → `/a/b` 读写、`/a/b/c` 读写（继承子规则）、`/a` 只读、`/x` 不可访问；
   2. 角色1 `/a rw` + 角色2 `/a ro` → `/a` 读写（同路径取宽，来源两条）；
@@ -313,5 +313,15 @@ CREATE INDEX IF NOT EXISTS idx_user_roles_role ON user_roles(role_id);
 按 §9 落地 P1–P3（多角色并集、个人附加 `perms` 保留折叠、无 deny、删角色零角色转 member、系统角色保护、手动输入前端校验/后端仅格式、审计 `log::info!`）：
 
 - P1 `store.rs`：schema v4（`roles`/`role_perms`/`user_roles`，v3 幂等迁移，`users.is_admin` 同步）；`effective_perms`（同路径 `rw>ro`，来源 `role:<id>`/`direct`）；管理员/零角色/系统角色保护与删除兜底；单测。
-- P2 `api.rs`：`/admin/roles*`、`/admin/dirs`、用户 `role_ids`/`roles`/`effective_perms` 与旧字段兼容，写后统一 `refresh_auth`；集成测试 `server/tests/rbac_api.rs`；不存在 404、重名 409、校验 400。
+- P2 `api/roles.rs` 与 `api/users.rs`：`/admin/roles*`、`/admin/dirs`、用户 `role_ids`/`roles`/`effective_perms` 与旧字段兼容，写后统一 `refresh_auth`；集成测试 `server/tests/rbac_api.rs`；不存在 404、重名 409、校验 400。
 - P3 Web：`rbac.js`（`window.CldRbac` + 内联渲染器 `cld:rbac`，经 `embed.renderers` 注入；`roles.json`/`admin-users.json` 为 `page` + `cld:rbac` 节点）、`rbac.css`、`app.js` 路由 `/roles`「角色与权限」与 `/users`「用户管理」、`web.rs` 分发；`ui_test*.mjs` 重写并通过。
+
+### 后续演进（2026-12-22，Budding 1.9.8 同步）
+
+- 上游 Budding 升级到 **1.9.8** 后，`tree-view`、`transfer`、`checkbox` 编组、`dialog/drawer` 的 `data` 深度求值与 `successMessage/onSuccess/onError`、`copy`、`confirm`、`onEvent.submit` 等能力已可完整表达角色页/用户页，§7 中"手写 DOM / 独立 HTML 页"的方案 B 已废弃：
+  - `roles.json`、`admin-users.json` 改为纯 Budding 声明式 Schema（`pages/roles.json`、`pages/admin-users.json`，由内嵌 1.9.8 运行时渲染）；
+  - `rbac.js` 删去约 1700 行手写 DOM/渲染器实现，只保留 `window.CldRbac.helpers`（纯计算：`effectivePerms` 合并预览、`previewChips/Sources`、`testerResult`、角色/用户校验等）与一个自定义动作 `rbacManualAdd`（手动路径先格式校验再 `GET /api/admin/dirs?path=...` 确认存在）；
+  - `rbac.css` 从 306 行精简为十几个 `.cld-*` 钩子类；`app.js` 不再注册 `cld:rbac` 内联渲染器，改为注入 `helpers` 与 `actions`；
+  - 目录选择器改用 `GET /api/admin/dirs?recursive=1` 一次取整树（`tree-view` 无声明式懒加载）；
+  - CDP 测试（`tests/ui/ui_test_flows.mjs`）改为按 `.v-overlay--active` / `.cld-*` 钩子驱动新交互并覆盖成员穿梭框回填、复制/删除角色、最后管理员保护等。
+- 上游缺口与宿主适配见 `docs/changes/2026-12-22.md`（如 `file.uploadApi` 不支持分片/进度、表达式沙箱无数组 `.join/.map`、`setValue` 数组字面量被字符串化、`api` 对象内写 `successMessage` 不生效、非安全上下文 `navigator.clipboard` 不可用等）。

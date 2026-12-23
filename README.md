@@ -20,16 +20,16 @@
 ```
 dufs/
 ├─ server/                             # 唯一服务端（Rust，fork 自 dufs v0.47）
-│  ├─ src/api.rs                       # /.cld/api/* JSON API（登录、文件、角色与权限、用户、日志）
-│  ├─ src/m2_api.rs                    # M2 接口：回收站/历史版本/共享链接/分块上传/配额/设备/会话/变更
+│  ├─ src/api/                         # /.cld/api/* JSON API：mod 入口分发 + users/roles/files/admin 按域拆分
+│  ├─ src/m2_api/                      # M2 接口（按域拆分）：mod 分发 + recycle/versions/shares/uploads/quotas/devices/changes
 │  ├─ src/share.rs                     # 公开共享链接路由 /.cld/share/<token>[/<subpath>]
 │  ├─ src/web.rs                       # /.cld/web/* 内置 Budding 前端资源
 │  ├─ src/routes.rs                    # 路由与 /.cld 保留命名空间单一事实源（public_url 含 path_prefix）
 │  ├─ src/session.rs                   # Cookie / Bearer / Basic 会话解析（设备令牌可作 Basic 密码）
 │  ├─ src/fs_path.rs                   # WebDAV 与 API 共用的文件路径解析与越界防护
 │  ├─ src/data_layout.rs               # M2 数据目录（data-dir）：默认位置、子目录初始化与隔离自检
-│  ├─ src/file_service.rs              # 共享文件服务层：原子写入/版本/回收站/配额/归属/变更日志统一出口
-│  ├─ src/store.rs                     # SQLite：users/perms/sessions/logs/meta + M2 + RBAC 表（schema v6，含 objects/blob_refs；单写连接 + 只读池）
+│  ├─ src/file_service/                # 共享文件服务层：file_service.rs（写入/版本/回收站/配额/变更）+ objects.rs（CAS 对象库）+ maintenance.rs（维护）
+│  ├─ src/store/                       # SQLite 存储层（按域拆分目录）：mod.rs 连接/缓存/指标 + schema/users/roles/sessions/logs/versions/objects/recycle/shares/uploads/quotas/devices/changes（schema v6，含 objects/blob_refs；单写连接 + 只读池）
 │  ├─ src/auth.rs                      # 原 dufs 鉴权 + AuthHandle（可热更新）+ access_for_user（auth_digest.rs 为 HTTP 认证原语）
 │  ├─ src/server.rs                    # 请求入口/日志/CORS、路由与方法分发、鉴权衔接
 │  ├─ src/dav.rs                       # WebDAV/文件方法（上传下载、Range、PROPFIND、COPY/MOVE/LOCK 等）
@@ -38,7 +38,7 @@ dufs/
 │  ├─ src/smb/                         # 可选内嵌 SMB 网关（config [smb] 默认关闭）：proto/ntlm/info/conn
 │  ├─ src/main.rs                      # 初始化 DB、默认管理员、build_access_control
 │  ├─ tests/rbac_api.rs                # RBAC 集成测试（角色/权限 API 与 WebDAV 热生效）
-│  └─ assets/web/                      # Budding 运行时 + app.js + rbac.js/css + pages/*.json（登录/文件/概览/RBAC/用户/日志等）+ versions.html / upload.html
+│  └─ assets/web/                      # Budding 1.9.8 运行时 + app.js + rbac.js（helpers/动作）/css + pages/*.json（登录/文件/概览/角色/用户/日志/历史版本/上传等）
 ├─ clients/                            # 多客户端：每个子目录自包含、独立依赖与构建（见 clients/README.md）
 │  ├─ windows-winfsp/                  # Windows 挂载客户端（cld.exe）
 │  │  ├─ src/main.rs                   # 单实例、启动流程、--setup / --autostart
@@ -118,7 +118,7 @@ log-file = "cld-server.log"
 
 - 配置文件优先级：`-c/--config <file>`（或 `DUFS_CONFIG`）> 程序目录下的 `config.toml`；不存在时退回默认值 / 命令行参数。命令行参数 / `DUFS_*` 环境变量覆盖配置文件同名项。
 - `config.toml` 中的相对路径（`serve-path`、`db`、`log-file`、`tls-cert`、`tls-key`）相对于 `config.toml` 所在目录解析；`db` 缺省时数据库也放同目录。完整配置项见 `server/config.toml.example`；未知配置项或写错位置（如把 `sort` 写在顶层而非 `[set]` 下）直接报错。
-- M2 已全部实现（详见 `docs/m2-features.md`）：数据目录 `data-dir`（`versions/`、`recycle/`、`uploads/`、`objects/`）与 `[retention]`；WebDAV 与 `/.cld/api/files/*` 统一经 `FileService` 原子写入/版本/回收站/配额/变更日志；含回收站、历史版本、共享链接、分块续传、配额（507）、设备凭据/会话、变更日志接口与对应 Web 页（`versions.html`、`upload.html`）。
+- M2 已全部实现（详见 `docs/m2-features.md`）：数据目录 `data-dir`（`versions/`、`recycle/`、`uploads/`、`objects/`）与 `[retention]`；WebDAV 与 `/.cld/api/files/*` 统一经 `FileService` 原子写入/版本/回收站/配额/变更日志；含回收站、历史版本、共享链接、分块续传、配额（507）、设备凭据/会话、变更日志接口与对应 Web 页（`pages/versions.json`、`pages/upload.json`，经 hash 路由 `#/versions`、`#/upload` 进入）。
 - RBAC 已实现（schema v4，见 `docs/admin-role-permission-design.md` §11）：内置「系统管理员」「普通成员」+ 自定义角色，多角色并集（同路径 `rw > ro`，子路径优先），`users.perms` 为个人附加权限；Web 有「角色与权限」「用户管理」页。Windows 客户端接入 M2 排入 M3。
 - 数据层与版本存储（schema v5/v6，见 `docs/nas-expansion-feasibility.md`）：历史版本用 `data-dir/objects/` CAS 对象库；`Store` 单写+只读池、热路径 DB 走 `Store::blocking`、鉴权短 TTL 缓存、访问日志异步批量、`[storage]` PRAGMA 配置；`[retention]` 日志/变更保留 90 天、每小时维护与游标过期重扫；指标 `GET /.cld/api/admin/metrics`，压测 `tests/bench-http.py`。
 - 仍兼容原有 YAML 配置（`-c config.yaml`，解析规则不变）。
@@ -218,19 +218,20 @@ cld-cli logout                                                              # �
 | `/.cld/web/pages/login.json` | 登录页（POST `/.cld/api/login`，成功后重新挂载应用） |
 | `/.cld/web/pages/files.json` | 文件管理：面包屑、上传、新建文件夹、重命名、删除 |
 | `/.cld/web/pages/admin-overview.json` | 管理员概览：统计卡片、我的权限、快捷入口 |
-| `/.cld/web/pages/roles.json` | 角色与权限：权限编辑/目录树/成员/复制删除（`cld:rbac`） |
+| `/.cld/web/pages/roles.json` | 角色与权限：权限编辑/目录树多选/成员穿梭框/复制删除（Budding 1.9.8 声明式 Schema） |
 | `/.cld/web/pages/admin-users.json` | 用户管理：列表/新建/编辑（多角色/改密/附加权限）/删除 |
-| `/.cld/web/rbac.js` + `rbac.css` | 角色与权限原生模块（`window.CldRbac`，内联 Budding 渲染器 `cld:rbac`），供角色页与用户页共用 |
+| `/.cld/web/rbac.js` + `rbac.css` | 角色页/用户页共用的纯计算 `helpers`（有效权限合并、预览、校验、测试器）与 `rbacManualAdd` 自定义动作；`rbac.css` 仅少量 `.cld-*` 钩子类 |
 | `/.cld/web/pages/recycle.json` | 回收站：列表、恢复（冲突可选覆盖）、彻底删除、清空 |
 | `/.cld/web/pages/shares.json` | 共享链接：创建（路径/权限/提取码/有效期/次数）、列表与撤销 |
 | `/.cld/web/pages/devices.json` | 设备与安全：设备令牌列表/新建/吊销、登录会话列表与退出 |
 | `/.cld/web/pages/quotas.json` | 容量配额（管理员）：按用户/目录设上限、查看用量 |
 | `/.cld/web/pages/changes.json` | 变更日志（管理员）：按游标查看变更记录 |
 | `/.cld/web/pages/admin-logs.json` | 操作日志：分页表格（`page` / `pageSize`），按用户、方法筛选 |
-| `/.cld/web/versions.html` | 历史版本独立页（`?path=/a/b`），由文件列表行操作「历史版本」跳转 |
-| `/.cld/web/upload.html` | 大文件分块上传页，由文件列表工具栏「大文件上传」进入 |
+| `/.cld/web/pages/versions.json` | 历史版本页（路由 `#/versions?path=/a/b`）：查看/恢复版本，由文件列表行操作「历史版本」进入 |
+| `/.cld/web/pages/upload.json` | 大文件分块上传页（路由 `#/upload`）：表单 + 进度 + 未完成会话续传/取消；分片上传与进度由 `app.js` 自定义动作 `upStart/upAbort/upResume` 完成，由文件列表工具栏「大文件上传」进入 |
 
-- 普通用户页签：「文件」「共享链接」「回收站」「设备与安全」；管理员另有「概览」「角色与权限」「用户管理」「操作日志」「容量配额」「变更日志」。
+- 普通用户页签：「文件」「共享链接」「回收站」「设备与安全」；管理员另有「概览」「角色与权限」「用户管理」「操作日志」「容量配额」「变更日志」；`/versions`、`/upload` 为隐藏路由（不进侧栏，可由文件列表进入，标题「历史版本」「大文件上传」显示在页签上）。
+- 运行时版本：内嵌 Budding **1.9.8**（`budding.js/css/icons/woff2` 同批更新，`web.rs` 对 `budding.*` 与 `pages/*.json` 均发 `no-cache` 避免升级错配）；全部页面为 Budding 声明式组件/动作（`dialog`/`drawer`/`form`/`tree-view`/`transfer`/`checkbox`/`table`/`confirm`/`copy` 等），不再使用 `window.prompt/alert` 或独立 HTML 页。上游缺口与宿主适配见 `docs/changes/2026-12-22.md`。
 - 登录态：`POST /.cld/api/login` 成功后下发 `cld_sid` HttpOnly Cookie（7 天），同时支持 `Authorization: Bearer <token>`；文件下载直接走原路径（会话 Cookie 或 Basic 均可）。
 
 ### 服务端 JSON API 摘要（前缀 `/.cld/api`）
@@ -269,7 +270,7 @@ M2 接口（回收站、历史版本、共享、分块上传、配额、设备�
 ## 四、实现要点
 
 - **鉴权热更新**：`AuthHandle(ArcSwap<AccessControl>)` 包装原 dufs 的 `AccessControl`；账号/权限变更后由 `store.auth_accounts()` 取出结构化账号，经 `AccessControl::from_accounts` 直接重建并原子替换，无需重启服务（`--auth` 文本解析仅保留 CLI 兼容）。
-- **会话解析**：`server/src/session.rs` 统一解析 Cookie `cld_sid` / Bearer（网页会话与设备令牌）；显式 `Authorization` 优先于 Cookie，显式 Bearer/Basic 校验失败时不回退 Cookie；WebDAV 的 Basic 密码位也可使用设备令牌 `cld_...`。任务本地变量 `REQ_USER` 把登录用户带到请求日志里。
+- **会话解析**：`server/src/session.rs` 统一解析 Cookie `cld_sid` / Bearer（网页会话与设备令牌）；显式 `Authorization` 优先于 Cookie，显式 Bearer/Basic 校验失败时不回退 Cookie；WebDAV 的 Basic 密码位也可使用设备令牌 `cld_...`。请求处理器 `handle()` 显式返回 `(Response, Option<用户名>)`，由 `call()` 记录访问日志（不使用任务本地变量）。
 - **Web 与 API 拦截**：`/.cld/{web,api,share,health,ext}` 在鉴权前按 `server/src/routes.rs` 统一分发；浏览器访问根 `/`（`Accept` 含 `text/html`）直接 200 返回内置 Web，访问其它目录（`Accept: text/html`）302 到 `/#/?path=/目录`；保留命名空间多余尾斜杠 308 去斜杠（`/.cld`、`/.cld/web/` 仍 302 到 `/`），`/favicon.ico` 302 到 `/.cld/web/favicon.ico`。
 - **客户端免登录**：本地代理为每个转发到服务端的请求注入 Basic 认证头，因此服务端所有页面、接口与下载在浏览器中都已是登录状态；服务端会话 Cookie 也原样透传。
 - **WinFsp 挂载**：客户端内嵌自有 WinFsp 文件系统（`clients/windows-winfsp/src/fs.rs`），可挂载为盘符或目录挂载点，用标准 WebDAV 完成 `PROPFIND / GET / PUT / MKCOL / DELETE / MOVE`；文件打开时载入内存、关闭时整文件写回（M1 取舍），PROPFIND/GET 走短 TTL 缓存（`src/cache.rs`）；每个挂载运行在独立线程与独立 tokio runtime 中，回调经 `catch_unwind` 防护；挂载管理器负责启动、失败重试与守护。

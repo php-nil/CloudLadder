@@ -1,6 +1,10 @@
 {
   "type": "page",
   "id": "usersPage",
+  "source": {
+    "method": "GET",
+    "url": "{{CLD_BASE}}/api/admin/users"
+  },
   "props": {
     "title": "用户管理",
     "subtitle": "为用户分配角色并管理个人附加权限；保存后权限立即生效",
@@ -8,10 +12,1603 @@
   },
   "body": [
     {
-      "type": "cld:rbac",
+      "type": "flex",
       "props": {
-        "view": "users"
-      }
+        "align": "center",
+        "gap": 8,
+        "wrap": true
+      },
+      "body": [
+        {
+          "type": "button",
+          "props": {
+            "text": "刷新",
+            "variant": "text",
+            "size": "small",
+            "prependIcon": "mdi-cached",
+            "density": "compact"
+          },
+          "onEvent": {
+            "click": {
+              "actions": [
+                {
+                  "type": "invoke",
+                  "props": {
+                    "component": "usersPage",
+                    "command": "reload"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "button",
+          "props": {
+            "text": "新建用户",
+            "color": "primary",
+            "variant": "tonal",
+            "size": "small",
+            "prependIcon": "mdi-plus",
+            "density": "compact"
+          },
+          "className": "cld-btn-new-user",
+          "action": {
+            "type": "dialog",
+            "props": {
+              "title": "新建用户",
+              "width": 660,
+              "data": {}
+            },
+            "content": {
+              "body": [
+                {
+                  "type": "flex",
+                  "props": {
+                    "direction": "column",
+                    "gap": 10
+                  },
+                  "source": {
+                    "method": "GET",
+                    "url": "{{CLD_BASE}}/api/admin/roles",
+                    "write": {
+                      "keys": [
+                        "roles"
+                      ],
+                      "rename": {
+                        "items": "roles"
+                      }
+                    }
+                  },
+                  "body": [
+                    {
+                      "type": "flex",
+                      "props": {
+                        "direction": "column",
+                        "gap": 10
+                      },
+                      "source": {
+                        "method": "GET",
+                        "url": "{{CLD_BASE}}/api/admin/dirs?recursive=1",
+                        "write": {
+                          "keys": [
+                            "dirTree"
+                          ],
+                          "rename": {
+                            "children": "dirTree"
+                          }
+                        }
+                      },
+                      "body": [
+                        {
+                          "type": "text",
+                          "visibleOn": "${roles === undefined || dirTree === undefined}",
+                          "props": {
+                            "text": "正在加载角色与目录数据…",
+                            "size": "small",
+                            "color": "medium-emphasis"
+                          }
+                        },
+                        {
+                          "type": "form",
+                          "id": "userForm",
+                          "visibleOn": "${roles !== undefined && dirTree !== undefined}",
+                          "props": {
+                            "initialValues": {
+                              "username": "",
+                              "password": "",
+                              "roleIds": "${defaultRoleIds(roles)}",
+                              "testPath": "/"
+                            },
+                            "api": {
+                              "method": "POST",
+                              "url": "{{CLD_BASE}}/api/admin/users",
+                              "data": {
+                                "username": "${username}",
+                                "password": "${password}",
+                                "role_ids": "${sortRoleIds(roleIds, roles)}"
+                              }
+                            },
+                            "successMessage": "已创建用户「${username}」并分配 ${roleIds.length} 个角色",
+                            "onSuccess": [
+                              {
+                                "type": "invoke",
+                                "props": {
+                                  "component": "usersPage",
+                                  "command": "reload"
+                                }
+                              },
+                              {
+                                "type": "close"
+                              }
+                            ],
+                            "onError": [
+                              {
+                                "type": "setErrors",
+                                "props": {
+                                  "errors": {
+                                    "__form__": "${rbacErrText(error)}"
+                                  }
+                                }
+                              }
+                            ]
+                          },
+                          "body": [
+                            {
+                              "type": "input-text",
+                              "props": {
+                                "name": "username",
+                                "label": "用户名",
+                                "placeholder": "例如：李娜",
+                                "autocomplete": "off",
+                                "maxlength": 32,
+                                "rules": {
+                                  "required": true,
+                                  "minLength": 2,
+                                  "pattern": "^[^:@]+$",
+                                  "messages": {
+                                    "required": "请输入用户名",
+                                    "minLength": "用户名至少 2 个字符",
+                                    "pattern": "用户名不能包含 : 或 @"
+                                  }
+                                }
+                              }
+                            },
+                            {
+                              "type": "input-text",
+                              "props": {
+                                "name": "password",
+                                "type": "password",
+                                "label": "初始密码",
+                                "placeholder": "至少 4 位",
+                                "autocomplete": "new-password",
+                                "rules": {
+                                  "required": true,
+                                  "minLength": 4,
+                                  "messages": {
+                                    "required": "请输入初始密码",
+                                    "minLength": "密码至少 4 位"
+                                  }
+                                }
+                              }
+                            },
+                            {
+                              "type": "checkbox",
+                              "dataExp": {
+                                "items": "${roleItems(roles)}"
+                              },
+                              "props": {
+                                "name": "roleIds",
+                                "label": "分配角色（可多选）",
+                                "density": "compact",
+                                "color": "primary",
+                                "rules": {
+                                  "validator": "${validateUserRoles(value, null, allUsers, roles)}"
+                                }
+                              }
+                            },
+                            {
+                              "type": "card",
+                              "className": "cld-preview-card",
+                              "props": {
+                                "variant": "tonal",
+                                "density": "compact",
+                                "noMargin": true
+                              },
+                              "body": [
+                                {
+                                  "type": "text",
+                                  "props": {
+                                    "text": "该用户预计获得的目录权限（合并后）",
+                                    "size": "small",
+                                    "weight": "medium"
+                                  }
+                                },
+                                {
+                                  "type": "flex",
+                                  "props": {
+                                    "align": "center",
+                                    "gap": 4,
+                                    "wrap": true
+                                  },
+                                  "body": [
+                                    {
+                                      "type": "each",
+                                      "dataExp": {
+                                        "items": "${previewChips(roles, roleIds, emptyList())}"
+                                      },
+                                      "props": {
+                                        "itemName": "e",
+                                        "itemKey": "path"
+                                      },
+                                      "body": [
+                                        {
+                                          "type": "chip",
+                                          "props": {
+                                            "text": "${e.path} · ${permLabel(e.perm)}",
+                                            "size": "small",
+                                            "variant": "tonal",
+                                            "color": "${e.perm === 'rw' ? 'primary' : 'default'}"
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  ],
+                                  "className": "cld-preview-chips"
+                                },
+                                {
+                                  "type": "text",
+                                  "visibleOn": "${previewChips(roles, roleIds, emptyList()).length === 0}",
+                                  "props": {
+                                    "text": "无目录访问权限",
+                                    "size": "small",
+                                    "color": "medium-emphasis"
+                                  }
+                                },
+                                {
+                                  "type": "each",
+                                  "dataExp": {
+                                    "items": "${previewSources(roles, roleIds, emptyList())}"
+                                  },
+                                  "props": {
+                                    "itemName": "line"
+                                  },
+                                  "body": [
+                                    {
+                                      "type": "text",
+                                      "props": {
+                                        "text": "${line}",
+                                        "size": "small",
+                                        "color": "medium-emphasis"
+                                      }
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "flex",
+                                  "props": {
+                                    "align": "center",
+                                    "gap": 10,
+                                    "wrap": true
+                                  },
+                                  "body": [
+                                    {
+                                      "type": "select",
+                                      "dataExp": {
+                                        "items": "${dirOptions(dirTree)}"
+                                      },
+                                      "props": {
+                                        "name": "testPath",
+                                        "label": "验证目录",
+                                        "density": "compact",
+                                        "hideDetails": true
+                                      },
+                                      "style": {
+                                        "flex": "0 1 240px",
+                                        "minWidth": "180px"
+                                      }
+                                    },
+                                    {
+                                      "type": "text",
+                                      "props": {
+                                        "text": "${testerResult(roles, roleIds, emptyList(), testPath)}",
+                                        "size": "small",
+                                        "color": "medium-emphasis",
+                                        "className": "cld-tester-result"
+                                      }
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "text",
+                                  "props": {
+                                    "text": "规则：多个角色权限取并集；同一目录同时为只读与读写时取读写；更具体的子目录规则优先于上级目录。",
+                                    "size": "small",
+                                    "color": "medium-emphasis"
+                                  }
+                                }
+                              ]
+                            },
+                            {
+                              "type": "each",
+                              "dataExp": {
+                                "items": "${roles}"
+                              },
+                              "props": {
+                                "itemName": "r",
+                                "itemKey": "id"
+                              },
+                              "body": [
+                                {
+                                  "type": "text",
+                                  "props": {
+                                    "text": "${roleSummaryLine(r)}",
+                                    "size": "small",
+                                    "color": "medium-emphasis"
+                                  }
+                                }
+                              ]
+                            }
+                          ],
+                          "content": {
+                            "actions": [
+                              {
+                                "type": "button",
+                                "props": {
+                                  "text": "取消",
+                                  "variant": "outlined"
+                                },
+                                "action": {
+                                  "type": "close"
+                                }
+                              },
+                              {
+                                "type": "button",
+                                "props": {
+                                  "text": "创建用户",
+                                  "color": "primary"
+                                },
+                                "id": "newUserCreate",
+                                "action": {
+                                  "type": "submit"
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "text",
+          "props": {
+            "text": "",
+            "size": "small"
+          },
+          "style": {
+            "flex": "1 1 auto"
+          }
+        },
+        {
+          "type": "text",
+          "props": {
+            "text": "共 ${items ? items.length : 0} 位用户",
+            "size": "small",
+            "color": "medium-emphasis",
+            "className": "cld-users-stats"
+          }
+        }
+      ]
+    },
+    {
+      "type": "form",
+      "id": "userSearchForm",
+      "props": {
+        "initialValues": {
+          "q": ""
+        }
+      },
+      "content": {
+        "actions": []
+      },
+      "body": [
+        {
+          "type": "flex",
+          "props": {
+            "align": "center",
+            "gap": 8,
+            "wrap": true
+          },
+          "body": [
+            {
+              "type": "icon",
+              "props": {
+                "icon": "mdi-magnify",
+                "color": "medium-emphasis",
+                "size": "small"
+              }
+            },
+            {
+              "type": "input-text",
+              "props": {
+                "name": "q",
+                "placeholder": "搜索用户名或角色",
+                "density": "compact",
+                "hideDetails": true,
+                "clearable": true
+              },
+              "style": {
+                "flex": "1 1 260px",
+                "maxWidth": "420px"
+              }
+            },
+            {
+              "type": "text",
+              "props": {
+                "text": "提示：用户至少保留一个角色；删除用户后账号立即失效且不可恢复，个人附加权限随账号一并清除。",
+                "size": "small",
+                "color": "medium-emphasis"
+              }
+            }
+          ]
+        },
+        {
+          "type": "flex",
+          "dataExp": {
+            "items": "${filterUsers(items, q)}",
+            "allUsers": "${items}"
+          },
+          "props": {
+            "direction": "column",
+            "gap": 0
+          },
+          "body": [
+            {
+              "type": "table",
+              "props": {
+                "rowKey": "id",
+                "pagination": false,
+                "density": "compact",
+                "emptyText": "没有匹配的用户，试试其他关键词",
+                "actionsLabel": "操作",
+                "columns": [
+                  {
+                    "key": "username",
+                    "label": "用户",
+                    "width": 200,
+                    "body": {
+                      "type": "flex",
+                      "props": {
+                        "align": "center",
+                        "gap": 6,
+                        "wrap": false
+                      },
+                      "body": [
+                        {
+                          "type": "avatar",
+                          "props": {
+                            "text": "${firstChar(record.username)}",
+                            "color": "${colorFor(record.username)}",
+                            "size": 28
+                          }
+                        },
+                        {
+                          "type": "text",
+                          "props": {
+                            "text": "${record.username}",
+                            "size": "small",
+                            "weight": "medium"
+                          }
+                        },
+                        {
+                          "type": "chip",
+                          "visibleOn": "${isSelf(record.id)}",
+                          "props": {
+                            "text": "当前账号",
+                            "size": "x-small",
+                            "variant": "tonal",
+                            "color": "primary"
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "key": "roles",
+                    "label": "角色",
+                    "width": 260,
+                    "body": {
+                      "type": "flex",
+                      "props": {
+                        "align": "center",
+                        "gap": 4,
+                        "wrap": true
+                      },
+                      "body": [
+                        {
+                          "type": "each",
+                          "dataExp": {
+                            "items": "${record.roles || []}"
+                          },
+                          "props": {
+                            "itemName": "r",
+                            "itemKey": "id"
+                          },
+                          "body": [
+                            {
+                              "type": "chip",
+                              "props": {
+                                "text": "${r.name}",
+                                "size": "x-small",
+                                "variant": "tonal",
+                                "color": "${r.builtin_key === 'admin' ? 'primary' : 'secondary'}"
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "visibleOn": "${!(record.roles || []).length}",
+                          "props": {
+                            "text": "未分配角色",
+                            "size": "x-small",
+                            "color": "medium-emphasis"
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "key": "effective_perms",
+                    "label": "目录权限（有效）",
+                    "body": {
+                      "type": "flex",
+                      "props": {
+                        "direction": "column",
+                        "align": "start",
+                        "gap": 2,
+                        "wrap": true
+                      },
+                      "body": [
+                        {
+                          "type": "flex",
+                          "props": {
+                            "align": "center",
+                            "gap": 4,
+                            "wrap": true
+                          },
+                          "body": [
+                            {
+                              "type": "each",
+                              "dataExp": {
+                                "items": "${userEffChips(record)}"
+                              },
+                              "props": {
+                                "itemName": "e",
+                                "itemKey": "path"
+                              },
+                              "body": [
+                                {
+                                  "type": "chip",
+                                  "props": {
+                                    "text": "${e.path} · ${permLabel(e.perm)}",
+                                    "size": "x-small",
+                                    "variant": "tonal",
+                                    "color": "${e.perm === 'rw' ? 'primary' : 'default'}"
+                                  }
+                                }
+                              ]
+                            }
+                          ],
+                          "className": "cld-eff-chips"
+                        },
+                        {
+                          "type": "text",
+                          "className": "cld-eff-summary",
+                          "props": {
+                            "text": "${effSummary(record)}",
+                            "size": "x-small",
+                            "color": "medium-emphasis"
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              },
+              "content": {
+                "rowActions": [
+                  {
+                    "type": "button",
+                    "props": {
+                      "text": "编辑",
+                      "variant": "text",
+                      "size": "small",
+                      "prependIcon": "mdi-pencil",
+                      "density": "compact"
+                    },
+                    "className": "cld-uact-edit",
+                    "action": {
+                      "type": "drawer",
+                      "props": {
+                        "title": "编辑用户",
+                        "width": 720,
+                        "data": {
+                          "user": "${record}"
+                        }
+                      },
+                      "content": {
+                        "body": [
+                          {
+                            "type": "flex",
+                            "props": {
+                              "direction": "column",
+                              "gap": 10
+                            },
+                            "source": {
+                              "method": "GET",
+                              "url": "{{CLD_BASE}}/api/admin/roles",
+                              "write": {
+                                "keys": [
+                                  "roles"
+                                ],
+                                "rename": {
+                                  "items": "roles"
+                                }
+                              }
+                            },
+                            "body": [
+                              {
+                                "type": "flex",
+                                "props": {
+                                  "direction": "column",
+                                  "gap": 10
+                                },
+                                "source": {
+                                  "method": "GET",
+                                  "url": "{{CLD_BASE}}/api/admin/dirs?recursive=1",
+                                  "write": {
+                                    "keys": [
+                                      "dirTree"
+                                    ],
+                                    "rename": {
+                                      "children": "dirTree"
+                                    }
+                                  }
+                                },
+                                "body": [
+                                  {
+                                    "type": "text",
+                                    "visibleOn": "${roles === undefined || dirTree === undefined}",
+                                    "props": {
+                                      "text": "正在加载角色与目录数据…",
+                                      "size": "small",
+                                      "color": "medium-emphasis"
+                                    }
+                                  },
+                                  {
+                                    "type": "form",
+                                    "id": "userForm",
+                                    "visibleOn": "${roles !== undefined && dirTree !== undefined}",
+                                    "props": {
+                                      "initialValues": {
+                                        "username": "${user.username}",
+                                        "password": "",
+                                        "roleIds": "${roleIdsOf(user)}",
+                                        "directPerms": "${sortedPerms(user.perms)}",
+                                        "advOpen": "${hasDirect(user)}",
+                                        "pickerOpen": false,
+                                        "picked": [],
+                                        "pickPerm": "ro",
+                                        "manualOpen": false,
+                                        "manualPath": "",
+                                        "manualPerm": "ro",
+                                        "manualErr": "",
+                                        "dirQuery": "",
+                                        "testPath": "${defaultTestPath(roles, roleIdsOf(user), sortedPerms(user.perms))}"
+                                      },
+                                      "api": {
+                                        "method": "PUT",
+                                        "url": "{{CLD_BASE}}/api/admin/users/${user.id}",
+                                        "data": {
+                                          "role_ids": "${sortRoleIds(roleIds, roles)}",
+                                          "perms": "${directPerms}",
+                                          "password": "${password}"
+                                        }
+                                      },
+                                      "successMessage": "已保存，「${user.username}」的新权限立即生效${password ? '，密码已重置' : ''}",
+                                      "onSuccess": [
+                                        {
+                                          "type": "invoke",
+                                          "props": {
+                                            "component": "usersPage",
+                                            "command": "reload"
+                                          }
+                                        },
+                                        {
+                                          "type": "close"
+                                        }
+                                      ],
+                                      "onError": [
+                                        {
+                                          "type": "setErrors",
+                                          "props": {
+                                            "errors": {
+                                              "__form__": "${rbacErrText(error)}"
+                                            }
+                                          }
+                                        }
+                                      ]
+                                    },
+                                    "body": [
+                                      {
+                                        "type": "text",
+                                        "props": {
+                                          "text": "用户名：${user.username}（用户名不可修改）",
+                                          "size": "small",
+                                          "color": "medium-emphasis"
+                                        }
+                                      },
+                                      {
+                                        "type": "input-text",
+                                        "props": {
+                                          "name": "password",
+                                          "type": "password",
+                                          "label": "重置密码（留空则不修改）",
+                                          "placeholder": "输入新密码（至少 4 位）",
+                                          "autocomplete": "new-password",
+                                          "rules": {
+                                            "validator": "${pwdCheck(value)}"
+                                          }
+                                        }
+                                      },
+                                      {
+                                        "type": "checkbox",
+                                        "dataExp": {
+                                          "items": "${roleItems(roles)}"
+                                        },
+                                        "props": {
+                                          "name": "roleIds",
+                                          "label": "分配角色（可多选）",
+                                          "density": "compact",
+                                          "color": "primary",
+                                          "rules": {
+                                            "validator": "${validateUserRoles(value, user, allUsers, roles)}"
+                                          }
+                                        }
+                                      },
+                                      {
+                                        "type": "card",
+                                        "className": "cld-preview-card",
+                                        "props": {
+                                          "variant": "tonal",
+                                          "density": "compact",
+                                          "noMargin": true
+                                        },
+                                        "body": [
+                                          {
+                                            "type": "text",
+                                            "props": {
+                                              "text": "该用户预计获得的目录权限（合并后）",
+                                              "size": "small",
+                                              "weight": "medium"
+                                            }
+                                          },
+                                          {
+                                            "type": "flex",
+                                            "props": {
+                                              "align": "center",
+                                              "gap": 4,
+                                              "wrap": true
+                                            },
+                                            "body": [
+                                              {
+                                                "type": "each",
+                                                "dataExp": {
+                                                  "items": "${previewChips(roles, roleIds, directPerms)}"
+                                                },
+                                                "props": {
+                                                  "itemName": "e",
+                                                  "itemKey": "path"
+                                                },
+                                                "body": [
+                                                  {
+                                                    "type": "chip",
+                                                    "props": {
+                                                      "text": "${e.path} · ${permLabel(e.perm)}",
+                                                      "size": "small",
+                                                      "variant": "tonal",
+                                                      "color": "${e.perm === 'rw' ? 'primary' : 'default'}"
+                                                    }
+                                                  }
+                                                ]
+                                              }
+                                            ],
+                                            "className": "cld-preview-chips"
+                                          },
+                                          {
+                                            "type": "text",
+                                            "visibleOn": "${previewChips(roles, roleIds, directPerms).length === 0}",
+                                            "props": {
+                                              "text": "无目录访问权限",
+                                              "size": "small",
+                                              "color": "medium-emphasis"
+                                            }
+                                          },
+                                          {
+                                            "type": "each",
+                                            "dataExp": {
+                                              "items": "${previewSources(roles, roleIds, directPerms)}"
+                                            },
+                                            "props": {
+                                              "itemName": "line"
+                                            },
+                                            "body": [
+                                              {
+                                                "type": "text",
+                                                "props": {
+                                                  "text": "${line}",
+                                                  "size": "small",
+                                                  "color": "medium-emphasis"
+                                                }
+                                              }
+                                            ]
+                                          },
+                                          {
+                                            "type": "flex",
+                                            "props": {
+                                              "align": "center",
+                                              "gap": 10,
+                                              "wrap": true
+                                            },
+                                            "body": [
+                                              {
+                                                "type": "select",
+                                                "dataExp": {
+                                                  "items": "${dirOptions(dirTree)}"
+                                                },
+                                                "props": {
+                                                  "name": "testPath",
+                                                  "label": "验证目录",
+                                                  "density": "compact",
+                                                  "hideDetails": true
+                                                },
+                                                "style": {
+                                                  "flex": "0 1 240px",
+                                                  "minWidth": "180px"
+                                                }
+                                              },
+                                              {
+                                                "type": "text",
+                                                "props": {
+                                                  "text": "${testerResult(roles, roleIds, directPerms, testPath)}",
+                                                  "size": "small",
+                                                  "color": "medium-emphasis",
+                                                  "className": "cld-tester-result"
+                                                }
+                                              }
+                                            ]
+                                          },
+                                          {
+                                            "type": "text",
+                                            "props": {
+                                              "text": "规则：多个角色权限取并集；同一目录同时为只读与读写时取读写；更具体的子目录规则优先于上级目录。",
+                                              "size": "small",
+                                              "color": "medium-emphasis"
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "type": "flex",
+                                        "props": {
+                                          "align": "center",
+                                          "gap": 6,
+                                          "wrap": true
+                                        },
+                                        "body": [
+                                          {
+                                            "type": "button",
+                                            "props": {
+                                              "text": "${advOpen ? '收起个人附加权限' : '展开个人附加权限（' + directPerms.length + ' 项）'}",
+                                              "variant": "text",
+                                              "size": "small",
+                                              "prependIcon": "mdi-pencil",
+                                              "density": "compact"
+                                            },
+                                            "className": "cld-btn-adv",
+                                            "onEvent": {
+                                              "click": {
+                                                "actions": [
+                                                  {
+                                                    "type": "setValue",
+                                                    "props": {
+                                                      "target": "advOpen",
+                                                      "value": "${!advOpen}"
+                                                    }
+                                                  }
+                                                ]
+                                              }
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "type": "card",
+                                        "visibleOn": "${advOpen}",
+                                        "className": "cld-adv-box",
+                                        "props": {
+                                          "variant": "outlined",
+                                          "density": "compact",
+                                          "noMargin": true
+                                        },
+                                        "style": {
+                                          "padding": "8px"
+                                        },
+                                        "body": [
+                                          {
+                                            "type": "text",
+                                            "props": {
+                                              "text": "个人附加权限直接叠加在角色权限之上（仅对该用户生效）；未配置的目录仍按角色权限判断。",
+                                              "size": "small",
+                                              "color": "medium-emphasis"
+                                            }
+                                          },
+                                          {
+                                            "type": "each",
+                                            "dataExp": {
+                                              "items": "${directPerms}"
+                                            },
+                                            "props": {
+                                              "itemName": "p",
+                                              "itemKey": "path"
+                                            },
+                                            "body": [
+                                              {
+                                                "type": "flex",
+                                                "className": "cld-perm-row",
+                                                "props": {
+                                                  "align": "center",
+                                                  "gap": 8,
+                                                  "wrap": true,
+                                                  "noMargin": true
+                                                },
+                                                "style": {
+                                                  "marginBottom": "6px"
+                                                },
+                                                "body": [
+                                                  {
+                                                    "type": "flex",
+                                                    "props": {
+                                                      "direction": "column",
+                                                      "gap": 0
+                                                    },
+                                                    "style": {
+                                                      "flex": "1 1 170px",
+                                                      "minWidth": "160px"
+                                                    },
+                                                    "body": [
+                                                      {
+                                                        "type": "text",
+                                                        "props": {
+                                                          "text": "${p.path}",
+                                                          "size": "small",
+                                                          "weight": "medium"
+                                                        }
+                                                      },
+                                                      {
+                                                        "type": "text",
+                                                        "props": {
+                                                          "text": "${permDesc(p.perm)}",
+                                                          "size": "small",
+                                                          "color": "medium-emphasis"
+                                                        }
+                                                      }
+                                                    ]
+                                                  },
+                                                  {
+                                                    "type": "btn-toggle",
+                                                    "props": {
+                                                      "items": [
+                                                        {
+                                                          "key": "ro",
+                                                          "label": "只读",
+                                                          "value": "ro",
+                                                          "icon": "mdi-eye"
+                                                        },
+                                                        {
+                                                          "key": "rw",
+                                                          "label": "读写",
+                                                          "value": "rw",
+                                                          "icon": "mdi-pencil"
+                                                        }
+                                                      ],
+                                                      "modelValue": "${p.perm}",
+                                                      "density": "compact",
+                                                      "size": "small",
+                                                      "color": "primary"
+                                                    },
+                                                    "onEvent": {
+                                                      "change": {
+                                                        "actions": [
+                                                          {
+                                                            "type": "setValue",
+                                                            "props": {
+                                                              "target": "directPerms",
+                                                              "value": "${permSet(directPerms, p.path, value)}"
+                                                            }
+                                                          }
+                                                        ]
+                                                      }
+                                                    }
+                                                  },
+                                                  {
+                                                    "type": "button",
+                                                    "props": {
+                                                      "text": "移除",
+                                                      "variant": "text",
+                                                      "size": "small",
+                                                      "color": "error",
+                                                      "density": "compact"
+                                                    },
+                                                    "action": {
+                                                      "type": "setValue",
+                                                      "props": {
+                                                        "target": "directPerms",
+                                                        "value": "${permRemove(directPerms, p.path)}"
+                                                      }
+                                                    }
+                                                  }
+                                                ]
+                                              }
+                                            ]
+                                          },
+                                          {
+                                            "type": "text",
+                                            "visibleOn": "${directPerms.length === 0}",
+                                            "className": "cld-perm-empty",
+                                            "props": {
+                                              "text": "尚未添加任何个人附加权限",
+                                              "size": "small",
+                                              "color": "medium-emphasis"
+                                            }
+                                          },
+                                          {
+                                            "type": "flex",
+                                            "props": {
+                                              "align": "center",
+                                              "gap": 6,
+                                              "wrap": true
+                                            },
+                                            "body": [
+                                              {
+                                                "type": "button",
+                                                "props": {
+                                                  "text": "添加目录",
+                                                  "variant": "tonal",
+                                                  "size": "small",
+                                                  "color": "primary",
+                                                  "prependIcon": "mdi-plus",
+                                                  "density": "compact"
+                                                },
+                                                "className": "cld-btn-pick",
+                                                "onEvent": {
+                                                  "click": {
+                                                    "actions": [
+                                                      {
+                                                        "type": "setValue",
+                                                        "props": {
+                                                          "target": "picked",
+                                                          "value": "${emptyList()}"
+                                                        }
+                                                      },
+                                                      {
+                                                        "type": "setValue",
+                                                        "props": {
+                                                          "target": "pickPerm",
+                                                          "value": "ro"
+                                                        }
+                                                      },
+                                                      {
+                                                        "type": "setValue",
+                                                        "props": {
+                                                          "target": "pickerOpen",
+                                                          "value": "${true}"
+                                                        }
+                                                      }
+                                                    ]
+                                                  }
+                                                }
+                                              },
+                                              {
+                                                "type": "button",
+                                                "props": {
+                                                  "text": "手动输入路径",
+                                                  "variant": "text",
+                                                  "size": "small",
+                                                  "prependIcon": "mdi-pencil",
+                                                  "density": "compact"
+                                                },
+                                                "className": "cld-btn-manual",
+                                                "onEvent": {
+                                                  "click": {
+                                                    "actions": [
+                                                      {
+                                                        "type": "setValue",
+                                                        "props": {
+                                                          "target": "manualOpen",
+                                                          "value": "${!manualOpen}"
+                                                        }
+                                                      },
+                                                      {
+                                                        "type": "setValue",
+                                                        "props": {
+                                                          "target": "manualErr",
+                                                          "value": ""
+                                                        }
+                                                      }
+                                                    ]
+                                                  }
+                                                }
+                                              }
+                                            ]
+                                          },
+                                          {
+                                            "type": "card",
+                                            "visibleOn": "${pickerOpen}",
+                                            "props": {
+                                              "variant": "tonal",
+                                              "density": "compact",
+                                              "noMargin": true
+                                            },
+                                            "style": {
+                                              "marginTop": "8px",
+                                              "marginBottom": "8px",
+                                              "padding": "8px"
+                                            },
+                                            "body": [
+                                              {
+                                                "type": "flex",
+                                                "props": {
+                                                  "align": "center",
+                                                  "gap": 8,
+                                                  "wrap": true
+                                                },
+                                                "body": [
+                                                  {
+                                                    "type": "text",
+                                                    "props": {
+                                                      "text": "选择目录（可多选）",
+                                                      "size": "small",
+                                                      "weight": "medium"
+                                                    },
+                                                    "style": {
+                                                      "flex": "1 1 auto"
+                                                    }
+                                                  },
+                                                  {
+                                                    "type": "btn-toggle",
+                                                    "props": {
+                                                      "items": [
+                                                        {
+                                                          "key": "ro",
+                                                          "label": "只读",
+                                                          "value": "ro",
+                                                          "icon": "mdi-eye"
+                                                        },
+                                                        {
+                                                          "key": "rw",
+                                                          "label": "读写",
+                                                          "value": "rw",
+                                                          "icon": "mdi-pencil"
+                                                        }
+                                                      ],
+                                                      "modelValue": "${pickPerm}",
+                                                      "density": "compact",
+                                                      "size": "small",
+                                                      "color": "primary"
+                                                    },
+                                                    "onEvent": {
+                                                      "change": {
+                                                        "actions": [
+                                                          {
+                                                            "type": "setValue",
+                                                            "props": {
+                                                              "target": "pickPerm",
+                                                              "value": "${value}"
+                                                            }
+                                                          }
+                                                        ]
+                                                      }
+                                                    }
+                                                  }
+                                                ]
+                                              },
+                                              {
+                                                "type": "input-text",
+                                                "props": {
+                                                  "name": "dirQuery",
+                                                  "placeholder": "搜索目录名称",
+                                                  "density": "compact",
+                                                  "hideDetails": true,
+                                                  "clearable": true
+                                                },
+                                                "style": {
+                                                  "marginTop": "6px"
+                                                }
+                                              },
+                                              {
+                                                "type": "tree-view",
+                                                "source": {
+                                                  "method": "GET",
+                                                  "url": "{{CLD_BASE}}/api/admin/dirs?recursive=1",
+                                                  "dataPath": "children"
+                                                },
+                                                "props": {
+                                                  "itemTitle": "name",
+                                                  "itemValue": "path",
+                                                  "itemChildren": "children",
+                                                  "selectable": true,
+                                                  "selectStrategy": "independent",
+                                                  "openAll": true,
+                                                  "filterable": true,
+                                                  "search": "${dirQuery}",
+                                                  "density": "compact",
+                                                  "maxHeight": 230,
+                                                  "emptyText": "暂无可选目录",
+                                                  "ariaLabel": "选择目录"
+                                                },
+                                                "onEvent": {
+                                                  "select": {
+                                                    "actions": [
+                                                      {
+                                                        "type": "setValue",
+                                                        "props": {
+                                                          "target": "picked",
+                                                          "value": "${togglePicked(picked, id, value)}"
+                                                        }
+                                                      }
+                                                    ]
+                                                  }
+                                                }
+                                              },
+                                              {
+                                                "type": "text",
+                                                "className": "cld-picked-text",
+                                                "props": {
+                                                  "text": "${pickedText(picked)}",
+                                                  "size": "small",
+                                                  "color": "medium-emphasis"
+                                                }
+                                              },
+                                              {
+                                                "type": "flex",
+                                                "props": {
+                                                  "align": "center",
+                                                  "gap": 6,
+                                                  "wrap": true
+                                                },
+                                                "body": [
+                                                  {
+                                                    "type": "button",
+                                                    "props": {
+                                                      "text": "${picked.length ? '添加 ' + picked.length + ' 个目录' : '添加目录'}",
+                                                      "color": "primary",
+                                                      "variant": "tonal",
+                                                      "size": "small",
+                                                      "density": "compact",
+                                                      "disabledOn": "${picked.length === 0}"
+                                                    },
+                                                    "className": "cld-btn-pick-add",
+                                                    "onEvent": {
+                                                      "click": {
+                                                        "actions": [
+                                                          {
+                                                            "type": "setValue",
+                                                            "props": {
+                                                              "target": "directPerms",
+                                                              "value": "${permAddRules(directPerms, picked, pickPerm)}"
+                                                            }
+                                                          },
+                                                          {
+                                                            "type": "setValue",
+                                                            "props": {
+                                                              "target": "picked",
+                                                              "value": "${emptyList()}"
+                                                            }
+                                                          },
+                                                          {
+                                                            "type": "setValue",
+                                                            "props": {
+                                                              "target": "pickerOpen",
+                                                              "value": "${false}"
+                                                            }
+                                                          }
+                                                        ]
+                                                      }
+                                                    }
+                                                  },
+                                                  {
+                                                    "type": "button",
+                                                    "props": {
+                                                      "text": "收起",
+                                                      "variant": "text",
+                                                      "size": "small",
+                                                      "density": "compact"
+                                                    },
+                                                    "onEvent": {
+                                                      "click": {
+                                                        "actions": [
+                                                          {
+                                                            "type": "setValue",
+                                                            "props": {
+                                                              "target": "pickerOpen",
+                                                              "value": "${false}"
+                                                            }
+                                                          }
+                                                        ]
+                                                      }
+                                                    }
+                                                  }
+                                                ]
+                                              }
+                                            ]
+                                          },
+                                          {
+                                            "type": "card",
+                                            "visibleOn": "${manualOpen}",
+                                            "props": {
+                                              "variant": "tonal",
+                                              "density": "compact",
+                                              "noMargin": true
+                                            },
+                                            "style": {
+                                              "marginTop": "8px",
+                                              "marginBottom": "8px",
+                                              "padding": "8px"
+                                            },
+                                            "body": [
+                                              {
+                                                "type": "flex",
+                                                "props": {
+                                                  "align": "center",
+                                                  "gap": 6,
+                                                  "wrap": true
+                                                },
+                                                "body": [
+                                                  {
+                                                    "type": "input-text",
+                                                    "props": {
+                                                      "name": "manualPath",
+                                                      "placeholder": "输入目录路径，例如 /财务部/2025年度",
+                                                      "density": "compact",
+                                                      "hideDetails": true
+                                                    },
+                                                    "style": {
+                                                      "flex": "1 1 240px"
+                                                    }
+                                                  },
+                                                  {
+                                                    "type": "btn-toggle",
+                                                    "props": {
+                                                      "items": [
+                                                        {
+                                                          "key": "ro",
+                                                          "label": "只读",
+                                                          "value": "ro",
+                                                          "icon": "mdi-eye"
+                                                        },
+                                                        {
+                                                          "key": "rw",
+                                                          "label": "读写",
+                                                          "value": "rw",
+                                                          "icon": "mdi-pencil"
+                                                        }
+                                                      ],
+                                                      "modelValue": "${manualPerm}",
+                                                      "density": "compact",
+                                                      "size": "small",
+                                                      "color": "primary"
+                                                    },
+                                                    "onEvent": {
+                                                      "change": {
+                                                        "actions": [
+                                                          {
+                                                            "type": "setValue",
+                                                            "props": {
+                                                              "target": "manualPerm",
+                                                              "value": "${value}"
+                                                            }
+                                                          }
+                                                        ]
+                                                      }
+                                                    }
+                                                  },
+                                                  {
+                                                    "type": "button",
+                                                    "props": {
+                                                      "text": "添加",
+                                                      "variant": "tonal",
+                                                      "size": "small",
+                                                      "color": "primary",
+                                                      "prependIcon": "mdi-plus",
+                                                      "density": "compact"
+                                                    },
+                                                    "className": "cld-btn-manual-add",
+                                                    "onEvent": {
+                                                      "click": {
+                                                        "actions": [
+                                                          {
+                                                            "type": "custom",
+                                                            "props": {
+                                                              "name": "rbacManualAdd",
+                                                              "args": {
+                                                                "pathField": "manualPath",
+                                                                "permField": "manualPerm",
+                                                                "errField": "manualErr",
+                                                                "rulesField": "directPerms"
+                                                              }
+                                                            }
+                                                          }
+                                                        ]
+                                                      }
+                                                    }
+                                                  },
+                                                  {
+                                                    "type": "button",
+                                                    "props": {
+                                                      "text": "取消",
+                                                      "variant": "text",
+                                                      "size": "small",
+                                                      "density": "compact"
+                                                    },
+                                                    "onEvent": {
+                                                      "click": {
+                                                        "actions": [
+                                                          {
+                                                            "type": "setValue",
+                                                            "props": {
+                                                              "target": "manualOpen",
+                                                              "value": "${false}"
+                                                            }
+                                                          },
+                                                          {
+                                                            "type": "setValue",
+                                                            "props": {
+                                                              "target": "manualErr",
+                                                              "value": ""
+                                                            }
+                                                          },
+                                                          {
+                                                            "type": "setValue",
+                                                            "props": {
+                                                              "target": "manualPath",
+                                                              "value": ""
+                                                            }
+                                                          }
+                                                        ]
+                                                      }
+                                                    }
+                                                  }
+                                                ]
+                                              },
+                                              {
+                                                "type": "text",
+                                                "visibleOn": "${!!manualErr}",
+                                                "className": "cld-manual-err",
+                                                "props": {
+                                                  "text": "${manualErr}",
+                                                  "size": "small",
+                                                  "color": "error"
+                                                }
+                                              },
+                                              {
+                                                "type": "text",
+                                                "hiddenOn": "${!!manualErr}",
+                                                "props": {
+                                                  "text": "手动输入适合目录尚未创建、或批量粘贴路径的场景；仍会校验格式、重复与目录是否存在。",
+                                                  "size": "small",
+                                                  "color": "medium-emphasis"
+                                                }
+                                              }
+                                            ]
+                                          }
+                                        ]
+                                      }
+                                    ],
+                                    "content": {
+                                      "actions": [
+                                        {
+                                          "type": "button",
+                                          "props": {
+                                            "text": "取消",
+                                            "variant": "outlined"
+                                          },
+                                          "action": {
+                                            "type": "close"
+                                          }
+                                        },
+                                        {
+                                          "type": "button",
+                                          "props": {
+                                            "text": "保存",
+                                            "color": "primary"
+                                          },
+                                          "id": "userSave",
+                                          "action": {
+                                            "type": "submit"
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "type": "button",
+                    "props": {
+                      "text": "删除",
+                      "variant": "text",
+                      "size": "small",
+                      "color": "error",
+                      "density": "compact",
+                      "disabledOn": "${isSelf(record.id) || lastAdminBlocked(record, allUsers)}"
+                    },
+                    "className": "cld-uact-delete",
+                    "onEvent": {
+                      "click": {
+                        "actions": [
+                          {
+                            "type": "confirm",
+                            "props": {
+                              "title": "删除用户",
+                              "content": "确定删除用户「${record.username}」吗？删除后该账号将无法登录、所有会话立即失效，且不可恢复；其个人附加权限将一并清除。",
+                              "confirmText": "删除用户",
+                              "cancelText": "取消",
+                              "color": "error"
+                            }
+                          },
+                          {
+                            "type": "request",
+                            "props": {
+                              "api": {
+                                "method": "DELETE",
+                                "url": "{{CLD_BASE}}/api/admin/users/${record.id}"
+                              },
+                              "messages": {
+                                "success": "已删除用户「${record.username}」",
+                                "error": "删除失败"
+                              }
+                            }
+                          },
+                          {
+                            "type": "invoke",
+                            "props": {
+                              "component": "usersPage",
+                              "command": "reload"
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }
