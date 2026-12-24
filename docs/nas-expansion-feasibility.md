@@ -1,6 +1,6 @@
 # 类 NAS 扩展可行性评估与数据层专题
 
-> 日期：2026-12-20。状态：评估 / 决策记录；**版本存储对象库（§6）已拍板并实施（schema v5），其余为评估未实施**。
+> 日期：2026-12-20。状态：评估 / 决策记录；**版本存储对象库（§6，schema v5）与数据层两批改造（§4.4，schema v6）已拍板并实施，其余为评估未实施**。
 > 范围：基于当前 `server/` 架构评估向「类 NAS 系统（不关注硬件维护）」扩展的可行性；重点回答数据层抗压、是否分库、全文索引选型。
 > 已拍板：Web 体验继续 Budding；版本存储采用 `data-dir` 内对象库 CAS + 引用计数（§6）；数据层暂不分库（§4.5）。
 > 与 `docs/multi-client-mvp-plan.md`（单服务端 + 多客户端 + 先功能后协议）一致，不改变 `AGENTS.md` §4.4 的边界约束。
@@ -16,7 +16,7 @@
 
 | 现有能力 | 当前位置 | 对类 NAS 扩展的含义 |
 | --- | --- | --- |
-| 写入/删除/移动/建目录唯一出口 | `server/src/file_service.rs`（`StagedWrite`、`FileService` 全局写锁） | 任何入口（WebDAV、JSON API、分享链接、分块合并、版本恢复、内嵌 SMB）自动共享版本、回收站、配额、归属、变更日志；新功能挂这里即全协议生效 |
+| 写入/删除/移动/建目录唯一出口 | `server/src/file_service/`（入口 `file_service.rs`，`StagedWrite`、`FileService` 全局写锁；对象库与维护另见 `objects.rs` / `maintenance.rs`） | 任何入口（WebDAV、JSON API、分享链接、分块合并、版本恢复、内嵌 SMB）自动共享版本、回收站、配额、归属、变更日志；新功能挂这里即全协议生效 |
 | 变更游标 | `changes` 表 + `GET /.cld/api/changes`；`cld-cli sync pull` 已在消费 | 同步、索引、后台任务的事件来源 |
 | 权限 | RBAC（schema v4，`effective_perms` 唯一入口，`ArcSwap` 权限树热更新） | 检索/缩略图/统计结果的服务端过滤直接复用，不另做一套 |
 | 多接入 | WebDAV、内嵌 SMB（默认关）、内置 Web、WinFsp 盘符、CLI | 多端零重复实现，新协议/新入口可作为客户端或网关叠加 |
@@ -49,7 +49,7 @@
 
 ### 4.1 改造前基线（代码事实，2026-12-20；第一批改造结果见 §4.4 末尾）
 
-- **单连接串行**：`Store { conn: Arc<Mutex<Connection>> }`（`store.rs`）。打开时仅 `PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON`；未设 `busy_timeout`、`synchronous`、`cache_size`。全部 `Store` 方法同步执行，调用点直接位于 async 路由（占用 tokio worker 线程）；未见以 `spawn_blocking` 包裹 DB 调用。
+- **单连接串行**：`Store { conn: Arc<Mutex<Connection>> }`（拆分前的 `store.rs`）。打开时仅 `PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON`；未设 `busy_timeout`、`synchronous`、`cache_size`。全部 `Store` 方法同步执行，调用点直接位于 async 路由（占用 tokio worker 线程）；未见以 `spawn_blocking` 包裹 DB 调用。
 - **每请求鉴权查库**：Cookie/Bearer → `get_session`（SELECT `sessions`）；设备令牌 → 查 `devices`；Basic → `verify_password`（查 `users` 后释放锁，再算 sha512-crypt）。权限树本身在内存（`ArcSwap`），不查库。
 - **访问日志落库**：`server.rs::call` 在响应后同步 `store.add_log` 插 `logs`。已跳过 `/web` 静态资源、API 非写请求、根路径 GET；其余文件下载/上传/WebDAV/PROPFIND/分享访问都会写一行。
 - **写路径全局串行**：`FileService.lock` 为全局 `tokio::sync::Mutex<()>`。`StagedWrite::finish` 在锁内依次执行：配额校验（`list_quotas` + `file_owner_usage` / `file_usage_under`）→ 旧内容快照（`snapshot_existing_locked`：`fs::copy` 整文件 + `sha256_file_async`）→ `insert_version` → `prune_versions` → rename → `set_owner_locked` → `add_change`。多个 `Store` 调用各自短暂加锁，**不在同一 DB 事务内**。

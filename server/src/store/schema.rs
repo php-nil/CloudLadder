@@ -1,4 +1,4 @@
-//! Schema 版本与迁移（从 store.rs 拆分，机械搬移）。
+//! Schema 版本与迁移：基线建表、逐版本幂等迁移与 `user_version` 维护。
 
 use super::*;
 

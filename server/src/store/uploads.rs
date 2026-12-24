@@ -1,4 +1,4 @@
-//! Store 领域方法（从 store.rs 拆分，机械搬移）。
+//! Store 领域方法：分块上传会话与分片（`upload_sessions` / `upload_chunks`）。
 
 use super::*;
 

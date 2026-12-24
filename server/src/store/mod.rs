@@ -1,6 +1,7 @@
 //! SQLite 存储层（schema v6）：类型定义、连接/日志队列编排、鉴权缓存与基础辅助。
 //!
 //! - 连接管理与连接池见 `conn`；访问日志异步队列与日志总数缓存见 `log_queue`；
+//! - 错误分类见 `error`，连接调优见 `settings`；
 //! - 各业务域方法见同目录 `changes/devices/logs/objects/quotas/recycle/roles/sessions/shares/uploads/users/versions.rs`。
 
 use anyhow::{anyhow, bail, Result};
@@ -44,7 +45,7 @@ pub use settings::{StorageSettings, SynchronousMode, TempStoreMode};
 pub const BUILTIN_ROLE_ADMIN: &str = "admin";
 pub const BUILTIN_ROLE_MEMBER: &str = "member";
 
-// RBAC 归一化辅助：管理 API（api.rs）直接复用，路径保持在 `crate::store::*`。
+// RBAC 归一化辅助：管理 API（`api/`）直接复用，路径保持在 `crate::store::*`。
 pub use roles::{normalize_perm, normalize_perm_path};
 
 

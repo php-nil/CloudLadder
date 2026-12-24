@@ -1,4 +1,4 @@
-//! Store 领域方法（从 store.rs 拆分，机械搬移）。
+//! Store 领域方法：公开分享链接（`shares`）读写与下载计数。
 
 use super::*;
 

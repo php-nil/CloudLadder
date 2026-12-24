@@ -145,7 +145,7 @@ Listening on http://0.0.0.0:5000/
 验证：
 
 ```powershell
-# 浏览器打开 Web 管理端（自动跳转登录页）
+# 浏览器打开内置 Web（未登录时展示登录页）
 Start-Process http://127.0.0.1:5000/
 
 # 或用 curl 验证标准 WebDAV（应返回 207 Multi-Status）

@@ -1,4 +1,4 @@
-//! Store 领域方法（从 store.rs 拆分，机械搬移）。
+//! Store 领域方法：内容对象库元数据（`objects` / `blob_refs`）与引用计数。
 
 use super::*;
 use super::versions::map_version_row;

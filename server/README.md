@@ -9,7 +9,7 @@
 - **Windows 路径兼容**：按大小写不敏感匹配真实目录项名，避免 Explorer / WebDAV 客户端以不同大小写访问时被误判 403。
 - **数据文件保护**：数据库 / 日志 / 配置文件位于共享目录内时拒绝启动。
 
-上游 README（含 demo 图、安装方式、`--auth` 用法等）已移除，改以仓库根目录 [README.md](../README.md) 与 [docs/install-deploy.md](../docs/install-deploy.md) 为准。上游的 LICENSE-MIT / LICENSE-APACHE 保留，本 fork 继续以 MIT OR Apache-2.0 双许可发布。
+上游 README（含 demo 图、安装方式、`--auth` 用法等）已移除，改以 [docs/install-deploy.md](../docs/install-deploy.md) 与仓库根 `AGENTS.md` 为准。上游的 LICENSE-MIT / LICENSE-APACHE 保留，本 fork 继续以 MIT OR Apache-2.0 双许可发布。
 
 ## 保留的上游能力
 

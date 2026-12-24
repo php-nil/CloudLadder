@@ -1,4 +1,4 @@
-//! Store 领域方法（从 store.rs 拆分，机械搬移）。
+//! Store 领域方法：设备令牌（`devices`）创建、查询、吊销与活跃时间更新。
 
 use super::*;
 

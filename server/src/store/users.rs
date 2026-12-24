@@ -1,4 +1,4 @@
-//! Store 领域方法（从 store.rs 拆分，机械搬移）。
+//! Store 领域方法：用户、个人附加权限（`perms`）与账号读取。
 
 use super::*;
 use super::roles::{

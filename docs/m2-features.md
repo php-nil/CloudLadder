@@ -108,6 +108,6 @@
 
 ## 4. 验证
 
-- `cargo test --release --manifest-path server/Cargo.toml`：79 项全过（2026-12-19 时的数量；当前为 99 单元 + 1 集成 `rbac_api`）。
+- `cargo test --release --manifest-path server/Cargo.toml`：79 项全过（2026-12-19 时的数量；当前为 114 单元 + 2 集成 `rbac_api` / `data_layer_api`）。
 - 真实 HTTP 端到端冒烟（独立数据目录，release `dist/cld-server.exe`）：登录、版本与回滚、回收站删除/恢复/冲突 409/彻底删除、共享只读/读写/提取码/次数/撤销/路径穿越、分块上传（断点、缺片、错长、空文件、配额 507）、配额（目录/用户、保留原文件）、设备令牌（Bearer/Basic/吊销）、会话互踢、变更日志与增量游标/权限过滤、数据目录布局，全部通过。
 - 未做：浏览器自动化点击（本机无 Chrome/Edge）；前端页面通过静态审查（字段与接口逐项核对、Budding 表达式/动作语义核对）。

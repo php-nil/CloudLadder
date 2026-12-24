@@ -1,4 +1,4 @@
-//! Store 领域方法（从 store.rs 拆分，机械搬移）。
+//! Store 领域方法：RBAC 角色/权限/成员与有效权限合并（schema v4）。
 
 use super::*;
 use super::schema::sync_is_admin;

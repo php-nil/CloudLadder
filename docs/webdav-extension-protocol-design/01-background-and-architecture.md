@@ -2,6 +2,7 @@
 
 > 所属主文档：[WebDAV 协议扩充与 Windows 客户端适配设计（v0.1 草案）](../webdav-extension-protocol-design.md)；本文档覆盖 §0–§2。
 > 返回主文档导航：[`../webdav-extension-protocol-design.md`](../webdav-extension-protocol-design.md)
+> 历史快照（2026-12-19 起草）：文中 `api.rs` / `store.rs` / rclone 挂载等为当时实现，现行模块与客户端以 `AGENTS.md` 与代码为准。
 
 ---
 

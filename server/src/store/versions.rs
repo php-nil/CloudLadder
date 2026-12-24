@@ -1,4 +1,4 @@
-//! Store 领域方法（从 store.rs 拆分，机械搬移）。
+//! Store 领域方法：历史版本（`versions`）记录与裁剪。
 
 use super::*;
 

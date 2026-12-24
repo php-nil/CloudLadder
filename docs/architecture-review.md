@@ -65,7 +65,7 @@
 5. **小接口清理**：`read_json_body`、`api_login`、`handle_web` 去掉未使用参数。
 6. **客户端清理**：移除未读字段 `FileHandle.core`、`DavEntry.href_path`；`config::data_dir()` 用 `OnceLock` 初始化，目录创建与旧数据迁移每进程只跑一次（不再随每条日志重复执行）。
 7. **UI 调试脚本去个人化**：`tests/ui/env.mjs` 统一解析仓库路径与浏览器（`CHROME_BIN` 优先，自动探测常见 Chrome/Edge，找不到时明确报错）；移除硬编码个人路径与 cwd 相对输出；上传测试文件自动生成。
-8. **文档/命名同步**：`clients/README.md` M1 状态、`README.md` vendor 描述与 `tests/ui/` 目录项、`docs/install-deploy.md` vendor 说明、`gateways/smb/README.md` 启动命令（`share-server`→`cld-server`）与网关 CLI 帮助文案。
+8. **文档/命名同步**：`clients/README.md` M1 状态、`README.md`（已于 2026-12-24 删除，总览并入 `AGENTS.md`）vendor 描述与 `tests/ui/` 目录项、`docs/install-deploy.md` vendor 说明、`gateways/smb/README.md` 启动命令（`share-server`→`cld-server`）与网关 CLI 帮助文案。
 
 验证：`cargo check --all-targets` 零告警；`cargo test` 55/55 通过；debug 服务端冒烟（`/__web__` 资源、登录、建用户、按 id / 按用户名更新、缺用户名 400、改密重登）通过；`node --check` 全部 mjs 通过。
 
@@ -158,7 +158,7 @@
 
 ## 7. 第四轮架构审查（2026-12-23，M2 定稿 / RBAC / 数据层拆分之后）
 
-> 范围：`server/`（不含 Web 前端静态资源与 SMB 协议细节）、`clients/`（`windows-winfsp`、`cli`）、`gateways/`、`tests/`、`scripts/`。本轮只处理不改变外部行为的结构性问题，需取舍的列为待决策。
+> 范围：`server/`（不含 Web 前端静态资源与 SMB 协议细节）、`clients/`（`windows-winfsp`、`cli`）、`gateways/`、`tests/`、`scripts/`。本轮只处理不改变外部行为的结构性问题，需取舍的列为待决策。下文 `api.rs` / `m2_api.rs` 为拆分前文件名，分割结果见 §7.4。
 
 ### 7.1 本轮已实施（不改外部行为）
 

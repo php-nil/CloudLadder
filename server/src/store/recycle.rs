@@ -1,4 +1,4 @@
-//! Store 领域方法（从 store.rs 拆分，机械搬移）。
+//! Store 领域方法：回收站条目（`recycle`）读写与清理。
 
 use super::*;
 

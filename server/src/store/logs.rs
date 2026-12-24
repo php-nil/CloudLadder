@@ -1,4 +1,4 @@
-//! Store 领域方法（从 store.rs 拆分，机械搬移）。
+//! Store 领域方法：访问日志（`logs`）批量写入、分页查询与统计。
 
 use super::*;
 

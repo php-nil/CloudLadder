@@ -45,9 +45,9 @@ dufs/
 │  └─ smb/                             # SMB 网关（原 tools/smb-oracle）：SMB2 → 公开 HTTP，客户端零安装
 ├─ tests/corpus/                       # SMB 回放语料 cases.py + 执行器 run_corpus.py
 ├─ docs/                               # 方案与契约文档（服务端拥有）
-├─ scripts/                            # 根级脚本（build.sh、prepare_payload.py、smoke-client.ps1、h2_check.py、UI 测试）
+├─ scripts/                            # 构建与资源脚本（build.sh、prepare_payload.py、make_icon.py）
 ├─ dist/                               # 构建产物
-└─ README.md
+└─ AGENTS.md
 ```
 
 - 迁移已完成：`client/` → `clients/windows-winfsp/`；`installer/` → `clients/windows-winfsp/installer/`；`vendor/`（WinFsp MSI、rclone 过渡包）→ `clients/windows-winfsp/vendor/`；`scripts/build.sh` 与 `scripts/prepare_payload.py` 已同步路径。

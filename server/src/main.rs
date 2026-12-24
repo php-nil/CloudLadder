@@ -77,7 +77,7 @@ async fn main() -> Result<()> {
     }
     let mut args = Args::parse(matches)?;
     reject_data_files_inside_share(&args)?;
-    // M2 数据目录：默认在数据库同级 cld-data，启动时创建 versions/recycle/uploads 子目录。
+    // M2 数据目录：默认在数据库同级 cld-data，启动时创建 versions/recycle/uploads/objects 子目录。
     let data_dir =
         data_layout::effective_data_dir(args.data_dir.as_deref(), args.db_path.as_deref());
     data_layout::init_data_dirs(&data_dir)?;

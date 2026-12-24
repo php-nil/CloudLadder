@@ -5,7 +5,7 @@
 >
 > **后续（2026-12-20）**：schema 升至 **v4** —— 新增 RBAC 表 `roles` / `role_perms` / `user_roles`（存量用户按 `is_admin` 归入内置 admin/member 角色），见 `docs/admin-role-permission-design.md` §11。
 >
-> **再后续（2026-12-20）**：schema 升至 **v6**（v5 版本对象库 `objects` / `blob_refs` 见 `docs/nas-expansion-feasibility.md` §6；v6 新增 `logs(username, id DESC)` / `logs(method, id DESC)` / `changes(ts)` 治理索引）；`Store` 改为「单写连接 + 只读连接池」，`[retention]` 新增 `log-retain-days` / `change-retain-days`，新增每小时周期维护与变更游标过期语义，见 `docs/nas-expansion-feasibility.md` §4.4；`store.rs` 的 `SCHEMA_VERSION` 现为 6。
+> **再后续（2026-12-20）**：schema 升至 **v6**（v5 版本对象库 `objects` / `blob_refs` 见 `docs/nas-expansion-feasibility.md` §6；v6 新增 `logs(username, id DESC)` / `logs(method, id DESC)` / `changes(ts)` 治理索引）；`Store` 改为「单写连接 + 只读连接池」，`[retention]` 新增 `log-retain-days` / `change-retain-days`，新增每小时周期维护与变更游标过期语义，见 `docs/nas-expansion-feasibility.md` §4.4；`SCHEMA_VERSION` 现为 6（`server/src/store/schema.rs`）。
 
 ## 1. 数据目录（`data-dir`）
 
@@ -36,7 +36,7 @@
 - 未知子键会被 `deny_unknown_fields` 拒绝；顶层键 `data-dir` / `retention` 已加入 TOML 键白名单（`args/config.rs`）。
 - 版本/回收站四项由写入路径即时裁剪与启动维护清理；`log-retain-days` / `change-retain-days` 由启动维护与每小时 `periodic_maintenance()` 消费（变更裁剪同事务推进 `meta.changes_purged_seq`）。
 
-## 3. 数据库 schema v2 → v3（`server/src/store.rs`）
+## 3. 数据库 schema v2 → v3（`server/src/store/`，迁移在 `schema.rs`）
 
 - 版本管理：`PRAGMA user_version`，当前 `SCHEMA_VERSION = 6`（后续 2026-12-20 已升至：v4 角色表，v5 `objects`/`blob_refs` 对象库，v6 日志/变更治理索引与游标水位）。`Store::open()` 先 `CREATE IF NOT EXISTS` 基线表，再 `migrate()`：`< 2` 建 M2 表、`< 3` 建 `file_owners`（`path` PK、`owner`、`size`、`updated_at` 及 owner 索引），均在事务内并更新 `user_version`；`> SCHEMA_VERSION` 直接报错拒绝启动。迁移幂等，老库数据不动。
 - M2 功能表（一次建好，各功能逐步接入）：
@@ -57,19 +57,19 @@
 
 ## 4. 共享文件服务层（`server/src/file_service.rs`）
 
-- 定位：入口（`server.rs` / `api.rs` / `auth.rs`）继续负责路径解析与权限校验；`FileService` 统一落盘语义，两个入口共用，后续回收站/版本/配额/变更日志在此接入，避免双入口分叉（承接 `docs/architecture-review.md` D2 的下一步）。
+- 定位：入口（`server.rs` / `api/files.rs` / `auth.rs`）继续负责路径解析与权限校验；`FileService` 统一落盘语义，两个入口共用，后续回收站/版本/配额/变更日志在此接入，避免双入口分叉（承接 `docs/architecture-review.md` D2 的下一步）。
 - `Server` 持有 `files: FileService`（`Server::init` 用 `store` + 生效的 `data-dir` + `[retention]` 构建）。
 - 已接入的调用点：
 
 | 操作 | 方法 | WebDAV 调用点 | JSON API 调用点 |
 | --- | --- | --- | --- |
-| 整文件写入（原子） | `begin_write()` → `StagedWrite::{write_all, copy_from, finish, abort}` | `dav.rs::handle_upload`（`upload_offset = None`，即 PUT） | `api.rs::api_upload`（multipart 每个文件） |
-| 删除 | `remove_entry(path, is_dir)` | `dav.rs::handle_delete` | `api.rs` `POST files/delete` |
-| 移动/改名 | `rename_entry(from, to)` | `dav.rs::handle_move` | `api.rs` `POST files/rename` |
-| 建目录 | `create_dir(path)` | `dav.rs::handle_mkcol` | `api.rs::api_mkdir`（2026-12-19 起改用 `FileService::create_dir`，保留存在即 409 并写 `mkdir` 变更日志） |
+| 整文件写入（原子） | `begin_write()` → `StagedWrite::{write_all, copy_from, finish, abort}` | `dav.rs::handle_upload`（`upload_offset = None`，即 PUT） | `api/files.rs::upload_route`（`POST files/upload`，multipart 每个文件） |
+| 删除 | `remove_entry(path, is_dir)` | `dav.rs::handle_delete` | `api/files.rs::delete_route`（`DELETE files?path=`） |
+| 移动/改名 | `rename_entry(from, to)` | `dav.rs::handle_move` | `api/files.rs::move_route`（`POST files/move`） |
+| 建目录 | `create_dir(path)` | `dav.rs::handle_mkcol` | `api/files.rs::mkdir_route`（`POST files/mkdir`，2026-12-19 起走 `FileService::create_dir`，存在即 409 并写 `mkdir` 变更日志） |
 
 - 原子写入细节：临时文件建在目标同目录（保证同卷改名），名为 `.cld-tmp-<uuid>`；`finish()` 刷新关闭句柄后 `rename` 覆盖目标（失败则清理临时文件、原目标不变）；`abort()` 显式清理，`Drop` 兜底清理。`PATCH` 断点续传（seek/append）仍直接写目标文件，保持续传语义。
-- 保留前缀 `.cld-tmp-`：`server.rs::resolve_path` 与 `api.rs::norm_rel` 拒绝包含该前缀的路径；`listing.rs`（WebDAV 列目录）与 `api.rs::api_list_files` 过滤该前缀条目。
+- 保留前缀 `.cld-tmp-`：`server.rs::resolve_path` 与 `api_common::norm_rel` 拒绝包含该前缀的路径；`listing.rs`（WebDAV 列目录）与 `api/files.rs`（`read_visible_entries`）过滤该前缀条目。
 - 辨识：`is_temp_file_name()` 是唯一判定函数。
 
 ## 5. 与既有行为的关系

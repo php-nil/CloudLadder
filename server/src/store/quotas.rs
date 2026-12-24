@@ -1,4 +1,4 @@
-//! Store 领域方法（从 store.rs 拆分，机械搬移）。
+//! Store 领域方法：容量配额（`quotas`）读写与用量统计。
 
 use super::*;
 

@@ -352,22 +352,12 @@
     });
   }
 
-  // 注册 rbac.js 提供的自定义渲染器：embed 选项 `renderers` 会被内核作为内联渲染器映射处理
-  function rbacRenderers() {
-    var r = window.CldRbac && window.CldRbac.renderer;
-    if (!r) return undefined;
-    var map = {};
-    map[r.type || 'cld:rbac'] = r;
-    return map;
-  }
-
   function renderLogin(root) {
     return fetch(CLD_BASE + '/web/pages/login.json', { cache: 'no-cache' })
       .then(function (r) { return r.json(); })
       .then(function (schema) {
         return BuddingSDK.embed(root, schema, {
           helpers: helpers,
-          renderers: rbacRenderers(),
           actions: {
             afterLogin: function () { boot('login'); }
           },
@@ -533,7 +523,6 @@
       routerMode: 'hash',
       documentTitle: '{title} · 文件共享',
       helpers: helpers,
-      renderers: rbacRenderers(),
       actions: Object.assign({
         afterLogout: function () { boot('logout'); },
         // 生成设备令牌：在 Budding 弹窗作用域内完成「提交 → 展示一次性令牌」，不再使用 window.prompt/alert

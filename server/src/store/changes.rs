@@ -1,4 +1,4 @@
-//! Store 领域方法（从 store.rs 拆分，机械搬移）。
+//! Store 领域方法：变更日志（`changes`）写入、游标查询与裁剪水位。
 
 use super::*;
 

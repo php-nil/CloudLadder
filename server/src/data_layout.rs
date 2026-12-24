@@ -57,8 +57,8 @@ pub fn canonical_lenient(path: &Path) -> PathBuf {
     }
 }
 
-/// 创建数据目录及 M2 子目录（versions / recycle / uploads）。
-/// 子目录由 FileService 按需写入（历史版本 / 回收站 / 分块上传分片）。
+/// 创建数据目录及 M2 子目录（versions / recycle / uploads / objects）。
+/// 子目录由 FileService 按需写入（历史版本 / 回收站 / 分块上传分片 / 内容对象库）。
 pub fn init_data_dirs(dir: &Path) -> Result<()> {
     let dirs = [
         dir.to_path_buf(),

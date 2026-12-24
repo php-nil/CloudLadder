@@ -1,4 +1,4 @@
-//! Store 领域方法（从 store.rs 拆分，机械搬移）。
+//! Store 领域方法：登录会话（`sessions`）创建、校验、删除与过期清理。
 
 use super::*;
 

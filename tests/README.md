@@ -54,5 +54,5 @@ gateways\smb\.venv\Scripts\python.exe tests\smoke-smb.py --host 127.0.0.1 --port
 ## 约定
 
 - 新增功能、核心逻辑变更或 Bug 修复必须补充对应单元测试（`server/` 内 `#[cfg(test)]`）或本目录下的回归/冒烟脚本。
-- 新增测试脚本放本目录，并在上表登记；跨目录引用脚本路径时同步更新 `README.md`、`docs/` 与脚本注释。
+- 新增测试脚本放本目录，并在上表登记；跨目录引用脚本路径时同步更新 `AGENTS.md`、`docs/` 与脚本注释。
 - 测试不得依赖个人绝对路径；浏览器、仓库根等公共解析分别放在 `tests/ui/env.mjs` 等公共文件中。
