@@ -5,7 +5,7 @@
 
 | 目录 | 说明 | 状态 |
 | --- | --- | --- |
-| `windows-winfsp/` | Windows 盘符客户端 `cld.exe`（本地免登录代理 + 控制台 + 自有 WinFsp 文件系统），自带 `installer/` 与 `vendor/` | 可用（M1 + M3 起步）：自有 WinFsp 文件系统 + 标准 WebDAV 挂载；支持盘符与目录挂载点（默认 `C:\CloudLadder`，目录由 WinFsp 创建/卸载时移除）；PROPFIND/GET 走 TTL/LRU 缓存（`src/cache.rs`）；已移除 rclone |
+| `windows-winfsp/` | Windows 盘符客户端 `cld.exe`（本地免登录代理 + 控制台 + 自有 WinFsp 文件系统），自带 `installer/` 与 `vendor/` | 可用（M1 + M3 块级缓存，2026-12-25）：自有 WinFsp 文件系统（`src/fs/{winfsp,core,handle,block,convert}.rs`）+ 标准 WebDAV 挂载；支持盘符与目录挂载点（默认 `C:\CloudLadder`，目录由 WinFsp 创建/卸载时移除）；元数据 TTL 缓存 + 1 MiB 块级 Range 懒加载/块级 LRU 缓存（`src/cache.rs`）；写修改落本地 spool，关闭时 ≤8 MiB 原子 `PUT`、>8 MiB 走 `/.cld/api/uploads` 分块上传；已移除 rclone |
 | `cli/` | 跨平台命令行客户端 `cld-cli`（Rust，独立 crate）：文件、历史版本、回收站、共享链接、分块续传、用量/设备、`sync pull` 增量同步 | 可用（MVP，2026-12-19）：仅消费公开 WebDAV + `/.cld/api`，详见 `cli/README.md` |
 
 后续客户端按需新增（不预先建空目录），例如：`web/`（独立 PWA/SPA）、`desktop-gui/`（壳客户端）、`mobile/` 等——可以用任意语言与框架，不必是 Rust。

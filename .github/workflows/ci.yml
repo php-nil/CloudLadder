@@ -95,7 +95,7 @@ jobs:
         shell: pwsh
         run: pwsh -NoProfile -File tests/test-installer.ps1
 
-      - name: 客户端挂载盘端到端冒烟（服务端 + 客户端 + WinFsp 挂载 + 21 项读写 + 本地代理 UI）
+      - name: 客户端挂载盘端到端冒烟（服务端 + 客户端 + WinFsp 挂载 + 23 项读写 + 本地代理 UI）
         shell: pwsh
         run: pwsh -NoProfile -File tests/ci-mount-smoke.ps1
 

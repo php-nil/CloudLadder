@@ -60,7 +60,7 @@
 | 免登录 Web 代理 | 访问 `http://127.0.0.1:端口/` 会转发到服务端，并注入当前账号的 Basic 认证头；服务端下发的 Cookie 原样透传 |
 | 挂载方式 | 不挂载 / 挂载到目录（默认推荐，如 `C:\CloudLadder`）/ 挂载为盘符（如 `X:`）；目录模式优先于盘符，目录由 WinFsp 创建并在卸载时移除 |
 | 挂载实现 | 客户端自有 WinFsp 文件系统（`FileSystemName = CldFS`，卷标 `通云梯`），通过标准 WebDAV 读写服务端；**不再依赖 rclone** |
-| 缓存 | PROPFIND（stat/列目录）走约 1s TTL 缓存，整文件 GET 走约 2s TTL 的 LRU 缓存（单文件上限 64 MiB、总量 256 MiB）；本客户端 PUT/MKCOL/DELETE/MOVE 成功后立即失效相关条目 |
+| 缓存 | PROPFIND（stat/列目录）走约 1s TTL 缓存；文件内容按 1 MiB 块经 HTTP Range GET 懒加载，并进入约 2s TTL 的块级 LRU 缓存（总量 256 MiB）；写入仅把脏块落到本地暂存文件，句柄关闭时 ≤8 MiB 原子 `PUT`、>8 MiB 走 `/.cld/api/uploads` 分块上传；本客户端变更成功后立即失效相关条目 |
 | 挂载管理 | 守护线程每 2 秒检查挂载线程状态；挂载线程异常退出会自动重试（间隔 5 秒）；失败原因显示在控制台并写入 `client.log` |
 | 网络中断 | 服务端暂时不可达时挂载点仍在，文件操作返回 I/O 错误；服务端恢复后无需重新挂载即可继续使用 |
 | 开机自启 | `HKCU\...\Run\CloudLadder` → `"C:\Program Files\CloudLadder\cld.exe" --autostart`，登录后自动恢复代理与挂载 |
@@ -70,6 +70,7 @@
 | 应用和功能卸载项 | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\CloudLadder`：`DisplayName` 通云梯 (CloudLadder)、`DisplayIcon` `cld.exe,0`、`UninstallString` `"...\Uninstall.exe"`、`QuietUninstallString` `"...\Uninstall.exe" --uninstall --yes` |
 | 配置文件 | `%LOCALAPPDATA%\cld\config.json`（`server` / `username` / `password_enc` / `port` / `mount_enabled` / `mount_dir` / `drive`） |
 | 日志 | `%LOCALAPPDATA%\cld\client.log` |
+| 写暂存 | `%LOCALAPPDATA%\cld\tmp\write-*.spool`（仅保存未写回的脏块；句柄关闭/写回后即删除，崩溃遗留会在下次启动时清理） |
 | 控制台接口 | `GET /local/api/status`；`POST /local/api/config`；`POST /local/api/remount`；`POST /local/api/unmount` |
 
 命令行参数（一般不需要手动使用）：

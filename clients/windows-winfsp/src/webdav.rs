@@ -1,18 +1,21 @@
-//! 最小 WebDAV 客户端（只实现 M1 需要的标准方法）：
-//! PROPFIND（Depth 0/1）、GET、PUT、MKCOL、DELETE、MOVE。
+//! 最小 WebDAV 客户端：
+//! 标准 WebDAV 方法（PROPFIND Depth 0/1、Range GET、PUT、MKCOL、DELETE、MOVE）
+//! 与公开的 `/.cld/api/uploads` 分块上传会话接口。
 //!
-//! 只依赖服务端现有标准 WebDAV（dufs 内核），不涉及任何扩展协议。
+//! 只依赖服务端公开 HTTP 契约（标准 WebDAV + `/.cld/api`）。
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
 use crate::vpath::basename_of;
-use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
+use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE, RANGE};
 use reqwest::{Client, Method};
+use serde_json::{json, Value};
 use std::time::{Duration, SystemTime};
 use winfsp_wrs::{
-    NTSTATUS, STATUS_ACCESS_DENIED, STATUS_DISK_FULL, STATUS_INVALID_PARAMETER,
-    STATUS_NETWORK_UNREACHABLE, STATUS_NOT_SUPPORTED, STATUS_OBJECT_NAME_COLLISION,
-    STATUS_OBJECT_NAME_NOT_FOUND, STATUS_SHARING_VIOLATION, STATUS_UNEXPECTED_IO_ERROR,
+    NTSTATUS, STATUS_ACCESS_DENIED, STATUS_DISK_FULL, STATUS_END_OF_FILE,
+    STATUS_INVALID_PARAMETER, STATUS_NETWORK_UNREACHABLE, STATUS_NOT_SUPPORTED,
+    STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_SHARING_VIOLATION,
+    STATUS_UNEXPECTED_IO_ERROR,
 };
 
 const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?>
@@ -104,13 +107,33 @@ impl DavClient {
         Ok(out)
     }
 
-    pub async fn get(&self, vpath: &str) -> Result<Vec<u8>, NTSTATUS> {
-        let resp = self.http.get(self.url(vpath)).send().await.map_err(map_reqwest)?;
+    /// 按字节闭区间 `[start, end]` 读取（块级懒加载使用标准 HTTP Range）。
+    pub async fn get_range(&self, vpath: &str, start: u64, end: u64) -> Result<Vec<u8>, NTSTATUS> {
+        let resp = self
+            .http
+            .get(self.url(vpath))
+            .header(RANGE, format!("bytes={start}-{end}"))
+            .send()
+            .await
+            .map_err(map_reqwest)?;
         let code = resp.status().as_u16();
-        if !(200..300).contains(&code) {
-            return Err(map_status(code));
+        if code == 206 {
+            return Ok(resp.bytes().await.map_err(map_reqwest)?.to_vec());
         }
-        Ok(resp.bytes().await.map_err(map_reqwest)?.to_vec())
+        if code == 200 {
+            // 服务端忽略 Range 返回完整内容时，截取目标区间（仅当完整内容覆盖该区间）
+            let all = resp.bytes().await.map_err(map_reqwest)?;
+            let s = usize::try_from(start).unwrap_or(usize::MAX);
+            let e = usize::try_from(end)
+                .map(|v| v.saturating_add(1))
+                .unwrap_or(usize::MAX)
+                .min(all.len());
+            if s < e {
+                return Ok(all[s..e].to_vec());
+            }
+            return Err(STATUS_UNEXPECTED_IO_ERROR);
+        }
+        Err(map_status(code))
     }
 
     pub async fn put(&self, vpath: &str, data: &[u8]) -> Result<(), NTSTATUS> {
@@ -177,6 +200,90 @@ impl DavClient {
             Err(map_status(code))
         }
     }
+
+    // ---- `/.cld/api/uploads` 分块上传会话 ----
+
+    fn api_url(&self, endpoint: &str) -> String {
+        format!("{}/.cld/api/{}", self.base, endpoint.trim_start_matches('/'))
+    }
+
+    async fn api_json(
+        &self,
+        method: Method,
+        endpoint: &str,
+        body: Option<Value>,
+    ) -> Result<Value, NTSTATUS> {
+        let mut req = self.http.request(method, self.api_url(endpoint));
+        if let Some(b) = body {
+            req = req
+                .header(CONTENT_TYPE, "application/json")
+                .body(b.to_string());
+        }
+        let resp = req.send().await.map_err(map_reqwest)?;
+        let status = resp.status().as_u16();
+        let text = resp.text().await.map_err(map_reqwest)?;
+        parse_api_envelope(status, &text)
+    }
+
+    /// 创建分块上传会话，返回（会话 id，服务端确认的分块大小）。
+    pub async fn upload_create(
+        &self,
+        vpath: &str,
+        total_size: u64,
+        chunk_size: u64,
+    ) -> Result<(String, u64), NTSTATUS> {
+        let data = self
+            .api_json(
+                Method::POST,
+                "uploads",
+                Some(json!({
+                    "path": vpath,
+                    "total_size": total_size,
+                    "chunk_size": chunk_size,
+                })),
+            )
+            .await?;
+        let id = data
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or(STATUS_UNEXPECTED_IO_ERROR)?
+            .to_string();
+        let chunk = data
+            .get("chunk_size")
+            .and_then(Value::as_u64)
+            .filter(|v| *v > 0)
+            .unwrap_or(chunk_size);
+        Ok((id, chunk))
+    }
+
+    /// 上传一个分片（原始字节请求体）。
+    pub async fn upload_chunk(&self, id: &str, idx: u64, data: &[u8]) -> Result<(), NTSTATUS> {
+        let url = self.api_url(&format!("uploads/{id}/chunks/{idx}"));
+        let resp = self
+            .http
+            .put(url)
+            .header(CONTENT_TYPE, "application/octet-stream")
+            .body(data.to_vec())
+            .send()
+            .await
+            .map_err(map_reqwest)?;
+        let status = resp.status().as_u16();
+        let text = resp.text().await.map_err(map_reqwest)?;
+        parse_api_envelope(status, &text).map(|_| ())
+    }
+
+    /// 合并分片并原子写入目标路径。
+    pub async fn upload_complete(&self, id: &str) -> Result<(), NTSTATUS> {
+        self.api_json(Method::POST, &format!("uploads/{id}/complete"), None)
+            .await
+            .map(|_| ())
+    }
+
+    /// 取消上传会话（清理失败时忽略错误）。
+    pub async fn upload_abort(&self, id: &str) {
+        let url = self.api_url(&format!("uploads/{id}"));
+        let _ = self.http.delete(url).send().await;
+    }
 }
 
 /// 虚拟路径（`/a/b` 形式，不含 scheme/host）→ URL 编码后的路径。
@@ -207,6 +314,19 @@ fn map_reqwest(e: reqwest::Error) -> NTSTATUS {
     }
 }
 
+/// 解析 `/.cld/api` 响应信封 `{code, msg, data}`；`code == 0` 返回 `data`。
+fn parse_api_envelope(status: u16, text: &str) -> Result<Value, NTSTATUS> {
+    if !(200..300).contains(&status) {
+        return Err(map_status(status));
+    }
+    let val: Value = serde_json::from_str(text).map_err(|_| STATUS_UNEXPECTED_IO_ERROR)?;
+    let code = val.get("code").and_then(Value::as_i64).unwrap_or(-1);
+    if code != 0 {
+        return Err(STATUS_UNEXPECTED_IO_ERROR);
+    }
+    Ok(val.get("data").cloned().unwrap_or(Value::Null))
+}
+
 fn map_status(code: u16) -> NTSTATUS {
     match code {
         400 => STATUS_INVALID_PARAMETER,
@@ -214,6 +334,7 @@ fn map_status(code: u16) -> NTSTATUS {
         404 => STATUS_OBJECT_NAME_NOT_FOUND,
         405 => STATUS_NOT_SUPPORTED,
         409 | 412 => STATUS_OBJECT_NAME_COLLISION,
+        416 => STATUS_END_OF_FILE,
         423 => STATUS_SHARING_VIOLATION,
         507 => STATUS_DISK_FULL,
         _ => STATUS_UNEXPECTED_IO_ERROR,
@@ -273,4 +394,28 @@ fn parse_multistatus(xml: &str) -> Result<Vec<DavEntry>, NTSTATUS> {
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_envelope_ok_and_error_mapping() {
+        let ok = parse_api_envelope(200, r#"{"code":0,"msg":"ok","data":{"id":"u1"}}"#).unwrap();
+        assert_eq!(ok["id"], "u1");
+        assert_eq!(parse_api_envelope(507, "{}"), Err(STATUS_DISK_FULL));
+        assert_eq!(parse_api_envelope(404, "{}"), Err(STATUS_OBJECT_NAME_NOT_FOUND));
+        assert_eq!(
+            parse_api_envelope(200, r#"{"code":1,"msg":"bad"}"#),
+            Err(STATUS_UNEXPECTED_IO_ERROR)
+        );
+    }
+
+    #[test]
+    fn map_status_covers_range_and_quota() {
+        assert_eq!(map_status(416), STATUS_END_OF_FILE);
+        assert_eq!(map_status(507), STATUS_DISK_FULL);
+        assert_eq!(map_status(409), STATUS_OBJECT_NAME_COLLISION);
+    }
 }

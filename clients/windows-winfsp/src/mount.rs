@@ -305,4 +305,15 @@ pub fn cleanup_stale() {
             let _ = std::fs::remove_file(p);
         }
     }
+    // 清理崩溃遗留的块级写入暂存文件（单实例启动时不会再有其它句柄占用）
+    let tmp_dir = data_dir().join("tmp");
+    if let Ok(entries) = std::fs::read_dir(&tmp_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("write-") && name.ends_with(".spool") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
 }

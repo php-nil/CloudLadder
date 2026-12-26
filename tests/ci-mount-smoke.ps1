@@ -4,7 +4,7 @@
 
 流程：启动隔离服务端 -> 以隔离 LOCALAPPDATA 启动 cld.exe ->
 POST /local/api/config 配置账号并自动挂载 -> 等待挂载就绪 ->
-跑 tests/smoke-client.ps1（21 项）-> 跑 tests/ui/ui_proxy_test.mjs
+跑 tests/smoke-client.ps1（23 项）-> 跑 tests/ui/ui_proxy_test.mjs
 （本地代理免登录 Web UI，需 Chrome/Edge）-> 卸载并清理进程。
 
 用法（在仓库根目录执行，需已构建 dist/cld-server.exe 与 dist/cld.exe）：
@@ -17,6 +17,7 @@ param(
     [int]$ServerPort = 5099,
     [int]$LocalPort = 8678,
     [string[]]$DriveCandidates = @('Q', 'R', 'S', 'T', 'U', 'V'),
+    [string]$MountDir = '',
     [switch]$SkipUiProxy
 )
 
@@ -32,11 +33,18 @@ foreach ($exe in @($ServerExe, $ClientExe)) {
     if (-not (Test-Path $exe)) { throw "找不到可执行文件：$exe（先执行 bash scripts/build.sh）" }
 }
 
-# 选一个空闲盘符
-$usedDrives = (Get-PSDrive -PSProvider FileSystem).Name | ForEach-Object { $_.ToUpperInvariant() }
-$DriveLetter = ($DriveCandidates | Where-Object { $_.ToUpperInvariant() -notin $usedDrives } | Select-Object -First 1)
-if (-not $DriveLetter) { throw "候选盘符全部被占用：$($DriveCandidates -join ',')" }
-Write-Host "使用盘符 ${DriveLetter}:"
+# 选一个空闲盘符（指定 -MountDir 时改用目录挂载点）
+$useDirMount = -not [string]::IsNullOrWhiteSpace($MountDir)
+$DriveLetter = ''
+if (-not $useDirMount) {
+    $usedDrives = (Get-PSDrive -PSProvider FileSystem).Name | ForEach-Object { $_.ToUpperInvariant() }
+    $DriveLetter = ($DriveCandidates | Where-Object { $_.ToUpperInvariant() -notin $usedDrives } | Select-Object -First 1)
+    if (-not $DriveLetter) { throw "候选盘符全部被占用：$($DriveCandidates -join ',')" }
+    Write-Host "使用盘符 ${DriveLetter}:"
+} else {
+    $MountDir = [System.IO.Path]::GetFullPath($MountDir)
+    Write-Host "使用目录挂载点 $MountDir"
+}
 
 # 隔离工作目录（tmpshare，gitignore）
 $WorkDir = Join-Path $RepoRoot ("tmpshare/mount-smoke-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -92,8 +100,8 @@ try {
         username      = 'admin'
         password      = 'admin123'
         mount_enabled = $true
-        drive         = "$DriveLetter`:"
-        mount_dir     = ''
+        drive         = if ($useDirMount) { '' } else { "$DriveLetter`:" }
+        mount_dir     = if ($useDirMount) { $MountDir } else { '' }
     } | ConvertTo-Json) -TimeoutSec 30
     if (-not $resp.ok) { throw "配置客户端失败：$($resp.msg)" }
     Write-Host "客户端配置已保存：$($resp.msg)"
@@ -111,8 +119,12 @@ try {
     }
     Write-Host "挂载就绪：$($st.mount_target)"
 
-    # 6. 挂载盘 21 项读写冒烟（子进程运行以获取退出码）
-    & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'smoke-client.ps1') -DriveLetter $DriveLetter
+    # 6. 挂载盘 23 项读写冒烟（子进程运行以获取退出码）
+    if ($useDirMount) {
+        & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'smoke-client.ps1') -MountDir $MountDir
+    } else {
+        & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'smoke-client.ps1') -DriveLetter $DriveLetter
+    }
     if ($LASTEXITCODE -ne 0) { throw "smoke-client.ps1 存在失败项（exit $LASTEXITCODE）" }
 
     # 7. 本地代理免登录 Web UI 冒烟（需要 Chrome/Edge）
@@ -132,7 +144,11 @@ try {
         }
     }
 
-    Write-Host "=== 客户端挂载冒烟通过（盘符 ${DriveLetter}:）==="
+    if ($useDirMount) {
+        Write-Host "=== 客户端挂载冒烟通过（目录 $MountDir）==="
+    } else {
+        Write-Host "=== 客户端挂载冒烟通过（盘符 ${DriveLetter}:）==="
+    }
     $script:ok = $true
     exit 0
 }

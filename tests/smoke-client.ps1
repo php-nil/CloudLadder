@@ -49,6 +49,41 @@ Step 'write-read-2mb-binary' {
     "len=$($back.Length) shaMatch=$($h1 -eq $h2)"
 }
 
+Step 'write-read-10mb-chunked' {
+    # 超过 8 MiB 阈值：走分块上传会话；读取按 1 MiB 块 Range 懒加载
+    $size = 10 * 1024 * 1024
+    $bytes = New-Object byte[] $size
+    [System.Random]::new(99).NextBytes($bytes)
+    [IO.File]::WriteAllBytes("$base\a\big10m.bin", $bytes)
+    $back = [IO.File]::ReadAllBytes("$base\a\big10m.bin")
+    if ($back.Length -ne $size) { throw "length=$($back.Length)" }
+    $h1 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+    $h2 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($back))
+    if ($h1 -ne $h2) { throw "sha mismatch" }
+    "len=$($back.Length) shaMatch=True"
+}
+
+Step 'modify-existing-large-file' {
+    # 打开已有大文件后只改中间 64 字节：未修改块应保持原内容
+    $p = "$base\a\big10m.bin"
+    $orig = [IO.File]::ReadAllBytes($p)
+    $offset = 5000000
+    $patch = New-Object byte[] 64
+    [System.Random]::new(7).NextBytes($patch)
+    $fs = [IO.File]::Open($p, 'Open', 'ReadWrite', 'None')
+    try {
+        $fs.Seek($offset, 'Begin') | Out-Null
+        $fs.Write($patch, 0, $patch.Length)
+    } finally { $fs.Close() }
+    [Array]::Copy($patch, 0, $orig, $offset, $patch.Length)
+    $back = [IO.File]::ReadAllBytes($p)
+    if ($back.Length -ne $orig.Length) { throw "length=$($back.Length)" }
+    $h1 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($orig))
+    $h2 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($back))
+    if ($h1 -ne $h2) { throw "sha mismatch" }
+    "offset=$offset len=$($back.Length) shaMatch=True"
+}
+
 Step 'create-empty-dir' {
     New-Item -ItemType Directory -Path "$base\empty" | Out-Null
     (Get-ChildItem "$base\empty" -Force | Measure-Object).Count -eq 0

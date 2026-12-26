@@ -59,7 +59,7 @@
 | `DELETE /uploads/<id>` | 取消会话并删除分片 |
 
 - 会话默认 7 天过期，由启动维护清理。
-- **PATCH 断点续传（WebDAV `X-Update-Range`，dufs 上游语义）自 2026-12-19 起宣布为兼容保留（deprecated）**：它原位直写目标文件、绕过 `FileService`，**没有**历史版本快照/配额校验/变更日志，与上表分块上传语义不一致。新客户端一律走 `/.cld/api/uploads` 分块续传（`cld.exe` / `cld-cli` 已是）；PATCH 仅服务 dufs 生态工具，未来如有依赖再评估把原位写收敛进 `FileService`。
+- **PATCH 断点续传（WebDAV `X-Update-Range`，dufs 上游语义）自 2026-12-19 起宣布为兼容保留（deprecated）**：它原位直写目标文件、绕过 `FileService`，**没有**历史版本快照/配额校验/变更日志，与上表分块上传语义不一致。新客户端一律走 `/.cld/api/uploads` 分块续传（`cld-cli` 已是；`cld.exe` 对 >8 MiB 文件已走分块上传，≤8 MiB 走原子 `PUT`）；PATCH 仅服务 dufs 生态工具，未来如有依赖再评估把原位写收敛进 `FileService`。
 
 ### 2.4 配额（#4）
 
