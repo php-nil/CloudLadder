@@ -48,22 +48,31 @@ fn logs_keyset_metrics_auth_cache_and_storage_pragmas() {
         assert_eq!(r.status().as_u16(), 200);
     }
 
-    // 1) 轮询日志直到异步队列批量落库（最多 2s）
-    let mut total = 0i64;
+    // 1) 轮询指标直到异步队列全部落库（最多 2s）；之后只有被跳过的 API GET，总数应保持稳定
+    let mut enqueued = 0u64;
     for _ in 0..40 {
-        let data = api_json(
-            c.get(format!("{}/.cld/api/admin/logs?page=1&pageSize=2", srv.base))
+        let m = api_json(
+            c.get(format!("{}/.cld/api/admin/metrics", srv.base))
                 .basic_auth("admin", Some("admin123"))
                 .send()
                 .unwrap(),
         );
-        total = data["total"].as_i64().unwrap_or(0);
-        if total >= 10 {
+        enqueued = m["access_log"]["enqueued"].as_u64().unwrap_or(0);
+        let inserted = m["access_log"]["inserted"].as_u64().unwrap_or(0);
+        if enqueued >= 11 && inserted == enqueued {
             break;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(total >= 10, "访问日志应由异步队列批量落库（total={total}）");
+    assert!(enqueued >= 11, "访问日志应已入队（enqueued={enqueued}）");
+    let first = api_json(
+        c.get(format!("{}/.cld/api/admin/logs?page=1&pageSize=2", srv.base))
+            .basic_auth("admin", Some("admin123"))
+            .send()
+            .unwrap(),
+    );
+    let total = first["total"].as_i64().unwrap_or(0);
+    assert_eq!(total, enqueued as i64, "队列落库后日志总数与入队数一致");
 
     // 2) 页码模式仍返回 {items, total, page, pageSize}
     let page = api_json(
