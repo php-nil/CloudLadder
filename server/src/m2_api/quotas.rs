@@ -4,41 +4,10 @@ use super::{as_object, json_i64, json_str, rel_of_vpath, ApiResult};
 use crate::api_common::{bad, can, internal, norm_rel, read_json_body, require_admin};
 use crate::server::Server;
 use crate::store::{QuotaRow, SessionUser};
-use crate::utils::{fmt_size, fmt_time};
+use crate::utils::{fmt_size, fmt_time, parse_size_bytes};
 use hyper::body::Incoming;
 use hyper::{Method, StatusCode};
 use serde_json::{json, Value};
-
-fn parse_size_bytes(input: &str) -> Result<i64, String> {
-    let value = input.trim();
-    if value.is_empty() {
-        return Err("容量不能为空".to_string());
-    }
-    let bytes = value.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() && bytes[i].is_ascii_digit() {
-        i += 1;
-    }
-    if i == 0 {
-        return Err(format!("无效的容量 `{value}`，示例：1g / 500m / 1024"));
-    }
-    let num: u64 = value[..i]
-        .parse()
-        .map_err(|_| format!("无效的容量 `{value}`"))?;
-    let unit = value[i..].to_ascii_lowercase();
-    let factor: u64 = match unit.as_str() {
-        "" | "b" => 1,
-        "k" | "kb" | "kib" => 1024,
-        "m" | "mb" | "mib" => 1024 * 1024,
-        "g" | "gb" | "gib" => 1024 * 1024 * 1024,
-        "t" | "tb" | "tib" => 1024 * 1024 * 1024 * 1024,
-        _ => return Err(format!("无效的容量单位 `{unit}`（支持 b/k/m/g/t）")),
-    };
-    let total = num
-        .checked_mul(factor)
-        .ok_or_else(|| format!("容量过大 `{value}`"))?;
-    i64::try_from(total).map_err(|_| format!("容量过大 `{value}`"))
-}
 
 fn quota_json(q: &QuotaRow, used: i64) -> Value {
     let pct = if q.limit_bytes > 0 {

@@ -8,9 +8,10 @@
 //! - 提取码优先取请求头 `X-Share-Password`，其次查询参数 `pwd`（浏览器表单首次提交），
 //!   验证成功后下发短期 `HttpOnly` Cookie，目录页导航不再在 URL 中传播 `pwd`。
 
-use crate::file_service::{is_temp_file_name, QuotaExceeded};
+use crate::file_service::QuotaExceeded;
 use crate::fs_path::{
-    guard_root_contained, is_valid_request_component, resolve_fs_path, FsPathResolution,
+    guard_root_contained, is_temp_file_name, is_valid_request_segment, resolve_fs_path,
+    FsPathResolution,
 };
 use crate::http_utils::{body_full, IncomingStream};
 use crate::routes;
@@ -21,10 +22,9 @@ use anyhow::Result;
 use futures_util::TryStreamExt;
 use headers::{ContentLength, HeaderMapExt};
 use hyper::body::Incoming;
-use hyper::header::{HeaderMap, HeaderValue, CONTENT_TYPE, COOKIE, SET_COOKIE};
+use hyper::header::{HeaderValue, CONTENT_TYPE, SET_COOKIE};
 use hyper::{Method, Request, StatusCode};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use tokio_util::io::StreamReader;
@@ -67,10 +67,7 @@ pub(crate) async fn handle_share(
         prefix,
         &format!("/{}/{}/{}", routes::ROOT, routes::SEG_SHARE, token),
     );
-    let query: HashMap<String, String> =
-        form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes())
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
+    let query = crate::http_utils::query_params(req);
     // 提取码：请求头优先，其次查询参数（浏览器表单首次提交）；Cookie 只存派生凭据，不存明文
     let header_pwd = req
         .headers()
@@ -91,7 +88,7 @@ pub(crate) async fn handle_share(
                 .await
                 .unwrap_or(false)
         } else {
-            share_cookie_value(req.headers(), &cookie_name)
+            crate::http_utils::cookie_value(req.headers(), &cookie_name)
                 .is_some_and(|v| v == expected_cookie)
         };
         if !ok {
@@ -152,14 +149,7 @@ pub(crate) async fn handle_share(
             }
         }
         for seg in subpath.split('/') {
-            if seg.is_empty()
-                || seg == "."
-                || seg == ".."
-                || seg.contains('\\')
-                || seg.contains('\0')
-                || is_temp_file_name(seg)
-                || !is_valid_request_component(seg)
-            {
+            if !is_valid_request_segment(seg) || is_temp_file_name(seg) {
                 return plain(res, StatusCode::BAD_REQUEST, "路径不合法");
             }
         }
@@ -302,19 +292,36 @@ pub(crate) async fn handle_share(
     }
 }
 
-fn check_share_state(share: &ShareRow) -> Result<(), (StatusCode, &'static str)> {
+/// 分享链接当前状态：公开路由与 `/.cld/api/shares` 管理接口共用同一判定。
+pub(crate) enum ShareState {
+    Active,
+    Revoked,
+    Expired,
+    DownloadLimitReached,
+}
+
+pub(crate) fn share_state(share: &ShareRow) -> ShareState {
     if share.revoked_at.is_some() {
-        return Err((StatusCode::NOT_FOUND, "分享链接不存在"));
+        return ShareState::Revoked;
     }
     if share.expires_at.is_some_and(|t| t <= crate::store::now_ts()) {
-        return Err((StatusCode::GONE, "分享链接已过期"));
+        return ShareState::Expired;
     }
-    if let Some(max) = share.max_downloads {
-        if share.downloads >= max {
-            return Err((StatusCode::GONE, "分享链接下载次数已用完"));
+    if share.max_downloads.is_some_and(|max| share.downloads >= max) {
+        return ShareState::DownloadLimitReached;
+    }
+    ShareState::Active
+}
+
+fn check_share_state(share: &ShareRow) -> Result<(), (StatusCode, &'static str)> {
+    match share_state(share) {
+        ShareState::Active => Ok(()),
+        ShareState::Revoked => Err((StatusCode::NOT_FOUND, "分享链接不存在")),
+        ShareState::Expired => Err((StatusCode::GONE, "分享链接已过期")),
+        ShareState::DownloadLimitReached => {
+            Err((StatusCode::GONE, "分享链接下载次数已用完"))
         }
     }
-    Ok(())
 }
 
 fn token_prefix(token: &str) -> &str {
@@ -328,19 +335,6 @@ fn share_cookie_expected(password_hash: &str, token: &str) -> String {
     h.update(b"|");
     h.update(token.as_bytes());
     hex::encode(h.finalize())
-}
-
-fn share_cookie_value(headers: &HeaderMap<HeaderValue>, name: &str) -> Option<String> {
-    let raw = headers.get(COOKIE)?.to_str().ok()?;
-    for part in raw.split(';') {
-        let part = part.trim();
-        if let Some(v) = part.strip_prefix(&format!("{name}=")) {
-            if !v.is_empty() {
-                return Some(v.to_string());
-            }
-        }
-    }
-    None
 }
 
 async fn resolve_share_path(server: &Server, rel: &str) -> Result<PathBuf, (StatusCode, String)> {

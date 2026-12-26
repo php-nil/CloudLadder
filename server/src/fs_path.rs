@@ -19,6 +19,14 @@ pub enum FsPathResolution {
     Invalid,
 }
 
+/// 原子写入临时文件前缀（保留名，不参与目录列举，拒绝通过请求路径访问/创建）。
+pub const TEMP_FILE_PREFIX: &str = ".cld-tmp-";
+
+/// 是否为内部临时文件名（目录列举时隐藏，请求路径拒绝）。
+pub fn is_temp_file_name(name: &str) -> bool {
+    name.starts_with(TEMP_FILE_PREFIX)
+}
+
 /// 单个路径分量是否允许出现在请求路径中：拒绝 NTFS 数据流语法；
 /// Windows 下还要求它是可创建/寻址的合法名字（无保留名、无尾部点空格等）。
 pub fn is_valid_request_component(part: &str) -> bool {
@@ -29,6 +37,17 @@ pub fn is_valid_request_component(part: &str) -> bool {
         return false;
     }
     true
+}
+
+/// 已解码的单个请求路径分量是否合法：拒绝空段、`.`/`..`、路径分隔符、反斜杠、
+/// NUL 与平台非法分量（NTFS 数据流、Windows 保留名/尾点空格等）。
+/// WebDAV、API 与分享路由的分段校验共用本函数。
+pub fn is_valid_request_segment(seg: &str) -> bool {
+    !seg.is_empty()
+        && seg != "."
+        && seg != ".."
+        && !seg.contains(['/', '\\', '\0'])
+        && is_valid_request_component(seg)
 }
 
 /// 请求路径是否使用了 Windows 8.3 短名别名。

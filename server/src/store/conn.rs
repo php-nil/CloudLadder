@@ -111,46 +111,7 @@ impl Store {
         }
         let conn = Connection::open(path).with_context(|| format!("open sqlite {}", path.display()))?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
-        conn.execute_batch(
-            r#"
-            PRAGMA journal_mode = WAL;
-            PRAGMA foreign_keys = ON;
-            CREATE TABLE IF NOT EXISTS users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-                password_hash TEXT NOT NULL,
-                is_admin INTEGER NOT NULL DEFAULT 0,
-                created_at INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS perms (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                path TEXT NOT NULL,
-                perm TEXT NOT NULL CHECK(perm IN ('ro','rw')),
-                UNIQUE(user_id, path)
-            );
-            CREATE TABLE IF NOT EXISTS sessions (
-                token TEXT PRIMARY KEY,
-                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                expires_at INTEGER NOT NULL,
-                created_at INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS logs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ts INTEGER NOT NULL,
-                username TEXT NOT NULL DEFAULT '',
-                method TEXT NOT NULL,
-                path TEXT NOT NULL,
-                status INTEGER NOT NULL,
-                ip TEXT NOT NULL DEFAULT ''
-            );
-            CREATE INDEX IF NOT EXISTS idx_logs_ts ON logs(ts DESC);
-            CREATE TABLE IF NOT EXISTS meta (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            );
-            "#,
-        )?;
+        conn.execute_batch(schema::BASELINE_SCHEMA)?;
         conn.execute_batch(&settings.conn_pragmas())
             .context("apply sqlite writer pragmas")?;
         schema::migrate(&conn)?;

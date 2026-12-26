@@ -4,6 +4,7 @@
 //! 表维持引用计数，引用归零且过宽限期（`OBJECT_GRACE_SECS`）后由维护任务清理。
 
 use super::*;
+use crate::fs_path::TEMP_FILE_PREFIX;
 
 impl FileService {
     /// 内容对象库根目录（schema v5，CAS）。

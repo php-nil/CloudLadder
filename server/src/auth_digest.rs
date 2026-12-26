@@ -6,11 +6,7 @@
 
 #[cfg(test)]
 use crate::args::DEFAULT_DIGEST_AUTH_TIMEOUT;
-use crate::{
-    args::Args,
-    server::Response,
-    utils::unix_now,
-};
+use crate::{server::Response, utils::unix_now};
 
 use anyhow::{bail, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -73,8 +69,8 @@ lazy_static! {
         Mutex::new(HashMap::new());
 }
 
-pub fn www_authenticate(res: &mut Response, args: &Args, stale: bool) -> Result<()> {
-    if args.auth.use_hashed_password() {
+pub fn www_authenticate(res: &mut Response, use_hashed_password: bool, stale: bool) -> Result<()> {
+    if use_hashed_password {
         let basic = HeaderValue::from_str(&format!("Basic realm=\"{REALM}\""))?;
         res.headers_mut().insert(WWW_AUTHENTICATE, basic);
     } else {
@@ -738,10 +734,8 @@ mod tests {
 
     #[test]
     fn test_www_authenticate_stale_flag() {
-        let args = Args::default();
-
         let mut res = Response::default();
-        www_authenticate(&mut res, &args, true).unwrap();
+        www_authenticate(&mut res, false, true).unwrap();
         let challenges: Vec<&str> = res
             .headers()
             .get_all(WWW_AUTHENTICATE)
@@ -751,7 +745,7 @@ mod tests {
         assert!(challenges.iter().any(|v| v.contains("stale=true")));
 
         let mut res = Response::default();
-        www_authenticate(&mut res, &args, false).unwrap();
+        www_authenticate(&mut res, false, false).unwrap();
         let challenges: Vec<&str> = res
             .headers()
             .get_all(WWW_AUTHENTICATE)

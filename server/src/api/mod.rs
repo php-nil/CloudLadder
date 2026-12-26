@@ -118,6 +118,11 @@ async fn dispatch(
 }
 
 async fn me_json(server: &Server, user: &SessionUser) -> Result<Value, (StatusCode, String)> {
+    Ok(identity_json(server, user, true).await)
+}
+
+/// `/me` 与登录响应的用户身份快照（有效权限、角色列表）；登录响应不含 `role_mode`。
+async fn identity_json(server: &Server, user: &SessionUser, with_role_mode: bool) -> Value {
     let (admin_eff, perms) = users::effective_perm_infos(server, user.id).await;
     let uid = user.id;
     let roles = server
@@ -125,14 +130,17 @@ async fn me_json(server: &Server, user: &SessionUser) -> Result<Value, (StatusCo
         .blocking(move |s| s.user_roles(uid))
         .await
         .unwrap_or_default();
-    Ok(json!({
+    let mut value = json!({
         "id": user.id,
         "username": user.username,
         "is_admin": user.is_admin || admin_eff,
-        "role_mode": if user.is_admin { "admin" } else { "user" },
         "perms": perms,
         "roles": roles,
-    }))
+    });
+    if with_role_mode {
+        value["role_mode"] = json!(if user.is_admin { "admin" } else { "user" });
+    }
+    value
 }
 
 async fn api_login(
@@ -157,22 +165,11 @@ async fn api_login(
         .await
         .map_err(|e| e.to_string())?;
     set_session_cookie(res, &token, SESSION_TTL);
-    let (admin_eff, perms) = users::effective_perm_infos(server, user.id).await;
-    let roles = server
-        .store
-        .blocking(move |s| s.user_roles(user_id))
-        .await
-        .unwrap_or_default();
+    let data = identity_json(server, &user, false).await;
     send_json(
         res,
         StatusCode::OK,
-        &json!({"code": 0, "msg": "ok", "data": {
-            "id": user.id,
-            "username": user.username,
-            "is_admin": user.is_admin || admin_eff,
-            "perms": perms,
-            "roles": roles,
-        }}),
+        &json!({"code": 0, "msg": "ok", "data": data}),
     );
     Ok(())
 }

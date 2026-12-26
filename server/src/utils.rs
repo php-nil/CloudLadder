@@ -383,31 +383,44 @@ pub fn is_ipv6_available() -> bool {
     std::net::TcpListener::bind("[::]:0").is_ok() && std::net::TcpListener::bind("[::1]:0").is_ok()
 }
 
-/// 解析带单位的人读容量（`1g` / `500m` / `1024`），返回字节数。
-pub fn parse_size(value: &str) -> Result<u64> {
-    let value = value.trim();
+/// 解析带单位的人读容量（`1g` / `500m` / `1024`），返回字节数（i64，配额接口用）。
+/// 中文错误提示；`parse_size` 与 `/api/quotas` 共用唯一解析实现。
+pub fn parse_size_bytes(input: &str) -> Result<i64, String> {
+    let value = input.trim();
+    if value.is_empty() {
+        return Err("容量不能为空".to_string());
+    }
     let bytes = value.as_bytes();
     let mut i = 0;
     while i < bytes.len() && bytes[i].is_ascii_digit() {
         i += 1;
     }
     if i == 0 {
-        return Err(anyhow!("Invalid size `{value}`, expected e.g. 4m, 20m, 1g"));
+        return Err(format!("无效的容量 `{value}`，示例：1g / 500m / 1024"));
     }
     let num: u64 = value[..i]
         .parse()
-        .with_context(|| format!("Invalid size `{value}`"))?;
+        .map_err(|_| format!("无效的容量 `{value}`"))?;
     let unit = value[i..].to_ascii_lowercase();
-    let factor = match unit.as_str() {
+    let factor: u64 = match unit.as_str() {
         "" | "b" => 1,
         "k" | "kb" | "kib" => 1024,
         "m" | "mb" | "mib" => 1024 * 1024,
         "g" | "gb" | "gib" => 1024 * 1024 * 1024,
         "t" | "tb" | "tib" => 1024 * 1024 * 1024 * 1024,
-        _ => return Err(anyhow!("Invalid size `{value}`, unknown unit `{unit}` (expected b, k, m, g, t)")),
+        _ => return Err(format!("无效的容量单位 `{unit}`（支持 b/k/m/g/t）")),
     };
-    num.checked_mul(factor)
-        .ok_or_else(|| anyhow!("Invalid size `{value}`, value is too large"))
+    let total = num
+        .checked_mul(factor)
+        .ok_or_else(|| format!("容量过大 `{value}`"))?;
+    i64::try_from(total).map_err(|_| format!("容量过大 `{value}`"))
+}
+
+/// 解析带单位的人读容量（`1g` / `500m` / `1024`），返回字节数。
+pub fn parse_size(value: &str) -> Result<u64> {
+    parse_size_bytes(value)
+        .map(|v| v as u64)
+        .map_err(anyhow::Error::msg)
 }
 
 /// serde 反序列化辅助：接受带单位的大小字符串或字节数（用于 `[retention]` 等配置段）。
@@ -479,6 +492,16 @@ pub fn fmt_size(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_parse_size_units() {
+        assert_eq!(parse_size("1024").unwrap(), 1024);
+        assert_eq!(parse_size("4m").unwrap(), 4 * 1024 * 1024);
+        assert_eq!(parse_size("1g").unwrap(), 1024 * 1024 * 1024);
+        assert_eq!(parse_size_bytes("500kib").unwrap(), 500 * 1024);
+        assert!(parse_size("12x").is_err());
+        assert!(parse_size_bytes("").is_err());
+    }
 
     #[test]
     fn test_archive_safe_names() {

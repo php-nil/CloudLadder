@@ -5,23 +5,14 @@
 use crate::server::{Response, Server};
 use crate::store::{SessionUser, Store};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use hyper::header::{HeaderMap, HeaderValue, AUTHORIZATION, COOKIE, SET_COOKIE};
+use hyper::header::{HeaderMap, HeaderValue, AUTHORIZATION, SET_COOKIE};
 use hyper::Request;
 
 pub const SESSION_COOKIE: &str = "cld_sid";
 pub const SESSION_TTL: i64 = 7 * 24 * 3600;
 
 pub fn cookie_token(headers: &HeaderMap<HeaderValue>) -> Option<String> {
-    let raw = headers.get(COOKIE)?.to_str().ok()?;
-    for part in raw.split(';') {
-        let part = part.trim();
-        if let Some(v) = part.strip_prefix(&format!("{SESSION_COOKIE}=")) {
-            if !v.is_empty() {
-                return Some(v.to_string());
-            }
-        }
-    }
-    None
+    crate::http_utils::cookie_value(headers, SESSION_COOKIE)
 }
 
 pub fn bearer_token(headers: &HeaderMap<HeaderValue>) -> Option<String> {

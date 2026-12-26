@@ -21,7 +21,9 @@
 mod maintenance;
 mod objects;
 
+use crate::fs_path::{is_temp_file_name, TEMP_FILE_PREFIX};
 use crate::store::{looks_like_sha256, now_ts, RecycleRow, Store, VersionRow};
+use crate::utils::fmt_size;
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
@@ -65,18 +67,10 @@ impl Default for RetentionSettings {
     }
 }
 
-/// 原子写入临时文件前缀（保留名，拒绝通过 HTTP 路径直接访问）。
-pub const TEMP_FILE_PREFIX: &str = ".cld-tmp-";
-
 /// 零引用内容对象的清理宽限期（秒）：避免正在恢复/读取的对象被并发裁剪立即删除。
 pub const OBJECT_GRACE_SECS: i64 = 24 * 3600;
 /// 常驻周期维护间隔（秒）：版本/回收站/上传/会话清理、日志与变更保留治理、对象库清扫。
 pub const PERIODIC_MAINTENANCE_SECS: u64 = 3600;
-
-/// 是否为内部临时文件名（目录列举时隐藏，请求路径拒绝）。
-pub fn is_temp_file_name(name: &str) -> bool {
-    name.starts_with(TEMP_FILE_PREFIX)
-}
 
 /// 超出配额时返回的错误；HTTP 入口据此响应 507 Insufficient Storage。
 #[derive(Debug)]
@@ -364,9 +358,9 @@ impl FileService {
                 return Err(QuotaExceeded {
                     message: format!(
                         "超出配额限制：{label} 上限 {}，已用 {}，本次写入 {}",
-                        fmt_bytes(q.limit_bytes),
-                        fmt_bytes(usage.max(0)),
-                        fmt_bytes(new_size)
+                        fmt_size(q.limit_bytes.max(0) as u64),
+                        fmt_size(usage.max(0) as u64),
+                        fmt_size(new_size.max(0) as u64)
                     ),
                 }
                 .into());
@@ -808,19 +802,6 @@ fn retention_cutoff(days: u32) -> Option<i64> {
         None
     } else {
         Some(now_ts() - days as i64 * 86400)
-    }
-}
-
-fn fmt_bytes(n: i64) -> String {
-    let n = n.max(0) as f64;
-    if n < 1024.0 {
-        format!("{} B", n as i64)
-    } else if n < 1024.0 * 1024.0 {
-        format!("{:.1} KB", n / 1024.0)
-    } else if n < 1024.0 * 1024.0 * 1024.0 {
-        format!("{:.1} MB", n / 1024.0 / 1024.0)
-    } else {
-        format!("{:.2} GB", n / 1024.0 / 1024.0 / 1024.0)
     }
 }
 

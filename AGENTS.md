@@ -99,6 +99,7 @@
 | 路线与规划 | 多客户端 MVP 路线 | `docs/multi-client-mvp-plan.md` | 单服务端 + 多客户端 + 功能优先主线 |
 | 架构与设计 | 角色与目录权限（RBAC） | `docs/admin-role-permission-design.md` | 索引（子文档 `docs/admin-role-permission-design/`） |
 | 架构与设计 | 类 NAS 扩展可行性评估 | `docs/nas-expansion-feasibility.md` | 扩展可行性、数据层与版本存储改造记录 |
+| 架构与设计 | 架构审查报告 | `docs/architecture-review.md` | 索引（子文档 `docs/architecture-review/`，§1–§8 五轮审查与决策记录） |
 | 客户端 | 客户端说明 | `clients/README.md`、`clients/cli/README.md` | 多客户端边界、新增约定与 `cld-cli` 命令/同步语义 |
 | 网关（SMB） | SMB 网关设计 | `docs/smb-oracle-shim.md` | SMB2 → 公开 HTTP 网关设计与内嵌 SMB 说明 |
 | 网关（SMB） | 网关说明 | `gateways/README.md`、`gateways/smb/README.md` | 网关定位、运行方式与已知限制 |

@@ -4,38 +4,21 @@ use super::{as_object, json_i64, json_str, ApiResult};
 use crate::api_common::{bad, can, internal, norm_rel, read_json_body, resolve_api_fs_path};
 use crate::routes;
 use crate::server::Server;
+use crate::share::{share_state, ShareState};
 use crate::store::{hash_password, now_ts, SessionUser, ShareRow};
 use crate::utils::fmt_time;
 use hyper::body::Incoming;
 use hyper::{Method, StatusCode};
 use serde_json::{json, Value};
 
-fn share_active(row: &ShareRow) -> bool {
-    if row.revoked_at.is_some() {
-        return false;
-    }
-    let now = now_ts();
-    if row.expires_at.is_some_and(|t| t <= now) {
-        return false;
-    }
-    if let Some(max) = row.max_downloads {
-        if row.downloads >= max {
-            return false;
-        }
-    }
-    true
-}
-
 fn share_json(row: &ShareRow, path_prefix: &str) -> Value {
-    let active = share_active(row);
-    let status_text = if row.revoked_at.is_some() {
-        "已撤销"
-    } else if row.expires_at.is_some_and(|t| t <= now_ts()) {
-        "已过期"
-    } else if row.max_downloads.is_some_and(|m| row.downloads >= m) {
-        "下载次数已用完"
-    } else {
-        "有效"
+    let state = share_state(row);
+    let active = matches!(state, ShareState::Active);
+    let status_text = match state {
+        ShareState::Active => "有效",
+        ShareState::Revoked => "已撤销",
+        ShareState::Expired => "已过期",
+        ShareState::DownloadLimitReached => "下载次数已用完",
     };
     let expires_text = match row.expires_at {
         None => "永久有效".to_string(),

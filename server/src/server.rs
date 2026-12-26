@@ -6,8 +6,8 @@ use crate::dav::{
     check_preconditions_for_meta, parse_upload_offset, set_webdav_headers, status_not_found,
 };
 use crate::error::DufsErrorCode;
-use crate::file_service::{is_temp_file_name, FileService};
-use crate::fs_path::FsPathResolution;
+use crate::file_service::FileService;
+use crate::fs_path::{is_temp_file_name, FsPathResolution};
 use crate::http_utils::{body_full, drain_or_close_body};
 use crate::routes;
 use crate::store::Store;
@@ -33,6 +33,29 @@ pub(crate) type HeadRequest = hyper::Request<()>;
 pub type Response = crate::http_utils::BoxResponse;
 
 pub(crate) const BUF_SIZE: usize = 65536;
+
+/// 鉴权前的路由解析结果：路径、方法、查询参数与客户端协议特征。
+struct RoutedRequest {
+    relative_path: String,
+    method: Method,
+    head_only: bool,
+    query_params: HashMap<String, String>,
+    is_microsoft_webdav: bool,
+}
+
+/// 通过鉴权的请求上下文：身份（匿名/分享令牌为 `None`）、有效权限与身份来源。
+struct AuthContext {
+    user: Option<String>,
+    access_paths: AccessPaths,
+    via_token: bool,
+}
+
+/// 鉴权解析结论：通过时给出上下文，拒绝时带回用于访问日志的用户名。
+enum AuthResolution {
+    Granted(AuthContext),
+    Unauthorized { log_user: Option<String>, stale: bool },
+    Forbidden { log_user: Option<String> },
+}
 
 pub struct Server {
     pub(crate) args: Args,
@@ -186,6 +209,9 @@ impl Server {
     }
 
     /// 处理请求并返回 `(响应, 访问日志用户名)`；用户名在鉴权/会话解析处显式返回。
+    ///
+    /// 分三段：鉴权前路由（尾斜杠归一 / 路径校验 / 保留命名空间 / 内置 Web 入口）、
+    /// `resolve_auth_context`（身份与权限判定）与 `dispatch_content`（内容分发）。
     pub async fn handle(
         self: Arc<Self>,
         req: HeadRequest,
@@ -268,13 +294,45 @@ impl Server {
                 .insert(CONNECTION, HeaderValue::from_static("close"));
         }
 
+        let routed = RoutedRequest {
+            relative_path,
+            method,
+            head_only,
+            query_params: crate::http_utils::query_params(&req),
+            is_microsoft_webdav,
+        };
+
+        let auth = match self.resolve_auth_context(&req, &routed).await {
+            AuthResolution::Granted(auth) => auth,
+            AuthResolution::Unauthorized { log_user, stale } => {
+                self.auth_reject(&mut res, stale)?;
+                return Ok((res, log_user));
+            }
+            AuthResolution::Forbidden { log_user } => {
+                DufsErrorCode::Forbidden.respond(&mut res);
+                return Ok((res, log_user));
+            }
+        };
+        let log_user = auth.user.clone();
+
+        self.dispatch_content(&req, body, &routed, auth, &mut res)
+            .await?;
+        Ok((res, log_user))
+    }
+
+    /// 解析请求身份与有效权限（会话 / 设备 Basic / 分享令牌 / Basic-Digest 守卫），
+    /// 只做判定与拒绝分类，不写响应。
+    async fn resolve_auth_context(
+        &self,
+        req: &HeadRequest,
+        routed: &RoutedRequest,
+    ) -> AuthResolution {
+        let headers = req.headers();
         let authorization = headers.get(AUTHORIZATION);
         let request_target = req.uri().to_string();
-
-        let query = req.uri().query().unwrap_or_default();
-        let query_params: HashMap<String, String> = form_urlencoded::parse(query.as_bytes())
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
+        let relative_path = routed.relative_path.as_str();
+        let method = &routed.method;
+        let query_params = &routed.query_params;
 
         let session_user = if query_params.contains_key("token") {
             None
@@ -295,20 +353,20 @@ impl Server {
                 .auth
                 .access_for_user(
                     &suser.username,
-                    &relative_path,
-                    &method,
+                    relative_path,
+                    method,
                     &self.args.serve_path,
                 )
                 .await;
             (Some(suser.username), ap, false, false)
-        } else if let Some(buser) = crate::session::device_basic_user(self.as_ref(), &req).await {
+        } else if let Some(buser) = crate::session::device_basic_user(self, req).await {
             let ap = self
                 .args
                 .auth
                 .access_for_user(
                     &buser.username,
-                    &relative_path,
-                    &method,
+                    relative_path,
+                    method,
                     &self.args.serve_path,
                 )
                 .await;
@@ -317,31 +375,56 @@ impl Server {
             self.args
                 .auth
                 .guard(
-                    &relative_path,
-                    &method,
+                    relative_path,
+                    method,
                     &request_target,
                     authorization,
                     query_params.get("token"),
-                    is_microsoft_webdav,
+                    routed.is_microsoft_webdav,
                     &self.args.serve_path,
                     self.args.set.digest_auth_timeout,
                 )
                 .await
         };
 
-        let log_user = user.clone();
+        match (user, access_paths) {
+            (None, None) => AuthResolution::Unauthorized {
+                log_user: None,
+                stale,
+            },
+            (Some(user), None) => AuthResolution::Forbidden {
+                log_user: Some(user),
+            },
+            (user, Some(access_paths)) => AuthResolution::Granted(AuthContext {
+                user,
+                access_paths,
+                via_token,
+            }),
+        }
+    }
 
-        let (user, access_paths) = match (user, access_paths) {
-            (None, None) => {
-                self.auth_reject(&mut res, stale)?;
-                return Ok((res, log_user));
-            }
-            (Some(_), None) => {
-                DufsErrorCode::Forbidden.respond(&mut res);
-                return Ok((res, log_user));
-            }
-            (x, Some(y)) => (x, y),
-        };
+    /// 鉴权后的内容分发：认证控制方法（CHECKAUTH/LOGOUT/tokengen）、single-file 模式
+    /// 与用户文件空间的 WebDAV 方法分发。
+    async fn dispatch_content(
+        &self,
+        req: &HeadRequest,
+        body: &mut Option<Incoming>,
+        routed: &RoutedRequest,
+        auth: AuthContext,
+        res: &mut Response,
+    ) -> Result<()> {
+        let AuthContext {
+            user,
+            access_paths,
+            via_token,
+        } = auth;
+        let req_path = req.uri().path();
+        let headers = req.headers();
+        let method = routed.method.clone();
+        let head_only = routed.head_only;
+        let relative_path = routed.relative_path.as_str();
+        let query_params = &routed.query_params;
+        let authorization = headers.get(AUTHORIZATION);
 
         if method.as_str() == "CHECKAUTH" {
             match user.clone() {
@@ -349,29 +432,29 @@ impl Server {
                     *res.body_mut() = body_full(user);
                 }
                 None => {
-                    if has_query_flag(&query_params, "login") || !access_paths.perm().readwrite() {
-                        self.auth_reject(&mut res, false)?
+                    if has_query_flag(query_params, "login") || !access_paths.perm().readwrite() {
+                        self.auth_reject(res, false)?
                     } else {
                         *res.body_mut() = body_full("");
                     }
                 }
             }
-            return Ok((res, log_user));
+            return Ok(());
         } else if method.as_str() == "LOGOUT" {
-            self.auth_reject(&mut res, false)?;
-            return Ok((res, log_user));
+            self.auth_reject(res, false)?;
+            return Ok(());
         }
 
-        if has_query_flag(&query_params, "tokengen") {
+        if has_query_flag(query_params, "tokengen") {
             // A share token must not be able to mint another token, otherwise a
             // short-lived link could be renewed forever regardless of expiry.
             if via_token {
-                self.auth_reject(&mut res, false)?;
-                return Ok((res, log_user));
+                self.auth_reject(res, false)?;
+                return Ok(());
             }
-            self.handle_tokengen(&relative_path, user, head_only, &mut res)
+            self.handle_tokengen(relative_path, user, head_only, res)
                 .await?;
-            return Ok((res, log_user));
+            return Ok(());
         }
 
         if self.args.path_is_file {
@@ -392,25 +475,25 @@ impl Server {
                     .can_access_file(user.as_deref(), file_name, &method, root)
                     .await
                 {
-                    DufsErrorCode::Forbidden.respond(&mut res);
-                    return Ok((res, log_user));
+                    DufsErrorCode::Forbidden.respond(res);
+                    return Ok(());
                 }
-                self.handle_send_file(&self.args.serve_path, headers, head_only, &mut res)
+                self.handle_send_file(&self.args.serve_path, headers, head_only, res)
                     .await?;
             } else {
-                status_not_found(&mut res);
+                status_not_found(res);
             }
-            return Ok((res, log_user));
+            return Ok(());
         }
-        let path = match self.resolve_fs_path(&relative_path).await {
+        let path = match self.resolve_fs_path(relative_path).await {
             FsPathResolution::Found(path) => path,
             FsPathResolution::Alias => {
-                DufsErrorCode::Forbidden.respond(&mut res);
-                return Ok((res, log_user));
+                DufsErrorCode::Forbidden.respond(res);
+                return Ok(());
             }
             FsPathResolution::Invalid => {
-                DufsErrorCode::InvalidPath.respond(&mut res);
-                return Ok((res, log_user));
+                DufsErrorCode::InvalidPath.respond(res);
+                return Ok(());
             }
         };
         let path = path.as_path();
@@ -424,8 +507,8 @@ impl Server {
         // 细粒度权限由 SQLite 规则裁决，dufs 的 allow_* 操作开关已移除。
 
         if self.guard_root_contained(path).await {
-            status_not_found(&mut res);
-            return Ok((res, log_user));
+            status_not_found(res);
+            return Ok(());
         }
 
         // 文件变更的操作者（版本/回收站/归属/变更日志的 actor）显式传入，不再依赖任务局部状态。
@@ -434,20 +517,20 @@ impl Server {
         match method {
             Method::GET | Method::HEAD => {
                 if is_dir {
-                    if has_query_flag(&query_params, "zip") {
-                        self.handle_zip_dir(path, head_only, user.clone(), access_paths, &mut res)
+                    if has_query_flag(query_params, "zip") {
+                        self.handle_zip_dir(path, head_only, user.clone(), access_paths, res)
                             .await?;
                     } else if wants_html(headers) {
                         if relative_path.is_empty() {
                             // 根目录带其它查询参数：直接返回内置 Web（不再 302 到自身）
                             let base = routes::base_url(&self.args.path_prefix);
                             let root = routes::root_url(&self.args.path_prefix);
-                            crate::web::handle_index(&base, &root, head_only, &mut res)?;
+                            crate::web::handle_index(&base, &root, head_only, res)?;
                         } else {
                             let target = format!(
                                 "{}#/?path=/{}",
                                 routes::root_url(&self.args.path_prefix),
-                                encode_uri(&relative_path)
+                                encode_uri(relative_path)
                             );
                             res.headers_mut().insert(
                                 hyper::header::LOCATION,
@@ -456,59 +539,59 @@ impl Server {
                             *res.status_mut() = StatusCode::FOUND;
                         }
                     } else {
-                        status_not_found(&mut res);
+                        status_not_found(res);
                     }
                 } else if is_file {
                     if access_paths.perm().indexonly() {
-                        DufsErrorCode::Forbidden.respond(&mut res);
-                    } else if has_query_flag(&query_params, "hash") {
-                        self.handle_hash_file(path, head_only, &mut res).await?;
+                        DufsErrorCode::Forbidden.respond(res);
+                    } else if has_query_flag(query_params, "hash") {
+                        self.handle_hash_file(path, head_only, res).await?;
                     } else {
-                        self.handle_send_file(path, headers, head_only, &mut res)
+                        self.handle_send_file(path, headers, head_only, res)
                             .await?;
                     }
                 } else {
-                    status_not_found(&mut res);
+                    status_not_found(res);
                 }
             }
             Method::OPTIONS => {
-                set_webdav_headers(&mut res);
+                set_webdav_headers(res);
             }
             Method::PUT => {
                 if is_dir {
-                    DufsErrorCode::IsADirectory.respond(&mut res);
-                } else if check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
+                    DufsErrorCode::IsADirectory.respond(res);
+                } else if check_preconditions_for_meta(headers, meta.as_ref(), res) {
                     let body = body
                         .take()
                         .ok_or_else(|| anyhow!("request body already consumed"))?;
-                    self.handle_upload(path, None, size, actor, body, &mut res).await?;
+                    self.handle_upload(path, None, size, actor, body, res).await?;
                 }
             }
             Method::PATCH => {
                 if is_miss {
-                    status_not_found(&mut res);
+                    status_not_found(res);
                 } else {
                     let offset = match parse_upload_offset(headers, size) {
                         Ok(v) => v,
                         Err(err) => {
                             DufsErrorCode::InvalidUploadOffset
-                                .respond_with(&mut res, &err.to_string());
-                            return Ok((res, log_user));
+                                .respond_with(res, &err.to_string());
+                            return Ok(());
                         }
                     };
                     match offset {
                         Some(offset) => {
-                            if !check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
-                                return Ok((res, log_user));
+                            if !check_preconditions_for_meta(headers, meta.as_ref(), res) {
+                                return Ok(());
                             }
                             let body = body
                                 .take()
                                 .ok_or_else(|| anyhow!("request body already consumed"))?;
-                            self.handle_upload(path, Some(offset), size, actor, body, &mut res)
+                            self.handle_upload(path, Some(offset), size, actor, body, res)
                                 .await?;
                         }
                         None => {
-                            DufsErrorCode::MissingUploadOffset.respond(&mut res);
+                            DufsErrorCode::MissingUploadOffset.respond(res);
                         }
                     }
                 }
@@ -516,12 +599,12 @@ impl Server {
             Method::DELETE => {
                 if !is_miss {
                     if is_dir && Self::has_restricted_descendant(&access_paths) {
-                        DufsErrorCode::ReadonlyDescendant.respond(&mut res);
-                    } else if check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
-                        self.handle_delete(path, is_dir, actor, &mut res).await?
+                        DufsErrorCode::ReadonlyDescendant.respond(res);
+                    } else if check_preconditions_for_meta(headers, meta.as_ref(), res) {
+                        self.handle_delete(path, is_dir, actor, res).await?
                     }
                 } else {
-                    status_not_found(&mut res);
+                    status_not_found(res);
                 }
             }
             method => match method.as_str() {
@@ -534,83 +617,77 @@ impl Server {
                             } else {
                                 access_paths
                             };
-                        if !check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
-                            return Ok((res, log_user));
+                        if !check_preconditions_for_meta(headers, meta.as_ref(), res) {
+                            return Ok(());
                         }
-                        self.handle_propfind_dir(
-                            path,
-                            headers,
-                            user.clone(),
-                            access_paths,
-                            &mut res,
-                        )
-                        .await?;
+                        self.handle_propfind_dir(path, headers, user.clone(), access_paths, res)
+                            .await?;
                     } else if is_file {
                         if access_paths.perm().indexonly() {
-                            DufsErrorCode::Forbidden.respond(&mut res);
-                            return Ok((res, log_user));
+                            DufsErrorCode::Forbidden.respond(res);
+                            return Ok(());
                         }
-                        if !check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
-                            return Ok((res, log_user));
+                        if !check_preconditions_for_meta(headers, meta.as_ref(), res) {
+                            return Ok(());
                         }
-                        self.handle_propfind_file(path, &mut res).await?;
+                        self.handle_propfind_file(path, res).await?;
                     } else {
-                        status_not_found(&mut res);
+                        status_not_found(res);
                     }
                 }
                 "PROPPATCH" => {
                     if is_file {
-                        if check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
-                            self.handle_proppatch(req_path, &mut res).await?;
+                        if check_preconditions_for_meta(headers, meta.as_ref(), res) {
+                            self.handle_proppatch(req_path, res).await?;
                         }
                     } else {
-                        status_not_found(&mut res);
+                        status_not_found(res);
                     }
                 }
                 "MKCOL" => {
                     if !is_miss {
-                        DufsErrorCode::AlreadyExists.respond(&mut res);
-                    } else if check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
-                        self.handle_mkcol(path, actor, &mut res).await?;
+                        DufsErrorCode::AlreadyExists.respond(res);
+                    } else if check_preconditions_for_meta(headers, meta.as_ref(), res) {
+                        self.handle_mkcol(path, actor, res).await?;
                     }
                 }
                 "COPY" => {
                     if is_miss {
-                        status_not_found(&mut res);
-                    } else if check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
-                        self.handle_copy(path, actor, &req, &mut res).await?
+                        status_not_found(res);
+                    } else if check_preconditions_for_meta(headers, meta.as_ref(), res) {
+                        self.handle_copy(path, actor, req, res).await?
                     }
                 }
                 "MOVE" => {
                     if is_miss {
-                        status_not_found(&mut res);
+                        status_not_found(res);
                     } else if is_dir && Self::has_restricted_descendant(&access_paths) {
-                        DufsErrorCode::ReadonlyDescendant.respond(&mut res);
-                    } else if check_preconditions_for_meta(headers, meta.as_ref(), &mut res) {
-                        self.handle_move(path, actor, &req, &mut res).await?
+                        DufsErrorCode::ReadonlyDescendant.respond(res);
+                    } else if check_preconditions_for_meta(headers, meta.as_ref(), res) {
+                        self.handle_move(path, actor, req, res).await?
                     }
                 }
                 "LOCK" => {
                     // Fake lock
                     if is_file {
                         let has_auth = authorization.is_some();
-                        self.handle_lock(req_path, has_auth, &mut res).await?;
+                        self.handle_lock(req_path, has_auth, res).await?;
                     } else {
-                        status_not_found(&mut res);
+                        status_not_found(res);
                     }
                 }
                 "UNLOCK" => {
                     // Fake unlock
                     if is_miss {
-                        status_not_found(&mut res);
+                        status_not_found(res);
                     }
                 }
                 _ => {
-                    DufsErrorCode::MethodNotAllowed.respond(&mut res);
+                    DufsErrorCode::MethodNotAllowed.respond(res);
                 }
             },
         }
-        Ok((res, log_user))
+        Ok(())
     }
 
     /// Whether a recursive write on the guarded path would also affect a path
@@ -715,7 +792,7 @@ impl Server {
     pub(crate) fn auth_reject(&self, res: &mut Response, stale: bool) -> Result<()> {
         set_webdav_headers(res);
 
-        www_authenticate(res, &self.args, stale)?;
+        www_authenticate(res, self.args.auth.use_hashed_password(), stale)?;
         *res.status_mut() = StatusCode::UNAUTHORIZED;
         Ok(())
     }
@@ -817,20 +894,9 @@ impl Server {
                     continue;
                 }
                 let segment = decode_uri(raw)?;
-                if segment.is_empty()
-                    || segment == "."
-                    || segment == ".."
-                    || segment.contains(['/', '\0'])
-                {
-                    return None;
-                }
                 // 原子写入的暂存文件为保留名，不允许通过请求路径访问或创建。
-                if is_temp_file_name(&segment) {
-                    return None;
-                }
-                // 与 fs_path::is_valid_request_component 同一规则：NTFS 数据流 +
-                // Windows 合法分量；此处额外拒绝反斜杠（Windows 路径分隔符别名）。
-                if segment.contains('\\') || !crate::fs_path::is_valid_request_component(&segment)
+                if !crate::fs_path::is_valid_request_segment(&segment)
+                    || is_temp_file_name(&segment)
                 {
                     return None;
                 }

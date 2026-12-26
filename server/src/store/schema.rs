@@ -11,6 +11,47 @@ use super::*;
 /// 6 = 表治理索引（logs 按用户/方法过滤、changes 按时间裁剪）。
 pub const SCHEMA_VERSION: i64 = 6;
 
+/// v1 基线表（users/perms/sessions/logs/meta）与连接级 PRAGMA，`open_with_settings` 建库时应用。
+/// 新增/变更表结构统一写入本文件，`conn.rs` 不再内联 DDL。
+pub(super) const BASELINE_SCHEMA: &str = r#"
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    password_hash TEXT NOT NULL,
+    is_admin INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS perms (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    perm TEXT NOT NULL CHECK(perm IN ('ro','rw')),
+    UNIQUE(user_id, path)
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    token TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts INTEGER NOT NULL,
+    username TEXT NOT NULL DEFAULT '',
+    method TEXT NOT NULL,
+    path TEXT NOT NULL,
+    status INTEGER NOT NULL,
+    ip TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_logs_ts ON logs(ts DESC);
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"#;
+
 /// M2 功能表。所有表在 v2 一次性建好，各功能按需接入；表结构稳定后再单独演进。
 const M2_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS versions (

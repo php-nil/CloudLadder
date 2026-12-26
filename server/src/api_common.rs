@@ -4,15 +4,17 @@
 //! 避免两个 dispatch 模块互相引用；展示格式化统一在 `utils`。
 
 use crate::fs_path::{
-    guard_root_contained, is_valid_request_component, resolve_fs_path, uses_short_name_alias,
-    FsPathResolution,
+    guard_root_contained, is_temp_file_name, is_valid_request_component, resolve_fs_path,
+    uses_short_name_alias, FsPathResolution,
 };
 use crate::http_utils::json_reply;
 use crate::server::{Response, Server};
 use hyper::body::Incoming;
-use hyper::{Method, Request, StatusCode};
+use hyper::{Method, StatusCode};
 use serde_json::{json, Value};
 use std::path::PathBuf;
+
+pub(crate) use crate::http_utils::query_params;
 
 // ---------------- 响应与解析 ----------------
 
@@ -34,20 +36,6 @@ pub(crate) fn bad(msg: String) -> (StatusCode, String) {
 
 pub(crate) fn internal(err: anyhow::Error) -> (StatusCode, String) {
     (StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
-}
-
-pub(crate) fn query_params(req: &Request<()>) -> std::collections::HashMap<String, String> {
-    req.uri()
-        .query()
-        .unwrap_or("")
-        .split('&')
-        .filter(|s| !s.is_empty())
-        .map(|kv| {
-            let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
-            (urlencoding::decode(k).map(|s| s.to_string()).unwrap_or_else(|_| k.to_string()),
-             urlencoding::decode(v).map(|s| s.to_string()).unwrap_or_else(|_| v.to_string()))
-        })
-        .collect()
 }
 
 pub(crate) async fn read_json_body(body: &mut Option<Incoming>) -> Result<Value, String> {
@@ -84,13 +72,11 @@ pub(crate) fn norm_rel(input: &str) -> Result<String, String> {
     }
     let mut parts = Vec::new();
     for seg in trimmed.split('/') {
-        if seg.is_empty()
-            || seg == "."
-            || seg == ".."
-            || seg.contains('\\')
-            || seg.contains('\0')
-            || crate::file_service::is_temp_file_name(seg)
-        {
+        // 重复斜杠按 WebDAV / CLI 规则折叠，其余非法分量直接拒绝。
+        if seg.is_empty() {
+            continue;
+        }
+        if !crate::fs_path::is_valid_request_segment(seg) || is_temp_file_name(seg) {
             return Err("路径不合法".to_string());
         }
         // 顶层保留名（含大小写与 Windows 尾点/空格变体）不可通过用户路径写入
@@ -179,6 +165,21 @@ pub(crate) fn require_admin(user: &crate::store::SessionUser) -> Result<(), (Sta
         return Err((StatusCode::FORBIDDEN, "需要管理员权限".into()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::norm_rel;
+
+    #[test]
+    fn test_norm_rel_folds_slashes_and_rejects_illegal_segments() {
+        assert_eq!(norm_rel("/a//b/").unwrap(), "a/b");
+        assert_eq!(norm_rel(" / ").unwrap(), "");
+        assert!(norm_rel("/a/../b").is_err());
+        assert!(norm_rel("/.cld/x").is_err());
+        assert!(norm_rel("/a/.cld-tmp-x").is_err());
+        assert!(norm_rel("/a\\b").is_err());
+    }
 }
 
 

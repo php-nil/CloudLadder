@@ -61,7 +61,7 @@ impl Server {
     ) {
         let base_name = get_file_name(entry_path);
         // 原子写入的暂存文件不参与任何目录列举（无论是否被 open 句柄引用）。
-        if crate::file_service::is_temp_file_name(base_name) {
+        if crate::fs_path::is_temp_file_name(base_name) {
             return;
         }
         // 顶层保留名不参与列举（正常磁盘上不存在，防御：运行期被外部写入也不可见）。

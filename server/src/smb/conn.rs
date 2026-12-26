@@ -17,8 +17,10 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use crate::auth::AuthHandle;
-use crate::file_service::{is_temp_file_name, FileService, QuotaExceeded, ReservedPath};
-use crate::fs_path::{is_valid_request_component, resolve_fs_path, FsPathResolution};
+use crate::file_service::{FileService, QuotaExceeded, ReservedPath};
+use crate::fs_path::{
+    is_temp_file_name, is_valid_request_component, resolve_fs_path, FsPathResolution,
+};
 use crate::smb::info::{self, DirEntryInfo, FileInfoTimes};
 use crate::smb::ntlm;
 use crate::smb::proto::{self, SmbHeader};

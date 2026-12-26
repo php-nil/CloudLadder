@@ -39,7 +39,7 @@ pub(super) async fn read_visible_entries(
     let mut out = Vec::new();
     while let Some(ent) = rd.next_entry().await? {
         let name = ent.file_name().to_string_lossy().to_string();
-        if name.is_empty() || crate::file_service::is_temp_file_name(&name) {
+        if name.is_empty() || crate::fs_path::is_temp_file_name(&name) {
             continue;
         }
         if at_root && crate::routes::is_hidden_root_entry(&name) {
@@ -139,7 +139,7 @@ pub(super) async fn delete_route(
         .files
         .remove_entry(&fs_path, meta.is_dir(), username)
         .await
-        .map_err(internal)?;
+        .map_err(map_file_error)?;
     Ok(Value::Null)
 }
 
@@ -181,7 +181,7 @@ pub(super) async fn move_route(
         .files
         .rename_entry(&from_fs, &to_fs, username)
         .await
-        .map_err(internal)?;
+        .map_err(map_file_error)?;
     Ok(json!({"path": format!("/{to}")}))
 }
 
@@ -307,7 +307,7 @@ async fn api_upload(
             .files
             .begin_write(&dest, actor)
             .await
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("创建文件失败: {e}")))?;
+            .map_err(map_file_error)?;
         let mut field = field;
         loop {
             match field.chunk().await {
