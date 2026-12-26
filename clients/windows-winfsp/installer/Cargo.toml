@@ -1,6 +1,6 @@
 [package]
 name = "cld-setup"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 publish = false
 description = "通云梯 (CloudLadder) 安装程序（双击安装）"

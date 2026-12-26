@@ -30,7 +30,7 @@ bash scripts/build.sh
 验证脚本：
 
 ```powershell
-# 服务端单元测试（114 项）与集成测试（2 项，rbac_api / data_layer_api）
+# 服务端单元测试（117 项）与集成测试（2 项，rbac_api / data_layer_api）
 cargo test --release --manifest-path server\Cargo.toml
 
 # 命令行客户端单元测试（12 项）与端到端冒烟（78 项）

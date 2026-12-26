@@ -1,6 +1,6 @@
 [package]
 name = "cld-server"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 authors = ["sigoden <sigoden@gmail.com>", "cld-server contributors"]
 description = "通云梯 (CloudLadder) 服务端：WebDAV (dufs) + SQLite accounts + budding web UI"

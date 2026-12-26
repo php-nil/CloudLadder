@@ -1,6 +1,6 @@
 [package]
 name = "cld"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 publish = false
 description = "通云梯 (CloudLadder) Windows 客户端：本地免登录代理 + WinFsp 盘符挂载"
