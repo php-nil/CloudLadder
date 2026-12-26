@@ -10,27 +10,25 @@
     "subtitle": "文件写入 / 删除 / 移动 / 建目录 / 版本恢复 / 共享等变更的游标记录",
     "maxWidth": 1200
   },
+  "content": {
+    "actions": [
+      {
+        "type": "button",
+        "props": { "text": "刷新", "variant": "text", "size": "small", "prependIcon": "mdi-cached", "density": "compact" },
+        "onEvent": {
+          "click": {
+            "actions": [
+              { "type": "invoke", "props": { "component": "changesPage", "command": "reload" } }
+            ]
+          }
+        }
+      }
+    ]
+  },
   "body": [
     {
-      "type": "flex",
-      "props": { "align": "center", "gap": 8, "wrap": true },
-      "body": [
-        {
-          "type": "button",
-          "props": { "text": "刷新", "variant": "text", "size": "small", "prependIcon": "mdi-cached", "density": "compact" },
-          "onEvent": {
-            "click": {
-              "actions": [
-                { "type": "invoke", "props": { "component": "changesPage", "command": "reload" } }
-              ]
-            }
-          }
-        },
-        {
-          "type": "text",
-          "props": { "text": "当前游标：${next_cursor ?? 0}（增量接口：GET {{CLD_BASE}}/api/changes?cursor=<seq>&limit=<n>，返回 next_cursor 供客户端下次轮询）", "size": "small", "color": "medium-emphasis" }
-        }
-      ]
+      "type": "text",
+      "props": { "text": "当前游标：${next_cursor ?? 0}（增量接口：GET {{CLD_BASE}}/api/changes?cursor=<seq>&limit=<n>，返回 next_cursor 供客户端下次轮询）", "size": "small", "color": "medium-emphasis" }
     },
     {
       "type": "table",
@@ -39,6 +37,9 @@
         "pagination": false,
         "density": "compact",
         "emptyText": "暂无变更记录",
+        "exportable": true,
+        "exportName": "变更日志.csv",
+        "columnConfig": true,
         "columns": [
           { "key": "seq", "label": "序号", "width": 80 },
           { "key": "time_text", "label": "时间", "width": 160 },
@@ -56,6 +57,10 @@
           { "key": "detail", "label": "详情" }
         ]
       }
+    },
+    {
+      "type": "text",
+      "props": { "text": "共 ${items ? items.length : 0} 条变更记录", "size": "small", "color": "medium-emphasis" }
     }
   ]
 }

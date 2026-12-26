@@ -188,7 +188,18 @@
     absUrl: function (record) {
       try { return window.location.origin + (record && record.url ? record.url : ''); } catch (e) { return record && record.url ? record.url : ''; }
     },
-    enc: function (s) { return encodeURIComponent(String(s == null ? '' : s)); }
+    enc: function (s) { return encodeURIComponent(String(s == null ? '' : s)); },
+    // 当前服务的 WebDAV 根地址（含 path-prefix，末尾带斜杠）
+    webdavUrl: function () {
+      var r = String(window.__CLD_ROOT__ || '/');
+      if (r.charAt(0) !== '/') r = '/' + r;
+      if (r.charAt(r.length - 1) !== '/') r += '/';
+      return window.location.origin + r;
+    },
+    // 角色保存地址：新建 POST /api/admin/roles，编辑 PUT /api/admin/roles/<id>（避免在表达式内嵌组件占位符）
+    roleSaveUrl: function (isNew, roleId) {
+      return CLD_BASE + '/api/admin/roles' + (isNew ? '' : '/' + roleId);
+    }
   };
 
   // 合并 rbac.js 提供的纯计算 helper（有效权限合并 / 目录测试器 / 成员头像等）
@@ -297,38 +308,10 @@
     })().then(done);
   }
 
-  // ---------------- 剪贴板适配（platform.clipboard） ----------------
-  // HTTP 局域网部署（非安全上下文）或旧浏览器上 navigator.clipboard 不可用，
-  // 退回隐藏 textarea + execCommand('copy')，保证 Budding copy 动作在纯 HTTP 下也能工作。
-  function copyText(text) {
-    text = String(text == null ? '' : text);
-    if (navigator.clipboard && window.isSecureContext && typeof navigator.clipboard.writeText === 'function') {
-      return navigator.clipboard.writeText(text).catch(function () { return legacyCopy(text); });
-    }
-    return legacyCopy(text);
-  }
-
-  function legacyCopy(text) {
-    return new Promise(function (resolve, reject) {
-      try {
-        var ta = document.createElement('textarea');
-        ta.value = text;
-        ta.setAttribute('readonly', '');
-        ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
-        document.body.appendChild(ta);
-        ta.focus();
-        ta.select();
-        var ok = document.execCommand('copy');
-        document.body.removeChild(ta);
-        if (ok) resolve();
-        else reject(new Error('剪贴板不可用，请手动选择文本复制'));
-      } catch (e) {
-        reject(e);
-      }
-    });
-  }
-
   // ---------------- 启动流程 ----------------
+
+  // 全局主题：Budding 1.9.16 预设色板 + 通云梯品牌色（主色取自 Logo）
+  var THEME = { preset: 'light', primary: '#1E7BE0', secondary: '#00897b' };
 
   // 查询当前登录状态：返回 user 或 null
   function fetchMe() {
@@ -361,9 +344,8 @@
           actions: {
             afterLogin: function () { boot('login'); }
           },
-          platform: { clipboard: { writeText: copyText } },
           locale: 'zh-CN',
-          theme: { primary: '#1565c0' }
+          theme: THEME
         });
       })
       .then(function (handle) {
@@ -411,7 +393,7 @@
       path: '/versions',
       name: 'versions',
       title: '历史版本',
-      icon: 'mdi-clock-outline',
+      icon: 'mdi-history',
       hidden: true,
       schema: CLD_BASE + '/web/pages/versions.json'
     };
@@ -487,22 +469,17 @@
     }
 
     var roleText = user.is_admin ? '（管理员）' : '';
-
-    var schema = {
-      type: 'admin',
-      props: {
-        title: '文件共享',
-        subtitle: 'WebDAV 文件服务',
-        brandTitle: '文件共享',
-        brandLogo: 'mdi-web',
-        minHeight: 560
-      },
-      content: {
-        actions: [
-          { type: 'text', props: { text: user.username + roleText, size: 'small', color: 'medium-emphasis' } },
+    var avatarText = String(user.username || '?').slice(0, 1).toUpperCase();
+    var accountActions = [
+      {
+        type: 'flex',
+        props: { align: 'center', gap: 8, wrap: false, noMargin: true },
+        body: [
+          { type: 'avatar', props: { text: avatarText, color: 'primary', variant: 'tonal', size: 28 } },
+          { type: 'text', props: { text: user.username + roleText, size: 'small', weight: 'medium' } },
           {
             type: 'button',
-            props: { text: '退出登录', variant: 'text', size: 'small', prependIcon: 'mdi-lock-outline' },
+            props: { text: '退出登录', variant: 'text', size: 'small', prependIcon: 'mdi-logout', density: 'compact' },
             onEvent: {
               click: {
                 actions: [
@@ -512,7 +489,21 @@
               }
             }
           }
-        ],
+        ]
+      }
+    ];
+
+    var schema = {
+      type: 'admin',
+      props: {
+        title: '文件共享',
+        subtitle: '团队文件共享 · WebDAV 文件服务',
+        brandTitle: '通云梯',
+        brandLogo: CLD_BASE + '/web/logo.svg',
+        minHeight: 560
+      },
+      content: {
+        actions: accountActions,
         tabs: [{ type: 'page-tabs' }],
         body: [{ type: 'outlet' }]
       }
@@ -521,7 +512,7 @@
     return BuddingSDK.embed(root, schema, {
       routes: routes,
       routerMode: 'hash',
-      documentTitle: '{title} · 文件共享',
+      documentTitle: '{title} · 通云梯',
       helpers: helpers,
       actions: Object.assign({
         afterLogout: function () { boot('logout'); },
@@ -614,9 +605,8 @@
           });
         }
       }, extraActions),
-      platform: { clipboard: { writeText: copyText } },
       locale: 'zh-CN',
-      theme: { primary: '#1565c0' }
+      theme: THEME
     })
       .then(function (handle) {
         currentInstance = handle && handle.instance ? handle.instance : null;

@@ -116,7 +116,7 @@
                           },
                           "requestAdaptor": {
                             "method": "${isNew ? 'POST' : 'PUT'}",
-                            "url": "${isNew ? '{{CLD_BASE}}/api/admin/roles' : '{{CLD_BASE}}/api/admin/roles/' + roleId}"
+                            "url": "${roleSaveUrl(isNew, roleId)}"
                           }
                         },
                         "successMessage": "${isNew ? '已创建角色「' + name + '」，现在可以为其分配成员' : '已保存，' + memberCount + ' 位成员将立即应用新权限'}",
@@ -1128,7 +1128,7 @@
                                       },
                                       "requestAdaptor": {
                                         "method": "${isNew ? 'POST' : 'PUT'}",
-                                        "url": "${isNew ? '{{CLD_BASE}}/api/admin/roles' : '{{CLD_BASE}}/api/admin/roles/' + roleId}"
+                                        "url": "${roleSaveUrl(isNew, roleId)}"
                                       }
                                     },
                                     "successMessage": "${isNew ? '已创建角色「' + name + '」，现在可以为其分配成员' : '已保存，' + memberCount + ' 位成员将立即应用新权限'}",
@@ -1937,7 +1937,7 @@
                                             "name": "member_ids",
                                             "itemTitle": "username",
                                             "itemValue": "id",
-                                            "searchable": true,
+                                            "filterable": true,
                                             "placeholder": "搜索用户名",
                                             "titles": [
                                               "可选用户",

@@ -91,6 +91,8 @@
                 "name": "q",
                 "label": "文件路径",
                 "placeholder": "文件路径，例如 /docs/report.pdf",
+                "autofocus": true,
+                "clearable": true,
                 "density": "compact",
                 "hideDetails": true
               },

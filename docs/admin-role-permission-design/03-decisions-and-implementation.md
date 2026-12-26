@@ -40,6 +40,10 @@
 
 ### 后续演进（2026-12-22，Budding 1.9.8 同步）
 
+> 2026-12-24 注记：内嵌 Budding 已升级到 **1.9.11**，宿主侧移除冗余剪贴板适配并适配主题/导出等能力，最新缺口清单见 `docs/changes/2026-12-24.md`。
+>
+> 2026-12-25 注记：内嵌 Budding 已升级到 **1.9.16**；经复核管理端目录树规模小，角色页与用户页目录选择器均保持 `GET /api/admin/dirs?recursive=1` 一次取整树 + `openAll` + 前端过滤，保证搜索/展开覆盖完整目录；未采用 `tree-view.loadChildren` 懒加载。最新缺口清单见 `docs/changes/2026-12-25.md`。
+
 - 上游 Budding 升级到 **1.9.8** 后，`tree-view`、`transfer`、`checkbox` 编组、`dialog/drawer` 的 `data` 深度求值与 `successMessage/onSuccess/onError`、`copy`、`confirm`、`onEvent.submit` 等能力已可完整表达角色页/用户页，§7 中"手写 DOM / 独立 HTML 页"的方案 B 已废弃：
   - `roles.json`、`admin-users.json` 改为纯 Budding 声明式 Schema（`pages/roles.json`、`pages/admin-users.json`，由内嵌 1.9.8 运行时渲染）；
   - `rbac.js` 删去约 1700 行手写 DOM/渲染器实现，只保留 `window.CldRbac.helpers`（纯计算：`effectivePerms` 合并预览、`previewChips/Sources`、`testerResult`、角色/用户校验等）与一个自定义动作 `rbacManualAdd`（手动路径先格式校验再 `GET /.cld/api/admin/dirs?path=...` 确认存在）；

@@ -72,6 +72,7 @@ const ASSETS: &[AssetEntry] = &[
     AssetEntry::bytes("budding-icons.css", include_bytes!("../assets/web/budding-icons.css"), WEB_CSS, "no-cache"),
     AssetEntry::bytes("budding-icons.woff2", include_bytes!("../assets/web/budding-icons.woff2"), "font/woff2", "no-cache"),
     AssetEntry::bytes("favicon.ico", include_bytes!("../../assets/brand/app.ico"), "image/x-icon", "public, max-age=86400"),
+    AssetEntry::bytes("logo.svg", include_bytes!("../../assets/brand/logo.svg"), "image/svg+xml", "public, max-age=86400"),
     AssetEntry::text("pages/login.json", include_str!("../assets/web/pages/login.json"), WEB_TEXT),
     AssetEntry::text("pages/files.json", include_str!("../assets/web/pages/files.json"), WEB_TEXT),
     AssetEntry::text("pages/admin-overview.json", include_str!("../assets/web/pages/admin-overview.json"), WEB_TEXT),

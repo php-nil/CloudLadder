@@ -10,27 +10,25 @@
     "subtitle": "被删除的文件与目录保存在这里，可恢复到原位置或彻底删除",
     "maxWidth": 1200
   },
+  "content": {
+    "actions": [
+      {
+        "type": "button",
+        "props": { "text": "刷新", "variant": "text", "size": "small", "prependIcon": "mdi-cached", "density": "compact" },
+        "onEvent": {
+          "click": {
+            "actions": [
+              { "type": "invoke", "props": { "component": "recyclePage", "command": "reload" } }
+            ]
+          }
+        }
+      }
+    ]
+  },
   "body": [
     {
-      "type": "flex",
-      "props": { "align": "center", "gap": 8, "wrap": true },
-      "body": [
-        {
-          "type": "button",
-          "props": { "text": "刷新", "variant": "text", "size": "small", "prependIcon": "mdi-cached", "density": "compact" },
-          "onEvent": {
-            "click": {
-              "actions": [
-                { "type": "invoke", "props": { "component": "recyclePage", "command": "reload" } }
-              ]
-            }
-          }
-        },
-        {
-          "type": "text",
-          "props": { "text": "过期条目会按服务端保留策略（trash-retain-days / trash-max-bytes）自动清理。", "size": "small", "color": "medium-emphasis" }
-        }
-      ]
+      "type": "text",
+      "props": { "text": "过期条目会按服务端保留策略（trash-retain-days / trash-max-bytes）自动清理。", "size": "small", "color": "medium-emphasis" }
     },
     {
       "type": "table",
@@ -40,6 +38,9 @@
         "density": "compact",
         "emptyText": "回收站为空",
         "actionsLabel": "操作",
+        "exportable": true,
+        "exportName": "回收站.csv",
+        "columnConfig": true,
         "columns": [
           { "key": "orig_path", "label": "原路径" },
           {
@@ -61,7 +62,7 @@
         "rowActions": [
           {
             "type": "button",
-            "props": { "text": "恢复", "variant": "text", "size": "small", "color": "primary", "density": "compact" },
+            "props": { "text": "恢复", "variant": "text", "size": "small", "color": "primary", "prependIcon": "mdi-restore", "density": "compact" },
             "visibleOn": "${record.can_restore}",
             "onEvent": {
               "click": {
@@ -89,7 +90,7 @@
           },
           {
             "type": "button",
-            "props": { "text": "彻底删除", "variant": "text", "size": "small", "color": "error", "density": "compact" },
+            "props": { "text": "彻底删除", "variant": "text", "size": "small", "color": "error", "prependIcon": "mdi-delete-forever-outline", "density": "compact" },
             "visibleOn": "${record.can_purge}",
             "onEvent": {
               "click": {

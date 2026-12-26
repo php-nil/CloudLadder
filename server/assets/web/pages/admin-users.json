@@ -310,11 +310,11 @@
                                     },
                                     {
                                       "type": "text",
+                                      "className": "cld-tester-result",
                                       "props": {
                                         "text": "${testerResult(roles, roleIds, emptyList(), testPath)}",
                                         "size": "small",
-                                        "color": "medium-emphasis",
-                                        "className": "cld-tester-result"
+                                        "color": "medium-emphasis"
                                       }
                                     }
                                   ]
@@ -396,11 +396,11 @@
         },
         {
           "type": "text",
+          "className": "cld-users-stats",
           "props": {
             "text": "共 ${items ? items.length : 0} 位用户",
             "size": "small",
-            "color": "medium-emphasis",
-            "className": "cld-users-stats"
+            "color": "medium-emphasis"
           }
         }
       ]
@@ -885,11 +885,11 @@
                                               },
                                               {
                                                 "type": "text",
+                                                "className": "cld-tester-result",
                                                 "props": {
                                                   "text": "${testerResult(roles, roleIds, directPerms, testPath)}",
                                                   "size": "small",
-                                                  "color": "medium-emphasis",
-                                                  "className": "cld-tester-result"
+                                                  "color": "medium-emphasis"
                                                 }
                                               }
                                             ]

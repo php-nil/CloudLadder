@@ -14,3 +14,6 @@
 .cld-adv-box { margin-top: 6px; }
 .cld-eff-summary { color: #607d8b; }
 .cld-up-text { word-break: break-all; }
+/* 登录表单：主按钮直接放在表单主体内并撑满卡片宽度，隐藏默认操作区 */
+.cld-login-form .bud-form-actions { display: none; }
+.cld-login-form .bud-button { width: 100%; }

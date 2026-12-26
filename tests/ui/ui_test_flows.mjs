@@ -1,4 +1,4 @@
-// Web UI 交互流测试（Budding 1.9.8 Schema 页面）：
+// Web UI 交互流测试（Budding 1.9.16 Schema 页面）：
 // 角色与权限（目录树多选 / 手动路径校验 / 复制删除 / 成员穿梭框）、用户管理（多角色 / 有效权限预览 / 个人附加权限 / 最后管理员保护）、
 // 设备令牌弹窗、历史版本恢复、大文件分块上传与上传会话取消、普通文件上传改名删除、非管理员视角。
 import { spawn } from 'node:child_process';
@@ -375,7 +375,7 @@ async function main() {
   await sleep(300);
   const tokLen = await ev(`(() => { const ov=${ACTIVE_OVERLAY}; const t=[...ov.querySelectorAll('input')].find(i=>i.value && i.value.length > 10); return t ? t.value.length : 0; })()`);
   check('token displayed once in readonly input', tokLen > 10, 'len=' + tokLen);
-  // 剪贴板写入依赖用户手势 / 安全上下文，这里只断言复制入口存在（真实浏览器点击由平台剪贴板适配完成）
+  // 剪贴板写入依赖用户手势 / 安全上下文，这里只断言复制入口存在（Budding 1.9.7+ 内置 textarea+execCommand 回退，宿主不再注入平台适配）
   const copyBtn = await ev(`(() => { const ov=${ACTIVE_OVERLAY}; return !!(ov && [...ov.querySelectorAll('button')].find(b => b.innerText.trim() === '复制令牌')); })()`);
   check('copy token button available', copyBtn);
   await shot('d01-device-token');

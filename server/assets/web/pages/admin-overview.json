@@ -1,69 +1,320 @@
 {
   "type": "page",
   "id": "overviewPage",
-  "source": { "method": "GET", "url": "{{CLD_BASE}}/api/admin/stats" },
-  "props": { "title": "概览", "subtitle": "服务运行状态与快捷入口", "maxWidth": 1200 },
+  "source": {
+    "method": "GET",
+    "url": "{{CLD_BASE}}/api/admin/stats"
+  },
+  "props": {
+    "title": "概览",
+    "subtitle": "服务运行状态与快捷入口",
+    "maxWidth": 1200
+  },
   "body": [
     {
-      "type": "grid",
-      "props": { "columns": 3, "gap": 12 },
+      "type": "flex",
+      "props": {
+        "direction": "column",
+        "gap": 14
+      },
       "body": [
         {
-          "type": "statistic",
-          "props": { "label": "用户总数", "value": "${users ?? 0}", "suffix": "人", "prependIcon": "mdi-account-outline" }
-        },
-        {
-          "type": "statistic",
-          "props": { "label": "操作日志总数", "value": "${logs ?? 0}", "suffix": "条", "prependIcon": "mdi-format-list-bulleted" }
-        },
-        {
-          "type": "statistic",
-          "props": { "label": "近 24 小时操作", "value": "${recent_24h ?? 0}", "suffix": "次", "prependIcon": "mdi-clock-outline" }
-        }
-      ]
-    },
-    {
-      "type": "card",
-      "props": { "title": "我的账号", "variant": "outlined", "rounded": "lg" },
-      "body": [
-        { "type": "text", "props": { "text": "当前登录：${username ?? ''}（管理员）", "size": "body-2" } },
-        { "type": "text", "props": { "text": "权限范围：${perms_text ?? ''}", "size": "small", "color": "medium-emphasis" }, "style": { "marginTop": "8px" } }
-      ]
-    },
-    {
-      "type": "card",
-      "props": { "title": "快捷入口", "variant": "outlined", "rounded": "lg" },
-      "body": [
-        {
-          "type": "flex",
-          "props": { "gap": 10, "wrap": true },
+          "type": "row",
           "body": [
             {
-              "type": "button",
-              "props": { "text": "文件管理", "color": "primary", "prependIcon": "mdi-folder-outline" },
-              "onEvent": { "click": { "actions": [ { "type": "navigate", "props": { "path": "/" } } ] } }
+              "type": "col",
+              "props": { "cols": 12, "sm": 4 },
+              "body": [
+                {
+                  "type": "statistic",
+                  "props": {
+                    "label": "用户总数",
+                    "value": "${users ?? 0}",
+                    "suffix": "人",
+                    "prependIcon": "mdi-account-multiple-outline",
+                    "color": "primary",
+                    "rounded": "lg"
+                  }
+                }
+              ]
             },
             {
-              "type": "button",
-              "props": { "text": "用户管理", "variant": "tonal", "color": "primary", "prependIcon": "mdi-account-outline" },
-              "onEvent": { "click": { "actions": [ { "type": "navigate", "props": { "path": "/users" } } ] } }
+              "type": "col",
+              "props": { "cols": 12, "sm": 4 },
+              "body": [
+                {
+                  "type": "statistic",
+                  "props": {
+                    "label": "操作日志总数",
+                    "value": "${logs ?? 0}",
+                    "suffix": "条",
+                    "prependIcon": "mdi-format-list-bulleted",
+                    "color": "info",
+                    "rounded": "lg"
+                  }
+                }
+              ]
             },
             {
-              "type": "button",
-              "props": { "text": "角色与权限", "variant": "tonal", "color": "primary", "prependIcon": "mdi-shield-outline" },
-              "onEvent": { "click": { "actions": [ { "type": "navigate", "props": { "path": "/roles" } } ] } }
-            },
-            {
-              "type": "button",
-              "props": { "text": "操作日志", "variant": "tonal", "color": "primary", "prependIcon": "mdi-format-list-bulleted" },
-              "onEvent": { "click": { "actions": [ { "type": "navigate", "props": { "path": "/logs" } } ] } }
+              "type": "col",
+              "props": { "cols": 12, "sm": 4 },
+              "body": [
+                {
+                  "type": "statistic",
+                  "props": {
+                    "label": "近 24 小时操作",
+                    "value": "${recent_24h ?? 0}",
+                    "suffix": "次",
+                    "prependIcon": "mdi-clock-outline",
+                    "color": "success",
+                    "rounded": "lg"
+                  }
+                }
+              ]
             }
           ]
         },
         {
-          "type": "text",
-          "props": { "text": "提示：Windows 资源管理器、「映射网络驱动器」或任意 WebDAV 客户端可使用 http(s)://本机地址:端口/ 连接；账号与权限与网页端一致。", "size": "small", "color": "medium-emphasis" },
-          "style": { "marginTop": "12px" }
+          "type": "card",
+          "props": {
+            "title": "我的账号",
+            "variant": "outlined",
+            "rounded": "lg",
+            "prependIcon": "mdi-account-circle-outline"
+          },
+          "body": [
+            {
+              "type": "flex",
+              "props": { "align": "center", "gap": 10, "wrap": true },
+              "body": [
+                {
+                  "type": "avatar",
+                  "props": {
+                    "text": "${firstChar(username)}",
+                    "color": "primary",
+                    "variant": "tonal",
+                    "size": 40
+                  }
+                },
+                {
+                  "type": "flex",
+                  "props": { "direction": "column", "gap": 2 },
+                  "body": [
+                    {
+                      "type": "text",
+                      "props": { "text": "${username ?? ''}", "weight": "medium" }
+                    },
+                    {
+                      "type": "text",
+                      "props": {
+                        "text": "权限范围：${perms_text ?? ''}",
+                        "size": "small",
+                        "color": "medium-emphasis"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "card",
+          "props": {
+            "title": "快捷入口",
+            "variant": "outlined",
+            "rounded": "lg",
+            "prependIcon": "mdi-view-grid-outline"
+          },
+          "body": [
+            {
+              "type": "row",
+              "body": [
+                {
+                  "type": "col",
+                  "props": { "cols": 12, "sm": 6, "md": 4 },
+                  "body": [
+                    {
+                      "type": "card",
+                      "props": {
+                        "title": "文件管理",
+                        "subtitle": "浏览、上传与下载共享文件",
+                        "prependIcon": "mdi-folder-outline",
+                        "variant": "tonal",
+                        "color": "primary",
+                        "rounded": "lg",
+                        "hover": true,
+                        "density": "compact"
+                      },
+                      "to": "/"
+                    }
+                  ]
+                },
+                {
+                  "type": "col",
+                  "props": { "cols": 12, "sm": 6, "md": 4 },
+                  "body": [
+                    {
+                      "type": "card",
+                      "props": {
+                        "title": "用户管理",
+                        "subtitle": "账号、角色与个人附加权限",
+                        "prependIcon": "mdi-account-multiple-outline",
+                        "variant": "outlined",
+                        "rounded": "lg",
+                        "hover": true,
+                        "density": "compact"
+                      },
+                      "to": "/users"
+                    }
+                  ]
+                },
+                {
+                  "type": "col",
+                  "props": { "cols": 12, "sm": 6, "md": 4 },
+                  "body": [
+                    {
+                      "type": "card",
+                      "props": {
+                        "title": "角色与权限",
+                        "subtitle": "按目录配置读写规则",
+                        "prependIcon": "mdi-shield-account-outline",
+                        "variant": "outlined",
+                        "rounded": "lg",
+                        "hover": true,
+                        "density": "compact"
+                      },
+                      "to": "/roles"
+                    }
+                  ]
+                },
+                {
+                  "type": "col",
+                  "props": { "cols": 12, "sm": 6, "md": 4 },
+                  "body": [
+                    {
+                      "type": "card",
+                      "props": {
+                        "title": "操作日志",
+                        "subtitle": "审计访问与变更记录",
+                        "prependIcon": "mdi-format-list-bulleted",
+                        "variant": "outlined",
+                        "rounded": "lg",
+                        "hover": true,
+                        "density": "compact"
+                      },
+                      "to": "/logs"
+                    }
+                  ]
+                },
+                {
+                  "type": "col",
+                  "props": { "cols": 12, "sm": 6, "md": 4 },
+                  "body": [
+                    {
+                      "type": "card",
+                      "props": {
+                        "title": "共享链接",
+                        "subtitle": "免登录只读 / 读写分享",
+                        "prependIcon": "mdi-link-variant",
+                        "variant": "outlined",
+                        "rounded": "lg",
+                        "hover": true,
+                        "density": "compact"
+                      },
+                      "to": "/shares"
+                    }
+                  ]
+                },
+                {
+                  "type": "col",
+                  "props": { "cols": 12, "sm": 6, "md": 4 },
+                  "body": [
+                    {
+                      "type": "card",
+                      "props": {
+                        "title": "回收站",
+                        "subtitle": "恢复误删文件或彻底清理",
+                        "prependIcon": "mdi-delete-restore",
+                        "variant": "outlined",
+                        "rounded": "lg",
+                        "hover": true,
+                        "density": "compact"
+                      },
+                      "to": "/recycle"
+                    }
+                  ]
+                },
+                {
+                  "type": "col",
+                  "props": { "cols": 12, "sm": 6, "md": 4 },
+                  "body": [
+                    {
+                      "type": "card",
+                      "props": {
+                        "title": "容量配额",
+                        "subtitle": "按目录或用户限制写入容量",
+                        "prependIcon": "mdi-chart-donut",
+                        "variant": "outlined",
+                        "rounded": "lg",
+                        "hover": true,
+                        "density": "compact"
+                      },
+                      "to": "/quotas"
+                    }
+                  ]
+                },
+                {
+                  "type": "col",
+                  "props": { "cols": 12, "sm": 6, "md": 4 },
+                  "body": [
+                    {
+                      "type": "card",
+                      "props": {
+                        "title": "设备与安全",
+                        "subtitle": "设备令牌与登录会话管理",
+                        "prependIcon": "mdi-shield-key-outline",
+                        "variant": "outlined",
+                        "rounded": "lg",
+                        "hover": true,
+                        "density": "compact"
+                      },
+                      "to": "/devices"
+                    }
+                  ]
+                },
+                {
+                  "type": "col",
+                  "props": { "cols": 12, "sm": 6, "md": 4 },
+                  "body": [
+                    {
+                      "type": "card",
+                      "props": {
+                        "title": "变更日志",
+                        "subtitle": "文件变更游标记录",
+                        "prependIcon": "mdi-history",
+                        "variant": "outlined",
+                        "rounded": "lg",
+                        "hover": true,
+                        "density": "compact"
+                      },
+                      "to": "/changes"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "alert",
+          "props": {
+            "type": "info",
+            "variant": "tonal",
+            "density": "compact",
+            "text": "WebDAV 地址：${webdavUrl()} — Windows 资源管理器、「映射网络驱动器」或任意 WebDAV 客户端可直接连接；账号与权限与网页端一致。",
+            "icon": "mdi-web"
+          }
         }
       ]
     }

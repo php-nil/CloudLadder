@@ -3,19 +3,22 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>文件共享</title>
+    <title>通云梯 · 文件共享</title>
+    <meta name="theme-color" content="#1E7BE0" />
+    <link rel="icon" href="{{CLD_BASE}}/web/favicon.ico" />
     <script>window.__CLD_BASE__ = "{{CLD_BASE}}"; window.__CLD_ROOT__ = "{{CLD_ROOT}}";</script>
-    <link rel="stylesheet" href="{{CLD_BASE}}/web/budding-icons.css" />
+    <link rel="stylesheet" href="{{CLD_BASE}}/web/budding-icons.css?v=1.9.16" />
     <link rel="stylesheet" href="{{CLD_BASE}}/web/rbac.css" />
     <style>
       html, body, #root { height: 100%; margin: 0; padding: 0; }
-      body { font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; background: #f5f6f8; }
-      .boot-tip { padding: 32px; color: #666; font-size: 14px; }
+      body { font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; background: #f5f7fb; }
+      .boot-tip { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; color: #5b6b82; font-size: 14px; }
+      .boot-tip img { width: 56px; height: 56px; border-radius: 14px; box-shadow: 0 8px 24px rgba(30, 123, 224, .22); }
     </style>
   </head>
   <body>
-    <div id="root"><div class="boot-tip">正在加载…</div></div>
-    <script src="{{CLD_BASE}}/web/budding.js"></script>
+    <div id="root"><div class="boot-tip"><img src="{{CLD_BASE}}/web/logo.svg" alt="" /><span>正在加载…</span></div></div>
+    <script src="{{CLD_BASE}}/web/budding.js?v=1.9.16"></script>
     <script src="{{CLD_BASE}}/web/rbac.js"></script>
     <script src="{{CLD_BASE}}/web/app.js"></script>
   </body>

@@ -1,31 +1,50 @@
 {
   "type": "page",
   "props": { "maxWidth": 460 },
-  "style": { "minHeight": "100vh", "display": "flex", "flexDirection": "column", "justifyContent": "center", "paddingBottom": "10vh" },
+  "style": {
+    "minHeight": "100vh",
+    "display": "flex",
+    "flexDirection": "column",
+    "justifyContent": "center",
+    "padding": "24px 16px 12vh",
+    "background": "linear-gradient(160deg, #eef4ff 0%, #f7f9fc 48%, #eaf5f3 100%)"
+  },
   "body": [
     {
       "type": "wrapper",
-      "className": "text-center mb-6",
+      "className": "text-center",
+      "style": { "marginBottom": "20px" },
       "body": [
-        { "type": "icon", "props": { "icon": "mdi-web", "size": 60, "color": "primary" } },
         {
-          "type": "text",
-          "props": { "tag": "h1", "text": "文件共享", "size": "h4", "weight": "bold" },
-          "style": { "marginTop": "8px" }
+          "type": "wrapper",
+          "style": { "display": "flex", "justifyContent": "center", "marginBottom": "12px" },
+          "body": [
+            {
+              "type": "image",
+              "props": { "src": "{{CLD_BASE}}/web/logo.svg", "alt": "通云梯 CloudLadder", "width": 72, "height": 72, "rounded": 18 }
+            }
+          ]
         },
         {
           "type": "text",
-          "props": { "text": "登录后在线管理文件；WebDAV 客户端可使用相同的账号与密码连接", "size": "body-2", "color": "medium-emphasis" }
+          "props": { "tag": "h1", "text": "通云梯", "size": "h4", "weight": "bold", "align": "center" },
+          "style": { "letterSpacing": "1px" }
+        },
+        {
+          "type": "text",
+          "props": { "text": "CloudLadder 团队文件共享与 WebDAV 服务", "size": "body-2", "color": "medium-emphasis", "align": "center" },
+          "style": { "marginTop": "4px" }
         }
       ]
     },
     {
       "type": "card",
-      "props": { "variant": "elevated", "rounded": "lg" },
-      "style": { "padding": "8px 4px" },
+      "props": { "variant": "elevated", "rounded": "xl", "elevation": 2 },
+      "style": { "padding": "20px 18px 14px", "backdropFilter": "blur(6px)" },
       "body": [
         {
           "type": "form",
+          "className": "cld-login-form",
           "props": {
             "layout": "vertical",
             "api": { "method": "POST", "url": "{{CLD_BASE}}/api/login" },
@@ -41,6 +60,8 @@
                 "placeholder": "请输入用户名",
                 "prependInnerIcon": "mdi-account-outline",
                 "autocomplete": "username",
+                "autofocus": true,
+                "color": "primary",
                 "required": true
               }
             },
@@ -54,21 +75,36 @@
                 "revealable": true,
                 "prependInnerIcon": "mdi-lock-outline",
                 "autocomplete": "current-password",
+                "color": "primary",
                 "required": true
               }
+            },
+            {
+              "type": "wrapper",
+              "style": { "width": "100%", "display": "flex", "marginTop": "6px" },
+              "body": [
+                {
+                  "type": "button",
+                  "props": { "text": "登录", "color": "primary", "block": true, "size": "large", "prependIcon": "mdi-login" },
+                  "style": { "width": "100%" },
+                  "action": { "type": "submit" }
+                }
+              ]
             }
           ],
-          "content": {
-            "actions": [
-              {
-                "type": "button",
-                "props": { "text": "登录", "color": "primary", "block": true, "size": "large" },
-                "action": { "type": "submit" }
-              }
-            ]
-          }
+          "content": { "actions": [] }
         }
       ]
+    },
+    {
+      "type": "text",
+      "props": {
+        "text": "登录后在线管理文件；WebDAV 客户端可使用相同的账号与密码连接",
+        "size": "small",
+        "color": "medium-emphasis",
+        "align": "center"
+      },
+      "style": { "marginTop": "16px" }
     }
   ]
 }

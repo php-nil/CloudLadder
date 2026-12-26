@@ -3,7 +3,8 @@
   "id": "uploadPage",
   "source": {
     "method": "GET",
-    "url": "{{CLD_BASE}}/api/uploads"
+    "url": "{{CLD_BASE}}/api/uploads",
+    "reloadOn": [ "${$route.query.path ?? ''}" ]
   },
   "props": {
     "title": "大文件上传",
@@ -56,7 +57,7 @@
       "body": [
         {
           "type": "card",
-          "props": { "variant": "outlined", "density": "compact", "noMargin": true },
+          "props": { "variant": "outlined", "rounded": "lg", "density": "compact", "noMargin": true },
           "body": [
             {
               "type": "text",
@@ -72,10 +73,12 @@
                   "props": {
                     "name": "pickedFile",
                     "label": "选择文件",
+                    "prependIcon": "mdi-cloud-upload",
+                    "color": "primary",
                     "density": "compact",
                     "hint": "选择后点击「开始上传」，按分片大小依次上传"
                   },
-                  "style": { "flex": "1 1 280px", "minWidth": "240px" }
+                  "style": { "flex": "0 1 420px", "minWidth": "240px", "maxWidth": "420px" }
                 },
                 {
                   "type": "select",
@@ -212,8 +215,25 @@
               {
                 "key": "received_bytes",
                 "label": "进度",
-                "width": 240,
-                "body": { "type": "text", "props": { "text": "${uploadText(record)}", "size": "small" } }
+                "width": 300,
+                "body": {
+                  "type": "flex",
+                  "props": { "align": "center", "gap": 8, "wrap": false, "noMargin": true },
+                  "body": [
+                    {
+                      "type": "progress",
+                      "props": {
+                        "modelValue": "${uploadPct(record)}",
+                        "height": 6,
+                        "roundedBar": true,
+                        "color": "primary",
+                        "ariaLabel": "上传进度"
+                      },
+                      "style": { "flex": "1 1 80px" }
+                    },
+                    { "type": "text", "props": { "text": "${uploadText(record)}", "size": "small" } }
+                  ]
+                }
               },
               {
                 "key": "uploaded_count",

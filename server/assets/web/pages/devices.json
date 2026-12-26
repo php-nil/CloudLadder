@@ -10,293 +10,287 @@
     "subtitle": "为客户端生成独立的设备令牌（可随时吊销），并可退出其他网页登录会话",
     "maxWidth": 1200
   },
-  "body": [
-    {
-      "type": "flex",
-      "props": {
-        "align": "center",
-        "gap": 8,
-        "wrap": true
-      },
-      "body": [
-        {
-          "type": "button",
+  "content": {
+    "actions": [
+      {
+        "type": "button",
+        "props": {
+          "text": "生成设备令牌",
+          "color": "primary",
+          "variant": "tonal",
+          "size": "small",
+          "prependIcon": "mdi-plus",
+          "density": "compact"
+        },
+        "action": {
+          "type": "dialog",
           "props": {
-            "text": "生成设备令牌",
-            "color": "primary",
-            "variant": "tonal",
-            "size": "small",
-            "prependIcon": "mdi-plus",
-            "density": "compact"
+            "title": "生成设备令牌",
+            "width": 640,
+            "data": {
+              "deviceName": "Windows 客户端",
+              "token": "",
+              "tokenHint": "",
+              "deviceErr": "",
+              "deviceBusy": false
+            }
           },
-          "action": {
-            "type": "dialog",
-            "props": {
-              "title": "生成设备令牌",
-              "width": 640,
-              "data": {
-                "deviceName": "Windows 客户端",
-                "token": "",
-                "tokenHint": "",
-                "deviceErr": "",
-                "deviceBusy": false
-              }
-            },
-            "content": {
-              "body": [
-                {
-                  "type": "form",
-                  "id": "deviceForm",
-                  "props": {
-                    "initialValues": {
-                      "deviceName": "Windows 客户端",
-                      "token": "",
-                      "tokenHint": "",
-                      "deviceErr": "",
-                      "deviceBusy": false
-                    }
-                  },
-                  "body": [
-                    {
-                      "type": "flex",
-                      "props": {
-                        "direction": "column",
-                        "gap": 10
+          "content": {
+            "body": [
+              {
+                "type": "form",
+                "id": "deviceForm",
+                "props": {
+                  "initialValues": {
+                    "deviceName": "Windows 客户端",
+                    "token": "",
+                    "tokenHint": "",
+                    "deviceErr": "",
+                    "deviceBusy": false
+                  }
+                },
+                "body": [
+                  {
+                    "type": "flex",
+                    "props": {
+                      "direction": "column",
+                      "gap": 10
+                    },
+                    "visibleOn": "${!token}",
+                    "body": [
+                      {
+                        "type": "text",
+                        "props": {
+                          "text": "为客户端生成独立的设备令牌。在 Windows 客户端 / WebDAV 客户端中，用户名保持为登录名，密码位置填写设备令牌（也可作为 Bearer 令牌调用 API）。",
+                          "size": "small",
+                          "color": "medium-emphasis"
+                        }
                       },
-                      "visibleOn": "${!token}",
-                      "body": [
-                        {
-                          "type": "text",
-                          "props": {
-                            "text": "为客户端生成独立的设备令牌。在 Windows 客户端 / WebDAV 客户端中，用户名保持为登录名，密码位置填写设备令牌（也可作为 Bearer 令牌调用 API）。",
-                            "size": "small",
-                            "color": "medium-emphasis"
-                          }
-                        },
-                        {
-                          "type": "input-text",
-                          "props": {
-                            "name": "deviceName",
-                            "label": "设备名称",
-                            "placeholder": "例如：办公室电脑 / 笔记本",
-                            "autofocus": true,
-                            "rules": {
-                              "required": true,
-                              "maxLength": 64
-                            },
-                            "rules.messages": {
+                      {
+                        "type": "input-text",
+                        "props": {
+                          "name": "deviceName",
+                          "label": "设备名称",
+                          "placeholder": "例如：办公室电脑 / 笔记本",
+                          "rules": {
+                            "required": true,
+                            "maxLength": 64,
+                            "messages": {
                               "required": "请输入设备名称",
                               "maxLength": "设备名称不能超过 64 个字符"
                             }
-                          }
-                        },
-                        {
-                          "type": "alert",
-                          "visibleOn": "${!!deviceErr}",
-                          "props": {
-                            "type": "error",
-                            "variant": "tonal",
-                            "density": "compact",
-                            "noMargin": true,
-                            "text": "${deviceErr}"
-                          }
-                        },
-                        {
-                          "type": "flex",
-                          "props": {
-                            "gap": 8
                           },
-                          "body": [
-                            {
-                              "type": "button",
-                              "props": {
-                                "text": "生成令牌",
-                                "color": "primary",
-                                "prependIcon": "mdi-plus",
-                                "disabledOn": "${deviceBusy}"
-                              },
-                              "onEvent": {
-                                "click": {
-                                  "actions": [
-                                    {
-                                      "type": "custom",
-                                      "props": {
-                                        "name": "createDevice"
-                                      }
-                                    }
-                                  ]
-                                }
-                              }
-                            },
-                            {
-                              "type": "button",
-                              "props": {
-                                "text": "取消",
-                                "variant": "outlined"
-                              },
-                              "action": {
-                                "type": "close"
-                              }
-                            }
-                          ]
+                          "autofocus": true
                         }
-                      ]
-                    },
-                    {
-                      "type": "flex",
-                      "props": {
-                        "direction": "column",
-                        "gap": 10
                       },
-                      "visibleOn": "${!!token}",
-                      "body": [
-                        {
-                          "type": "alert",
-                          "props": {
-                            "type": "success",
-                            "variant": "tonal",
-                            "density": "compact",
-                            "noMargin": true,
-                            "text": "设备「${deviceName}」的令牌已生成（只显示一次，请立即复制保存；可用于客户端密码或 Bearer 令牌）"
-                          }
+                      {
+                        "type": "alert",
+                        "visibleOn": "${!!deviceErr}",
+                        "props": {
+                          "type": "error",
+                          "variant": "tonal",
+                          "density": "compact",
+                          "noMargin": true,
+                          "text": "${deviceErr}"
+                        }
+                      },
+                      {
+                        "type": "flex",
+                        "props": {
+                          "gap": 8
                         },
-                        {
-                          "type": "input-text",
-                          "props": {
-                            "name": "token",
-                            "label": "设备令牌",
-                            "readonly": true,
-                            "hideDetails": true
-                          }
-                        },
-                        {
-                          "type": "text",
-                          "visibleOn": "${!!tokenHint}",
-                          "props": {
-                            "text": "${tokenHint}",
-                            "size": "small",
-                            "color": "medium-emphasis"
-                          }
-                        },
-                        {
-                          "type": "flex",
-                          "props": {
-                            "gap": 8
-                          },
-                          "body": [
-                            {
-                              "type": "button",
-                              "props": {
-                                "text": "复制令牌",
-                                "color": "primary",
-                                "prependIcon": "mdi-content-copy"
-                              },
-                              "action": {
-                                "type": "copy",
-                                "props": {
-                                  "text": "${token}",
-                                  "message": "已复制设备令牌"
-                                }
-                              }
+                        "body": [
+                          {
+                            "type": "button",
+                            "props": {
+                              "text": "生成令牌",
+                              "color": "primary",
+                              "prependIcon": "mdi-plus",
+                              "disabledOn": "${deviceBusy}"
                             },
-                            {
-                              "type": "button",
-                              "props": {
-                                "text": "完成",
-                                "variant": "outlined"
-                              },
-                              "onEvent": {
-                                "click": {
-                                  "actions": [
-                                    {
-                                      "type": "invoke",
-                                      "props": {
-                                        "component": "devicesPage",
-                                        "command": "reload"
-                                      }
-                                    },
-                                    {
-                                      "type": "close"
+                            "onEvent": {
+                              "click": {
+                                "actions": [
+                                  {
+                                    "type": "custom",
+                                    "props": {
+                                      "name": "createDevice"
                                     }
-                                  ]
-                                }
+                                  }
+                                ]
                               }
                             }
-                          ]
-                        }
-                      ]
-                    }
-                  ]
-                }
-              ]
-            }
-          }
-        },
-        {
-          "type": "button",
-          "props": {
-            "text": "刷新",
-            "variant": "text",
-            "size": "small",
-            "prependIcon": "mdi-cached",
-            "density": "compact"
-          },
-          "onEvent": {
-            "click": {
-              "actions": [
-                {
-                  "type": "invoke",
-                  "props": {
-                    "component": "devicesPage",
-                    "command": "reload"
-                  }
-                }
-              ]
-            }
-          }
-        },
-        {
-          "type": "button",
-          "props": {
-            "text": "退出其他网页会话",
-            "variant": "text",
-            "size": "small",
-            "color": "error",
-            "prependIcon": "mdi-logout",
-            "density": "compact"
-          },
-          "onEvent": {
-            "click": {
-              "actions": [
-                {
-                  "type": "confirm",
-                  "props": {
-                    "title": "退出其他网页会话",
-                    "content": "将注销当前账号在其他浏览器 / 设备上的网页登录会话（当前会话保留）。确定继续吗？",
-                    "confirmText": "退出其他会话",
-                    "cancelText": "取消",
-                    "color": "error"
-                  }
-                },
-                {
-                  "type": "request",
-                  "props": {
-                    "api": {
-                      "method": "DELETE",
-                      "url": "{{CLD_BASE}}/api/me/sessions"
+                          },
+                          {
+                            "type": "button",
+                            "props": {
+                              "text": "取消",
+                              "variant": "outlined"
+                            },
+                            "action": {
+                              "type": "close"
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "flex",
+                    "props": {
+                      "direction": "column",
+                      "gap": 10
                     },
-                    "messages": {
-                      "success": "已退出其他网页会话",
-                      "error": "操作失败"
-                    }
+                    "visibleOn": "${!!token}",
+                    "body": [
+                      {
+                        "type": "alert",
+                        "props": {
+                          "type": "success",
+                          "variant": "tonal",
+                          "density": "compact",
+                          "noMargin": true,
+                          "text": "设备「${deviceName}」的令牌已生成（只显示一次，请立即复制保存；可用于客户端密码或 Bearer 令牌）"
+                        }
+                      },
+                      {
+                        "type": "input-text",
+                        "props": {
+                          "name": "token",
+                          "label": "设备令牌",
+                          "readonly": true,
+                          "hideDetails": true
+                        }
+                      },
+                      {
+                        "type": "text",
+                        "visibleOn": "${!!tokenHint}",
+                        "props": {
+                          "text": "${tokenHint}",
+                          "size": "small",
+                          "color": "medium-emphasis"
+                        }
+                      },
+                      {
+                        "type": "flex",
+                        "props": {
+                          "gap": 8
+                        },
+                        "body": [
+                          {
+                            "type": "button",
+                            "props": {
+                              "text": "复制令牌",
+                              "color": "primary",
+                              "prependIcon": "mdi-content-copy"
+                            },
+                            "action": {
+                              "type": "copy",
+                              "props": {
+                                "text": "${token}",
+                                "message": "已复制设备令牌"
+                              }
+                            }
+                          },
+                          {
+                            "type": "button",
+                            "props": {
+                              "text": "完成",
+                              "variant": "outlined"
+                            },
+                            "onEvent": {
+                              "click": {
+                                "actions": [
+                                  {
+                                    "type": "invoke",
+                                    "props": {
+                                      "component": "devicesPage",
+                                      "command": "reload"
+                                    }
+                                  },
+                                  {
+                                    "type": "close"
+                                  }
+                                ]
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    ]
                   }
-                }
-              ]
-            }
+                ]
+              }
+            ]
           }
         }
-      ]
-    },
+      },
+      {
+        "type": "button",
+        "props": {
+          "text": "刷新",
+          "variant": "text",
+          "size": "small",
+          "prependIcon": "mdi-cached",
+          "density": "compact"
+        },
+        "onEvent": {
+          "click": {
+            "actions": [
+              {
+                "type": "invoke",
+                "props": {
+                  "component": "devicesPage",
+                  "command": "reload"
+                }
+              }
+            ]
+          }
+        }
+      },
+      {
+        "type": "button",
+        "props": {
+          "text": "退出其他网页会话",
+          "variant": "text",
+          "size": "small",
+          "color": "error",
+          "prependIcon": "mdi-lock-outline",
+          "density": "compact"
+        },
+        "onEvent": {
+          "click": {
+            "actions": [
+              {
+                "type": "confirm",
+                "props": {
+                  "title": "退出其他网页会话",
+                  "content": "将注销当前账号在其他浏览器 / 设备上的网页登录会话（当前会话保留）。确定继续吗？",
+                  "confirmText": "退出其他会话",
+                  "cancelText": "取消",
+                  "color": "error"
+                }
+              },
+              {
+                "type": "request",
+                "props": {
+                  "api": {
+                    "method": "DELETE",
+                    "url": "{{CLD_BASE}}/api/me/sessions"
+                  },
+                  "messages": {
+                    "success": "已退出其他网页会话",
+                    "error": "操作失败"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "body": [
     {
       "type": "alert",
       "props": {
@@ -354,6 +348,7 @@
               "variant": "text",
               "size": "small",
               "color": "error",
+              "prependIcon": "mdi-link-off",
               "density": "compact"
             },
             "visibleOn": "${record.active}",

@@ -18,6 +18,14 @@
   -moz-osx-font-smoothing: grayscale;
 }
 
+.mdi-account-circle-outline::before {
+  content: "\F0B55";
+}
+
+.mdi-account-multiple-outline::before {
+  content: "\F000F";
+}
+
 .mdi-account-outline::before {
   content: "\F0013";
 }
@@ -80,6 +88,10 @@
 
 .mdi-calendar::before {
   content: "\F00ED";
+}
+
+.mdi-chart-donut::before {
+  content: "\F07AF";
 }
 
 .mdi-check::before {
@@ -158,6 +170,18 @@
   content: "\F01A7";
 }
 
+.mdi-delete-forever-outline::before {
+  content: "\F0B89";
+}
+
+.mdi-delete-outline::before {
+  content: "\F09E7";
+}
+
+.mdi-delete-restore::before {
+  content: "\F0819";
+}
+
 .mdi-docker::before {
   content: "\F0868";
 }
@@ -190,6 +214,10 @@
   content: "\F0256";
 }
 
+.mdi-folder-plus-outline::before {
+  content: "\F0B9D";
+}
+
 .mdi-format-list-bulleted::before {
   content: "\F0279";
 }
@@ -204,6 +232,10 @@
 
 .mdi-harddisk::before {
   content: "\F02CA";
+}
+
+.mdi-history::before {
+  content: "\F02DA";
 }
 
 .mdi-image-outline::before {
@@ -230,8 +262,24 @@
   content: "\F0317";
 }
 
+.mdi-link-off::before {
+  content: "\F0338";
+}
+
+.mdi-link-variant::before {
+  content: "\F0339";
+}
+
 .mdi-lock-outline::before {
   content: "\F0341";
+}
+
+.mdi-login::before {
+  content: "\F0342";
+}
+
+.mdi-logout::before {
+  content: "\F0343";
 }
 
 .mdi-magnify::before {
@@ -286,6 +334,10 @@
   content: "\F03EB";
 }
 
+.mdi-pencil-outline::before {
+  content: "\F0CB6";
+}
+
 .mdi-play::before {
   content: "\F040A";
 }
@@ -310,6 +362,18 @@
   content: "\F043E";
 }
 
+.mdi-restore::before {
+  content: "\F099B";
+}
+
+.mdi-shield-account-outline::before {
+  content: "\F0A12";
+}
+
+.mdi-shield-key-outline::before {
+  content: "\F0BC5";
+}
+
 .mdi-shield-outline::before {
   content: "\F0499";
 }
@@ -332,6 +396,10 @@
 
 .mdi-view-dashboard::before {
   content: "\F056E";
+}
+
+.mdi-view-grid-outline::before {
+  content: "\F11D9";
 }
 
 .mdi-volume-high::before {

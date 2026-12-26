@@ -10,79 +10,77 @@
     "subtitle": "按目录或用户限制写入容量；写入 / 上传超出配额会被拒绝（HTTP 507）",
     "maxWidth": 1200
   },
+  "content": {
+    "actions": [
+      {
+        "type": "button",
+        "props": { "text": "新建配额", "color": "primary", "variant": "tonal", "size": "small", "prependIcon": "mdi-plus", "density": "compact" },
+        "action": {
+          "type": "dialog",
+          "props": { "title": "设置容量配额" },
+          "content": {
+            "body": [
+              {
+                "type": "form",
+                "props": {
+                  "initialValues": { "scope": "path" },
+                  "api": { "method": "POST", "url": "{{CLD_BASE}}/api/admin/quotas" },
+                  "successMessage": "配额已保存",
+                  "onSuccess": [
+                    { "type": "invoke", "props": { "component": "quotasPage", "command": "reload" } },
+                    { "type": "close" }
+                  ]
+                },
+                "body": [
+                  {
+                    "type": "select",
+                    "data": {
+                      "items": [
+                        { "label": "目录配额（按路径前缀统计）", "value": "path" },
+                        { "label": "用户配额（按文件归属统计）", "value": "user" }
+                      ]
+                    },
+                    "props": {
+                      "name": "scope",
+                      "label": "配额类型",
+                      "required": true
+                    }
+                  },
+                  {
+                    "type": "input-text",
+                    "props": { "name": "target", "label": "目标", "placeholder": "目录如 /docs（/ 表示全部）或用户名", "autofocus": true, "required": true }
+                  },
+                  {
+                    "type": "input-text",
+                    "props": { "name": "limit", "label": "容量上限", "placeholder": "例如 1g / 500m / 1024", "required": true }
+                  }
+                ]
+              }
+            ],
+            "footer": [
+              { "type": "button", "props": { "text": "取消", "variant": "outlined" }, "action": { "type": "close" } },
+              { "type": "button", "props": { "text": "保存", "color": "primary" }, "action": { "type": "submit" } }
+            ]
+          }
+        }
+      },
+      {
+        "type": "button",
+        "props": { "text": "刷新", "variant": "text", "size": "small", "prependIcon": "mdi-cached", "density": "compact" },
+        "onEvent": {
+          "click": {
+            "actions": [
+              { "type": "invoke", "props": { "component": "quotasPage", "command": "reload" } }
+            ]
+          }
+        }
+      }
+    ]
+  },
   "body": [
     {
-      "type": "flex",
-      "props": { "align": "center", "gap": 8, "wrap": true },
-      "body": [
-        {
-          "type": "button",
-          "props": { "text": "新建配额", "color": "primary", "variant": "tonal", "size": "small", "prependIcon": "mdi-plus", "density": "compact" },
-          "action": {
-            "type": "dialog",
-            "props": { "title": "设置容量配额" },
-            "content": {
-              "body": [
-                {
-                  "type": "form",
-                  "props": {
-                    "initialValues": { "scope": "path" },
-                    "api": { "method": "POST", "url": "{{CLD_BASE}}/api/admin/quotas" },
-                    "successMessage": "配额已保存",
-                    "onSuccess": [
-                      { "type": "invoke", "props": { "component": "quotasPage", "command": "reload" } },
-                      { "type": "close" }
-                    ]
-                  },
-                  "body": [
-                    {
-                      "type": "select",
-                      "data": {
-                        "items": [
-                          { "label": "目录配额（按路径前缀统计）", "value": "path" },
-                          { "label": "用户配额（按文件归属统计）", "value": "user" }
-                        ]
-                      },
-                      "props": {
-                        "name": "scope",
-                        "label": "配额类型",
-                        "required": true
-                      }
-                    },
-                    {
-                      "type": "input-text",
-                      "props": { "name": "target", "label": "目标", "placeholder": "目录如 /docs（/ 表示全部）或用户名", "required": true, "autofocus": true }
-                    },
-                    {
-                      "type": "input-text",
-                      "props": { "name": "limit", "label": "容量上限", "placeholder": "例如 1g / 500m / 1024", "required": true }
-                    }
-                  ]
-                }
-              ],
-              "footer": [
-                { "type": "button", "props": { "text": "取消", "variant": "outlined" }, "action": { "type": "close" } },
-                { "type": "button", "props": { "text": "保存", "color": "primary" }, "action": { "type": "submit" } }
-              ]
-            }
-          }
-        },
-        {
-          "type": "button",
-          "props": { "text": "刷新", "variant": "text", "size": "small", "prependIcon": "mdi-cached", "density": "compact" },
-          "onEvent": {
-            "click": {
-              "actions": [
-                { "type": "invoke", "props": { "component": "quotasPage", "command": "reload" } }
-              ]
-            }
-          }
-        },
-        {
-          "type": "text",
-          "props": { "text": "已跟踪文件总量：${total_tracked_text ?? '—'}（同一目标重复保存会更新上限）", "size": "small", "color": "medium-emphasis" }
-        }
-      ]
+      "type": "text",
+      "props": { "text": "已跟踪文件总量：${total_tracked_text ?? '—'}（同一目标重复保存会更新上限）", "size": "small", "color": "medium-emphasis" }
     },
     {
       "type": "table",
@@ -92,6 +90,9 @@
         "density": "compact",
         "emptyText": "尚未设置任何配额",
         "actionsLabel": "操作",
+        "exportable": true,
+        "exportName": "容量配额.csv",
+        "columnConfig": true,
         "columns": [
           {
             "key": "scope_text",
@@ -105,14 +106,44 @@
           { "key": "target", "label": "目标" },
           { "key": "limit_text", "label": "上限", "align": "end", "width": 120 },
           { "key": "used_text", "label": "已用", "align": "end", "width": 120 },
-          { "key": "percent", "label": "使用率", "width": 90, "body": { "type": "text", "props": { "text": "${record.percent}%", "color": "${record.percent >= 90 ? 'error' : (record.percent >= 70 ? 'warning' : 'success')}" } } }
+          {
+            "key": "percent",
+            "label": "使用率",
+            "width": 170,
+            "body": {
+              "type": "flex",
+              "props": { "align": "center", "gap": 8, "wrap": false, "noMargin": true },
+              "body": [
+                {
+                  "type": "progress",
+                  "props": {
+                    "modelValue": "${record.percent}",
+                    "height": 6,
+                    "roundedBar": true,
+                    "color": "${record.percent >= 90 ? 'error' : (record.percent >= 70 ? 'warning' : 'success')}",
+                    "ariaLabel": "配额使用率"
+                  },
+                  "style": { "flex": "1 1 80px" }
+                },
+                {
+                  "type": "text",
+                  "props": {
+                    "text": "${record.percent}%",
+                    "size": "small",
+                    "weight": "medium",
+                    "color": "${record.percent >= 90 ? 'error' : (record.percent >= 70 ? 'warning' : 'success')}"
+                  }
+                }
+              ]
+            }
+          }
         ]
       },
       "content": {
         "rowActions": [
           {
             "type": "button",
-            "props": { "text": "删除", "variant": "text", "size": "small", "color": "error", "density": "compact" },
+            "props": { "text": "删除", "variant": "text", "size": "small", "color": "error", "prependIcon": "mdi-delete-outline", "density": "compact" },
             "onEvent": {
               "click": {
                 "actions": [
