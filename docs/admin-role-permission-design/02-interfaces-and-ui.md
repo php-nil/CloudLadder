@@ -169,4 +169,4 @@
 | P3 Web | `roles.json` + rbac 模块（角色卡/权限编辑器/目录选择器/角色抽屉/成员弹窗）、用户页重构与编辑抽屉、导航更名与「新」标识 | CDP UI 用例：角色创建/编辑/目录选择/手动输入校验/保存生效；用户新建/编辑角色/实时预览/测试器；重写 `tests/ui/ui_test_flows.mjs` 依赖 textarea 的旧步骤并新增角色流程 |
 | P4 打磨（可选） | 未保存离开确认、权限矩阵/反向查询（某目录对谁可见）、角色模板、操作审计表 | 逐项评审后排期 |
 
-**回归范围**：现有 `cargo test --release`（当时 95 项；现为 114 单元 + 2 集成）、`tests/smoke-cli.ps1`（78 项）、`tests/smoke-smb.py`（10 项）、`tests/corpus/run_corpus.py`（12 项）、`tests/ui/ui_test*.mjs`（需按新交互更新）与 `tests/smoke-client.ps1` 均应保持通过；WebDAV 权限语义不变是回归重点。
+**回归范围**：现有 `cargo test --release`（当时 95 项；现为 120 单元 + 2 集成）、`tests/smoke-cli.ps1`（78 项）、`tests/smoke-smb.py`（11 项）、`tests/corpus/run_corpus.py`（12 项）、`tests/ui/ui_test*.mjs`（需按新交互更新）与 `tests/smoke-client.ps1` 均应保持通过；WebDAV 权限语义不变是回归重点。

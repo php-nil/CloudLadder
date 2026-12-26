@@ -11,7 +11,7 @@
 
 测试环境：Windows x64，WinFsp 2.2.26323，`cld-server.exe` + `cld.exe` 0.1.0，全新隔离配置目录；服务端 `127.0.0.1:5000`，客户端挂载 `S:`。
 
-> 当前状态（v0.3.0）：服务端单元测试 117 项 + 集成测试 2 项（`server/tests/rbac_api.rs`、`data_layer_api.rs`）；Web UI 冒烟（`ui_test.mjs` / `ui_test_flows.mjs`）、内嵌 SMB 冒烟（`smoke-smb.py` 10 项）、CLI 冒烟（`smoke-cli.ps1` 78 项）、挂载端到端（`ci-mount-smoke.ps1`）均已接入 CI，见 `tests/README.md` 与 `docs/changes/`。
+> 当前状态（v0.3.0）：服务端单元测试 120 项 + 集成测试 2 项（`server/tests/rbac_api.rs`、`data_layer_api.rs`）；Web UI 冒烟（`ui_test.mjs` / `ui_test_flows.mjs`）、内嵌 SMB 冒烟（`smoke-smb.py` 11 项）、CLI 冒烟（`smoke-cli.ps1` 78 项）、挂载端到端（`ci-mount-smoke.ps1`）均已接入 CI，见 `tests/README.md` 与 `docs/changes/`。
 
 | 检查项 | 结果 |
 | --- | --- |
@@ -26,7 +26,7 @@
 | **安装/卸载隔离验证（`tests/test-installer.ps1`，31 项）**：cld.exe / Uninstall.exe 写入、Logo 图标嵌入（10/10 尺寸）、桌面与开始菜单快捷方式（目标 `cld.exe --setup`、图标 `cld.exe,0`、说明）、卸载注册项（DisplayName / UninstallString / QuietUninstallString / DisplayIcon / NoModify…）、保留配置卸载、清除配置卸载、延迟清理安装目录 | 31/31 通过（2026-12-19，隔离目录 + 测试注册表子键，不触碰真实安装） |
 | **重命名后回归**：新 `dist/cld.exe` 控制台品牌（通云梯 本地控制台 + Logo）、配置保存、挂载 `S:`、`smoke-client.ps1` | 21/21 通过；`console_brand_ok=True` |
 | 数据文件位于共享目录内时服务端拒绝启动 | 通过 |
-| 服务端单元测试 `cargo test --release` | 55 项全部通过（v0.1.0 基线；v0.3.0 为 117 单元 + 2 集成） |
+| 服务端单元测试 `cargo test --release` | 55 项全部通过（v0.1.0 基线；v0.3.0 为 120 单元 + 2 集成） |
 | 资源管理器 / Office GUI 人工冒烟、干净 Win10/11 虚拟机安装 | 未在本机自动化覆盖，交付前请按 6.2 人工确认 |
 
 `tests/smoke-client.ps1` 实测明细（挂载盘 `S:`）：

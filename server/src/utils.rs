@@ -383,6 +383,22 @@ pub fn is_ipv6_available() -> bool {
     std::net::TcpListener::bind("[::]:0").is_ok() && std::net::TcpListener::bind("[::1]:0").is_ok()
 }
 
+/// NT hash = MD4(UTF-16LE(password))，SMB NTLMv2 验证所需的密码验证器。
+/// 与 Web 的 sha512-crypt 由同一明文在设密/改密时同时生成（放在低层，避免 store 依赖 smb）。
+pub fn nt_hash(password: &str) -> [u8; 16] {
+    use md4::{Digest, Md4};
+    let utf16: Vec<u8> = password
+        .encode_utf16()
+        .flat_map(|u| u.to_le_bytes())
+        .collect();
+    let mut hasher = Md4::new();
+    hasher.update(&utf16);
+    let out = hasher.finalize();
+    let mut hash = [0u8; 16];
+    hash.copy_from_slice(&out);
+    hash
+}
+
 /// 解析带单位的人读容量（`1g` / `500m` / `1024`），返回字节数（i64，配额接口用）。
 /// 中文错误提示；`parse_size` 与 `/api/quotas` 共用唯一解析实现。
 pub fn parse_size_bytes(input: &str) -> Result<i64, String> {
@@ -492,6 +508,16 @@ pub fn fmt_size(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_nt_hash_known_vector() {
+        // 经典测试向量：NT hash("password") = 8846f7eaee8fb117ad06bdd830b7586c
+        assert_eq!(
+            hex::encode(nt_hash("password")),
+            "8846f7eaee8fb117ad06bdd830b7586c"
+        );
+        assert_ne!(nt_hash("password"), nt_hash("password2"));
+    }
 
     #[test]
     fn test_parse_size_units() {

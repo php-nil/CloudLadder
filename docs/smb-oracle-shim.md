@@ -10,12 +10,12 @@
 
 2026-12-19 起服务端新增**内嵌 SMB 网关**（`server/src/smb/`，Rust 自研 SMB2 功能验证级子集），config 开关**默认关闭**，与本文所述 Python 网关互为替代：
 
-- **启用**：`config.toml` 配 `[smb]`（`enabled/listen/port/share`）+ `[[smb.accounts]]`（`user/password/map-to`）。SMB 账号**独立于 Web 账号**（服务端密码是 sha512-crypt，推不出 NTLM 所需 NT hash），每个账号 `map-to` 映射到已存在的服务端用户，业务语义（权限/配额/回收站/版本/变更日志）按映射用户经 `FileService` 统一裁决。
+- **启用**：`config.toml` 配 `[smb]`（`enabled/listen/port/share`）。SMB 登录账号即服务端用户，密码与 Web 登录密码一致：用户设密/改密时由同一明文同时生成 `password_hash`（sha512-crypt）与 `nt_hash`（NTLMv2 验证器，存 `users.nt_hash`），SMB 只读取 `nt_hash` 校验、不接触明文；改密/删用户后凭据快照随 `refresh_auth` 热更新并使旧 SMB 会话失效。业务语义（权限/配额/回收站/版本/变更日志）按该用户经 `FileService` 统一裁决。存量库迁移后 `nt_hash` 为空的用户需重设一次密码。
 - **实现范围**：SMB 2.0.2/2.1（含 SMB1 wildcard 协商兼容）、NBSS 帧、NTLMv2（SPNEGO 包裹）、命令 NEGOTIATE/SESSION_SETUP/TREE_CONNECT/CREATE/CLOSE/READ/WRITE/FLUSH/QUERY_DIRECTORY/QUERY_INFO/SET_INFO（改名/删除标记/截断）/LOCK(仅成功)/ECHO/LOGOFF/TREE_DISCONNECT；目录信息类 1/2/3/12/37/38；错误码 anyhow→NTSTATUS 映射。**无**签名/加密/oplock/租约/CHANGE_NOTIFY/IOCTL，打开表与共享模式仅进程内。
 - **模块划分**：`proto.rs`（帧/头/常量）、`ntlm.rs`（NTLMv2/SPNEGO/DER）、`info.rs`（MS-FSCC 信息结构）、`conn.rs`（连接状态机与命令处理）、`mod.rs`（配置与启动，std TCP + tokio）。
-- **冒烟**：`tests/smoke-smb.py`（impacket 直连内嵌端口，10 项；见 `tests/README.md`）。
+- **冒烟**：`tests/smoke-smb.py`（impacket 直连内嵌端口，11 项：含错误密码被拒绝；见 `tests/README.md`）。
 - **部署注意**：Windows 上 445 通常被 LanmanServer 占用（监听失败拒绝启动），生产建议 Linux 主机/旁路部署；不要暴露到不可信网络（无签名/加密）。Windows 客户端访问非 445 端口 UNC（`\\host@1445\share`）依赖系统行为，可能不可用——手工验证建议用 impacket 或改用本节所述独立网关同端口方案。
-- **决策记录**：用户拍板「把 SMB 翻译层写到服务端，可选启用」→ Rust 原生内嵌 + 独立 SMB 账号鉴权；2026-12-19 第三轮架构审查进一步决策：`gateways/smb/` **冻结为测试 oracle**（只服务语料回放，不加功能、不修产品级 bug），产品化能力只在内嵌网关演进，内嵌网关稳定后评估删除 Python 网关。
+- **决策记录**：用户拍板「把 SMB 翻译层写到服务端，可选启用」→ Rust 原生内嵌（最初为独立 SMB 账号；2026-12-26 规整为与服务端用户同一账号、同一密码双验证器）；2026-12-19 第三轮架构审查进一步决策：`gateways/smb/` **冻结为测试 oracle**（只服务语料回放，不加功能、不修产品级 bug），产品化能力只在内嵌网关演进，内嵌网关稳定后评估删除 Python 网关。
 
 ## 1. 为什么是“翻译层”而不是先扩协议
 
@@ -259,9 +259,9 @@ gateways\smb\.venv\Scripts\python.exe tests\h2_check.py http://127.0.0.1:5011 ad
 
 **部署形态（当前）**：`gateways/smb/` 独立进程，部署在服务端旁路/同机（建议 Linux 容器或独立主机），指向 `--upstream http://<cld-server>:<port>`；不启用时对服务端零影响。仅建议内网/受信环境试用。
 
-**内嵌网关（2026-12-19 已落地，见 §0）**：Rust 原生实现已并入 `server/src/smb/`，config `[smb]` 可选启用（默认关闭）；保持“只走公开 HTTP 契约”的边界，独立 SMB 账号 `map-to` 映射服务端用户，文件语义统一经 `FileService`。本目录 Python 网关冻结为测试 oracle（只服务语料回放与兼容验证），内嵌网关稳定后评估删除。仍待补齐的产品化事项：
+**内嵌网关（2026-12-19 已落地，见 §0）**：Rust 原生实现已并入 `server/src/smb/`，config `[smb]` 可选启用（默认关闭）；文件语义统一经 `FileService`。本目录 Python 网关冻结为测试 oracle（只服务语料回放与兼容验证），内嵌网关稳定后评估删除。仍待补齐的产品化事项：
 
-1. **身份与凭据**：内嵌网关使用独立 SMB 账号（`[[smb.accounts]]` `user/password/map-to`）映射服务端用户，不复用 Web 账号密码（服务端 sha512-crypt 推不出 NTLM 所需 NT hash）；后续如要单点账号体系需另行设计凭据同步。
+1. **身份与凭据**：已统一为服务端用户账号（2026-12-26）：SMB 登录名即服务端用户名，密码与 Web 登录密码一致，设密/改密时同明文生成 `nt_hash` 存 `users.nt_hash`；无独立 SMB 账号与 `map-to` 映射。安全取舍：NT hash 无盐，仅用于受信内网 SMB 校验，DB/API/日志不对外暴露。
 2. **传输安全**：当前均为 SMB 2.0.2/2.1、NTLMv2，无签名/加密/oplock/租约；需评估是否引入 SMB3 加密/签名，或明确仅限受信内网/VPN。
 3. **并发与语义**：打开表/共享模式/字节锁仅在进程内仲裁；`G-PARTIAL-WRITE`（整文件回写）仍属整文件内存模型，流式读写与大文件续传待评估；其余缺口见 `docs/smb-gap-matrix.md`。
 4. **端口与部署**：Windows 上 445 被 `LanmanServer` 占用（监听失败拒绝启动），生产建议 Linux 主机/容器或独立旁路主机；非 445 端口时 Explorer 的 UNC 访问受限（见 §7）。

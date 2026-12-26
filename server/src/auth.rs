@@ -24,6 +24,7 @@ use headers::HeaderValue;
 use hyper::Method;
 use indexmap::IndexMap;
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -1046,6 +1047,24 @@ mod tests {
     }
 
     #[test]
+    fn smb_credentials_lookup_and_epoch() {
+        let ac = AccessControl::default();
+        let h = AuthHandle::with_smb(ac.clone(), vec![("Alice".into(), [7u8; 16])]);
+        let c = h.smb_lookup("alice").expect("用户名大小写不敏感");
+        assert_eq!(c.username, "Alice");
+        assert_eq!(c.nt_hash, [7u8; 16]);
+        assert!(h.smb_lookup("bob").is_none());
+        let epoch = h.smb_epoch();
+        // 凭据集合未变化（同一用户名与 NT hash）：epoch 保持不变
+        h.store_all(ac.clone(), vec![("Alice".into(), [7u8; 16])]);
+        assert_eq!(h.smb_epoch(), epoch);
+        // 凭据变化（改密）：epoch 递增，旧 SMB 会话随之失效
+        h.store_all(ac, vec![("alice".into(), [8u8; 16])]);
+        assert!(h.smb_epoch() > epoch);
+        assert_eq!(h.smb_lookup("ALICE").unwrap().nt_hash, [8u8; 16]);
+    }
+
+    #[test]
     fn test_compact_split_rules() {
         assert_eq!(
             split_rules(&["user1:pass1@/:rw|user2:pass2@/:rw"]),
@@ -1234,7 +1253,14 @@ pub fn build_access_control(store: &Store, secret: &str) -> Result<AccessControl
     Ok(ac)
 }
 
-/// 账号/权限变更后重建规则并原子替换（热更新，无需重启）。
+/// 由 SQLite 构建完整鉴权句柄（权限树 + SMB 凭据快照）。
+pub fn build_auth_handle(store: &Store, secret: &str) -> Result<AuthHandle> {
+    let ac = build_access_control(store, secret)?;
+    let smb_rows = store.smb_credentials()?;
+    Ok(AuthHandle::with_smb(ac, smb_rows))
+}
+
+/// 账号/权限/密码变更后重建规则与 SMB 凭据并原子替换（热更新，无需重启）。
 /// 全量账号/权限读取在 blocking 线程池执行，不占用 tokio worker。
 pub async fn refresh_auth(server: &Server) -> Result<()> {
     let secret = server
@@ -1243,34 +1269,118 @@ pub async fn refresh_auth(server: &Server) -> Result<()> {
         .await
         .unwrap_or_default();
     let store = server.store.clone();
-    let ac = store
-        .blocking(move |s| build_access_control(&s, &secret))
+    let (ac, smb_rows) = store
+        .blocking(
+            move |s| -> Result<(AccessControl, Vec<(String, [u8; 16])>)> {
+                let ac = build_access_control(&s, &secret)?;
+                let smb_rows = s.smb_credentials()?;
+                Ok((ac, smb_rows))
+            },
+        )
         .await?;
-    server.args.auth.store(ac);
+    server.args.auth.store_all(ac, smb_rows);
     Ok(())
 }
 
-/// 动态鉴权句柄：底层 AccessControl 可在运行时整体替换（账号/权限变更后重建）。
+/// SMB 登录凭据（规范化用户名 + NT hash），由服务端用户密码同明文生成。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SmbCredential {
+    pub username: String,
+    pub nt_hash: [u8; 16],
+}
+
+/// SMB 凭据快照：随 `refresh_auth` 整体替换；凭据集合变化时递增 `epoch`，使旧 SMB 会话失效。
 #[derive(Debug, Clone, Default)]
-pub struct AuthHandle(Arc<arc_swap::ArcSwap<AccessControl>>);
+pub struct SmbCredentials {
+    epoch: u64,
+    by_user: HashMap<String, SmbCredential>,
+}
+
+impl SmbCredentials {
+    fn map_from(rows: Vec<(String, [u8; 16])>) -> HashMap<String, SmbCredential> {
+        rows.into_iter()
+            .map(|(username, nt_hash)| {
+                (
+                    username.to_ascii_lowercase(),
+                    SmbCredential { username, nt_hash },
+                )
+            })
+            .collect()
+    }
+
+    fn lookup(&self, user: &str) -> Option<&SmbCredential> {
+        self.by_user.get(&user.to_ascii_lowercase())
+    }
+
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+}
+
+/// 动态鉴权句柄：底层 AccessControl 与 SMB 凭据快照可在运行时整体替换（账号/权限/密码变更后重建）。
+#[derive(Debug, Clone)]
+pub struct AuthHandle {
+    access: Arc<arc_swap::ArcSwap<AccessControl>>,
+    smb: Arc<arc_swap::ArcSwap<SmbCredentials>>,
+}
+
+impl Default for AuthHandle {
+    fn default() -> Self {
+        Self::new(AccessControl::default())
+    }
+}
 
 impl PartialEq for AuthHandle {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0.load_full(), &other.0.load_full()) || *self.get() == *other.get()
+        Arc::ptr_eq(&self.access.load_full(), &other.access.load_full())
+            || *self.get() == *other.get()
     }
 }
 
 impl AuthHandle {
     pub fn new(ac: AccessControl) -> Self {
-        Self(Arc::new(arc_swap::ArcSwap::from_pointee(ac)))
+        Self {
+            access: Arc::new(arc_swap::ArcSwap::from_pointee(ac)),
+            smb: Arc::new(arc_swap::ArcSwap::from_pointee(SmbCredentials::default())),
+        }
+    }
+
+    pub fn with_smb(ac: AccessControl, smb_rows: Vec<(String, [u8; 16])>) -> Self {
+        let by_user = SmbCredentials::map_from(smb_rows);
+        let epoch = if by_user.is_empty() { 0 } else { 1 };
+        Self {
+            access: Arc::new(arc_swap::ArcSwap::from_pointee(ac)),
+            smb: Arc::new(arc_swap::ArcSwap::from_pointee(SmbCredentials { epoch, by_user })),
+        }
     }
 
     pub fn get(&self) -> Arc<AccessControl> {
-        self.0.load_full()
+        self.access.load_full()
     }
 
     pub fn store(&self, ac: AccessControl) {
-        self.0.store(Arc::new(ac));
+        self.access.store(Arc::new(ac));
+    }
+
+    /// 同时替换权限树与 SMB 凭据快照；凭据集合未变化时保持 epoch，避免误伤已建立的 SMB 会话。
+    pub fn store_all(&self, ac: AccessControl, smb_rows: Vec<(String, [u8; 16])>) {
+        self.access.store(Arc::new(ac));
+        let new_map = SmbCredentials::map_from(smb_rows);
+        let old = self.smb.load();
+        if old.by_user != new_map {
+            let epoch = old.epoch.wrapping_add(1);
+            self.smb
+                .store(Arc::new(SmbCredentials { epoch, by_user: new_map }));
+        }
+    }
+
+    /// 按用户名（大小写不敏感）查询 SMB 凭据；返回规范化用户名与 NT hash。
+    pub fn smb_lookup(&self, user: &str) -> Option<SmbCredential> {
+        self.smb.load().lookup(user).cloned()
+    }
+
+    pub fn smb_epoch(&self) -> u64 {
+        self.smb.load().epoch()
     }
 
     pub fn has_rules(&self) -> bool {

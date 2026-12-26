@@ -4,9 +4,9 @@
 用 impacket 客户端直连 cld-server 的 SMB 监听（config.toml [smb] enabled=true），
 验证登录 / 列目录 / 读写 / 改名 / 删除 / 建目录 / 回收站联动。
 
-用法（需先启动带 SMB 的服务端）：
+用法（需先启动带 SMB 的服务端；账号即服务端用户，密码与 Web 登录密码一致）：
   gateways/smb/.venv/Scripts/python.exe tests/smoke-smb.py \
-      --host 127.0.0.1 --port 1445 --user smbshare --password change-me --share share
+      --host 127.0.0.1 --port 1445 --user admin --password admin123 --share share
 预期最后一行：=== N/N passed ===
 """
 import argparse
@@ -44,6 +44,19 @@ def main():
     args = ap.parse_args()
 
     # 非 445 端口下 impacket 的 wildcard 协商不带 SMB2 方言，必须显式指定
+    # 错误密码必须被拒绝（服务端只用存储的 NT hash 校验，不保存明文）
+    bad = SMBConnection(args.host, args.host, sess_port=args.port, preferredDialect=SMB2_DIALECT_21)
+    wrong_accepted = True
+    try:
+        bad.login(args.user, args.password + "-wrong", args.domain)
+    except Exception:  # noqa: BLE001
+        wrong_accepted = False
+    try:
+        bad.logoff()
+    except Exception:  # noqa: BLE001
+        pass
+    check("错误密码被拒绝", not wrong_accepted)
+
     conn = SMBConnection(args.host, args.host, sess_port=args.port, preferredDialect=SMB2_DIALECT_21)
     try:
         conn.login(args.user, args.password, args.domain)

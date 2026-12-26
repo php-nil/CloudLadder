@@ -1,14 +1,14 @@
 //! NTLM 认证（MS-NLMP 子集）与最小 SPNEGO 包装。
 //!
-//! 认证模型：`[smb]` 配置段内的独立 SMB 账号（用户名/密码），映射到服务端用户身份。
-//! 服务端用 MD4(密码) 推出 NT hash 并校验客户端的 NTLMv2 响应；不支持签名/密封。
+//! 认证模型：SMB 登录账号即服务端用户，密码与服务端登录密码一致。服务端在设密/改密时
+//! 由同一明文生成 NT hash（`users.nt_hash`），SMB 只读取该验证器校验 NTLMv2 响应，
+//! 不保存明文；不支持签名/密封。
 //!
 //! SPNEGO 只做最小 DER 编解码：请求方向在安全缓冲区中扫描 `NTLMSSP\0` 标记定位
 //! NTLM 消息（对裸 NTLMSSP 与 negTokenInit 包装都有效），响应方向按 negTokenResp
 //! 结构包装 Type2 / 最终 accept-completed。
 
 use super::proto;
-use md4::{Digest, Md4};
 
 const NTLMSSP_SIGNATURE: &[u8; 8] = b"NTLMSSP\0";
 #[allow(dead_code)]
@@ -23,17 +23,6 @@ const FLAG_NTLM: u32 = 0x0020_0000;
 const FLAG_VERSION: u32 = 0x0200_0000;
 const FLAG_128: u32 = 0x2000_0000;
 const FLAG_56: u32 = 0x8000_0000;
-
-/// NT hash = MD4(UTF-16LE(password))。
-pub fn nt_hash(password: &str) -> [u8; 16] {
-    let utf16: Vec<u8> = proto::string_to_utf16(password);
-    let mut hasher = Md4::new();
-    hasher.update(&utf16);
-    let out = hasher.finalize();
-    let mut hash = [0u8; 16];
-    hash.copy_from_slice(&out);
-    hash
-}
 
 /// HMAC-MD5（NTLMv2 需要而服务端其他路径未用到的摘要组合）。
 fn hmac_md5(key: &[u8], data: &[u8]) -> [u8; 16] {
@@ -157,20 +146,20 @@ pub fn parse_type3(token: &[u8]) -> Option<AuthRequest> {
     })
 }
 
-/// 校验 NTLMv2 响应。
+/// 校验 NTLMv2 响应（使用服务端存储的 NT hash，不接触明文密码）。
 ///
 /// NTLMv2Hash = HMAC-MD5(NTHash, UTF16LE(upper(user)) + UTF16LE(upper(domain)))
 /// NTProofStr = HMAC-MD5(NTLMv2Hash, challenge || blob)
-pub fn verify_ntlmv2(
+pub fn verify_ntlmv2_nt_hash(
     user: &str,
-    password: &str,
+    nt_hash: &[u8; 16],
     domain: &str,
     challenge: &[u8; 8],
     auth: &AuthRequest,
 ) -> bool {
     let mut id = proto::string_to_utf16(&user.to_uppercase());
     id.extend_from_slice(&proto::string_to_utf16(&domain.to_uppercase()));
-    let v2_hash = hmac_md5(&nt_hash(password), &id);
+    let v2_hash = hmac_md5(nt_hash, &id);
     let mut input = Vec::with_capacity(8 + auth.blob.len());
     input.extend_from_slice(challenge);
     input.extend_from_slice(&auth.blob);
@@ -257,6 +246,7 @@ pub fn wrap_accept_completed() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utils::nt_hash;
 
     #[test]
     fn ntlm_hash_self_consistency() {
@@ -284,8 +274,8 @@ mod tests {
             nt_proof: proof,
             blob,
         };
-        assert!(verify_ntlmv2("admin", "pass123", "", &challenge, &auth));
-        assert!(!verify_ntlmv2("admin", "wrong", "", &challenge, &auth));
+        assert!(verify_ntlmv2_nt_hash("admin", &nt_hash("pass123"), "", &challenge, &auth));
+        assert!(!verify_ntlmv2_nt_hash("admin", &nt_hash("wrong"), "", &challenge, &auth));
     }
 
     #[test]
@@ -344,6 +334,6 @@ mod tests {
         msg.extend_from_slice(&user);
         let auth = parse_type3(&msg).expect("parse");
         assert_eq!(auth.user, "user1");
-        assert!(verify_ntlmv2("user1", "pw", "", &challenge, &auth));
+        assert!(verify_ntlmv2_nt_hash("user1", &nt_hash("pw"), "", &challenge, &auth));
     }
 }

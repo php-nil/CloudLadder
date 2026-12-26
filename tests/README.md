@@ -10,7 +10,7 @@
 | `smoke-client.ps1` | 挂载冒烟 | PowerShell 7+、已挂载的 Windows 客户端 | WinFsp 挂载 23 项读写/目录冒烟（含 10 MiB 分块上传与已有大文件局部改写）；支持盘符（`-DriveLetter S`）与目录挂载（`-MountDir C:\CloudLadder`） |
 | `test-installer.ps1` | 安装器隔离验证 | PowerShell 7+、已构建的 `dist/CloudLadder-Setup.exe` | 31 项：安装/快捷方式/卸载程序/注册项/保留与清除配置卸载（隔离目录 + 测试注册表子键） |
 | `smoke-cli.ps1` | CLI 端到端冒烟 | PowerShell 7+、已构建的 `dist/cld-server.exe` 与 `dist/cld-cli.exe` | 78 项：启动隔离服务端，覆盖登录/设备令牌、文件操作、分块续传、版本/回收站/共享、用量设备、变更日志、`sync pull` 全量/增量/预演/清理、退出吊销 |
-| `smoke-smb.py` | 内嵌 SMB 网关冒烟 | Python + `gateways/smb/.venv`（impacket）、以 `[smb] enabled=true` 启动的 `dist/cld-server.exe` | 10 项：NTLMv2 登录、列目录、写入/读回/覆盖、建目录、子目录写入、改名、删除文件与空目录，直连内嵌 SMB 端口 |
+| `smoke-smb.py` | 内嵌 SMB 网关冒烟 | Python + `gateways/smb/.venv`（impacket）、以 `[smb] enabled=true` 启动的 `dist/cld-server.exe` | 11 项：错误密码被拒绝、NTLMv2 登录（账号即服务端用户）、列目录、写入/读回/覆盖、建目录、子目录写入、改名、删除文件与空目录，直连内嵌 SMB 端口 |
 | `ci-mount-smoke.ps1` | 挂载端到端编排 | PowerShell 7+、已构建的 `dist/cld-server.exe` 与 `dist/cld.exe`、WinFsp | 编排脚本：自动起隔离服务端与客户端（隔离 LOCALAPPDATA），经 `/local/api` 配置账号并等待挂载，依次跑 `smoke-client.ps1`（23 项）与 `ui_proxy_test.mjs`（无浏览器时跳过），结束卸载并清理；默认选空闲盘符，可选 `-MountDir <不存在目录>` 改用目录挂载；CI 挂载冒烟与本地复用同一入口 |
 | `bench-http.py` | HTTP 最小压测基准 | Python 3（仅标准库）、运行中的服务端与管理员账号 | 并发压测 `get`/`put`/`propfind`/`changes`/`logs`，输出 rps/p50/p95/p99 与 `/.cld/api/admin/metrics` 指标增量（DB blocking/写锁等待/缓存/访问日志队列）；自动创建并清理共享根下 `bench-<随机>` 临时目录；`--json` 便于采集 |
 
@@ -48,8 +48,8 @@ python tests/bench-http.py --base http://127.0.0.1:5055 --concurrency 4 --durati
 # SMB 回放语料（先启动测试服务端）
 gateways\smb\.venv\Scripts\python.exe tests\corpus\run_corpus.py --upstream http://127.0.0.1:5011
 
-# 内嵌 SMB 网关冒烟（先以 [smb] enabled=true 启动 dist/cld-server.exe，端口/账号/共享名按配置传参）
-gateways\smb\.venv\Scripts\python.exe tests\smoke-smb.py --host 127.0.0.1 --port 1445 --user smbshare --password smoke123 --share share
+# 内嵌 SMB 网关冒烟（先以 [smb] enabled=true 启动 dist/cld-server.exe；账号即服务端用户，密码与 Web 登录一致）
+gateways\smb\.venv\Scripts\python.exe tests\smoke-smb.py --host 127.0.0.1 --port 1445 --user admin --password admin123 --share share
 ```
 
 ## 约定

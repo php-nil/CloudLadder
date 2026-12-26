@@ -232,11 +232,6 @@ jobs:
           listen = "127.0.0.1"
           port = 1445
           share = "share"
-
-          [[smb.accounts]]
-          user = "smbshare"
-          password = "change-me"
-          map-to = "admin"
           "@ | Set-Content -Path $cfgPath -Encoding utf8
           Write-Host "配置已写入 $cfgPath"
           $exe = (Get-Item server/target/release/cld-server.exe).FullName
@@ -258,11 +253,11 @@ jobs:
           & gateways/smb/.venv/Scripts/python.exe tests/h2_check.py http://127.0.0.1:5011 admin admin123
           if ($LASTEXITCODE -ne 0) { throw "h2_check.py 失败（exit $LASTEXITCODE）" }
 
-      - name: 内嵌 SMB 网关冒烟（smoke-smb，10 项）
+      - name: 内嵌 SMB 网关冒烟（smoke-smb，11 项）
         shell: pwsh
         run: |
           $out = & gateways/smb/.venv/Scripts/python.exe tests/smoke-smb.py `
-            --host 127.0.0.1 --port 1445 --user smbshare --password change-me --share share
+            --host 127.0.0.1 --port 1445 --user admin --password admin123 --share share
           $out | ForEach-Object { Write-Host $_ }
           $summary = ($out | Select-Object -Last 1)
           if ($summary -notmatch '=== (\d+)/\1 passed ===') {

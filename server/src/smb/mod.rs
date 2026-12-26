@@ -4,9 +4,9 @@
 //! 让 Windows/macOS/Linux 桌面用系统 SMB 零安装接入。与旧 `gateways/smb`（Python +
 //! impacket）能力对齐：SMB 2.0.2/2.1、NTLMv2 认证、无签名/加密、无 oplock/租约。
 //!
-//! 账号模型：`[smb]` 配置段定义独立 SMB 账号（用户名/密码），每个账号映射到一个
-//! 服务端用户身份；权限、配额、归属、变更日志都按该映射用户裁决。服务端密码是
-//! sha512-crypt 存储，推不出 NTLM 所需的 NT hash，因此 SMB 不直接复用 Web 账号密码。
+//! 账号模型：SMB 登录账号即服务端用户，密码与 Web 登录密码一致。用户设密/改密时由同一
+//! 明文同时生成 `password_hash`（sha512-crypt）与 `nt_hash`（SMB NTLMv2 验证器）；
+//! 权限、配额、归属、变更日志都按该用户经 `AccessControl` 与 `FileService` 统一裁决。
 //!
 //! 部署提醒：Windows 上 445 被系统 LanmanServer 占用，监听失败会拒绝启动；
 //! 生产部署建议放在 Linux 主机/容器或独立旁路主机。
@@ -42,36 +42,6 @@ pub struct SmbSettings {
     pub port: u16,
     /// 导出的共享名。
     pub share: String,
-    /// SMB 账号列表（独立于 Web 账号，逐账号映射服务端用户）。
-    pub accounts: Vec<SmbAccount>,
-}
-
-/// 独立 SMB 账号。
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub struct SmbAccount {
-    /// SMB 登录名（NTLM 用户名，大小写不敏感）。
-    pub user: String,
-    /// SMB 密码（NTLMv2 验证需要可逆取得 NT hash，只能放配置明文或 NT hash）。
-    pub password: String,
-    /// 映射到服务端用户；缺省与 `user` 相同名（该用户必须存在）。
-    pub map_to: Option<String>,
-}
-
-impl SmbAccount {
-    pub fn effective_map(&self) -> &str {
-        self.map_to.as_deref().unwrap_or(&self.user)
-    }
-}
-
-impl Default for SmbAccount {
-    fn default() -> Self {
-        Self {
-            user: String::new(),
-            password: String::new(),
-            map_to: None,
-        }
-    }
 }
 
 /// 绑定端口并启动 accept 循环；绑定失败（如 Windows 445 被占用）直接返回错误。

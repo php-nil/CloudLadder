@@ -27,7 +27,7 @@ mod web;
 extern crate log;
 
 use crate::args::{build_cli, print_completions, print_settings_help, Args};
-use crate::auth::{build_access_control, AuthHandle};
+use crate::auth::build_auth_handle;
 use crate::store::Store;
 use crate::server::Server;
 #[cfg(feature = "tls")]
@@ -115,7 +115,7 @@ async fn main() -> Result<()> {
             v
         }
     };
-    args.auth = AuthHandle::new(build_access_control(&store, &tokengen_secret)?);
+    args.auth = build_auth_handle(&store, &tokengen_secret)?;
     // 细粒度权限由 SQLite 规则控制；dufs 的 allow_* 操作开关已移除（等价于全部放开）
 
     let (new_addrs, print_addrs) = check_addrs(&args)?;
@@ -282,20 +282,12 @@ fn start_smb_gateway(server: &Arc<Server>) -> Result<JoinHandle<()>> {
     if settings.share.is_empty() {
         bail!("[smb] share 不能为空");
     }
-    if settings.accounts.is_empty() {
-        bail!(
-            "[smb] enabled=true 但未配置任何 SMB 账号。请在 config.toml 增加 \
-             [[smb.accounts]]（user / password / map-to），SMB 不复用 Web 账号密码（sha512-crypt 推不出 NT hash）"
+    let missing = server.store.users_without_smb_credentials();
+    if !missing.is_empty() {
+        warn!(
+            "以下用户尚未生成 SMB 凭据（重设密码后可用 SMB 登录）：{}",
+            missing.join(", ")
         );
-    }
-    for acct in &settings.accounts {
-        if acct.user.is_empty() || acct.password.is_empty() {
-            bail!("[smb] 账号 {} 缺少 user 或 password", acct.user);
-        }
-        let map_to = acct.effective_map();
-        if server.store.get_user(map_to).is_none() {
-            bail!("[smb] 账号 {} 映射的服务端用户 {} 不存在", acct.user, map_to);
-        }
     }
     let listen_ip: IpAddr = settings
         .listen
@@ -317,9 +309,8 @@ fn start_smb_gateway(server: &Arc<Server>) -> Result<JoinHandle<()>> {
         )
     })?;
     println!(
-        "SMB 网关已启用：{smb_addr}（共享名: {}，账号: {} 个，功能验证级：无签名/加密）",
-        settings.share,
-        settings.accounts.len()
+        "SMB 网关已启用：{smb_addr}（共享名: {}，账号：服务端用户 + 同一密码，功能验证级：无签名/加密）",
+        settings.share
     );
     Ok(handle)
 }

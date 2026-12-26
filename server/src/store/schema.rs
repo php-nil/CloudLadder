@@ -8,8 +8,9 @@ use super::*;
 /// 3 = 文件归属索引 file_owners（配额用量统计与用户维度归属）；
 /// 4 = 角色与权限（roles/role_perms/user_roles；存量用户按 is_admin 映射到内置角色）；
 /// 5 = 历史版本内容对象库（objects/blob_refs；版本 blob 去重与引用计数，`versions.blob_id` 改存 sha256）；
-/// 6 = 表治理索引（logs 按用户/方法过滤、changes 按时间裁剪）。
-pub const SCHEMA_VERSION: i64 = 6;
+/// 6 = 表治理索引（logs 按用户/方法过滤、changes 按时间裁剪）；
+/// 7 = 用户 SMB 凭据（users.nt_hash，与登录密码同明文生成，供内嵌 SMB 的 NTLMv2 校验）。
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// v1 基线表（users/perms/sessions/logs/meta）与连接级 PRAGMA，`open_with_settings` 建库时应用。
 /// 新增/变更表结构统一写入本文件，`conn.rs` 不再内联 DDL。
@@ -220,6 +221,11 @@ CREATE INDEX IF NOT EXISTS idx_logs_user_id ON logs(username, id DESC);
 CREATE INDEX IF NOT EXISTS idx_logs_method_id ON logs(method, id DESC);
 "#;
 
+/// v7：用户 SMB 凭据。`nt_hash` 为 32 位十六进制 NT hash；空串表示尚未生成（存量库需重设密码）。
+const M7_SCHEMA: &str = r#"
+ALTER TABLE users ADD COLUMN nt_hash TEXT NOT NULL DEFAULT '';
+"#;
+
 /// 内置系统角色说明（初始数据）。
 const BUILTIN_ADMIN_NAME: &str = "系统管理员";
 const BUILTIN_ADMIN_DESC: &str =
@@ -272,6 +278,9 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
             if has_changes > 0 {
                 tx.execute_batch("CREATE INDEX IF NOT EXISTS idx_changes_ts ON changes(ts);")?;
             }
+        }
+        if version < 7 {
+            tx.execute_batch(M7_SCHEMA)?;
         }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;

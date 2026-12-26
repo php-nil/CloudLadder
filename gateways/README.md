@@ -16,7 +16,7 @@
 
 ## 现状与演进（内嵌网关已落地）
 
-2026-12-19 起服务端已内嵌 SMB 网关（`server/src/smb/`，Rust 原生，独立 SMB 账号 `map-to` 映射服务端用户，文件语义统一经 `FileService`）；本目录 Python 网关随之冻结为测试 oracle。内嵌网关稳定后评估删除本目录；仍待补齐的产品化事项（传输安全、并发语义、端口约束等）见 `docs/smb-oracle-shim.md` §9。
+2026-12-19 起服务端已内嵌 SMB 网关（`server/src/smb/`，Rust 原生，SMB 登录账号即服务端用户、密码与 Web 登录密码一致，文件语义统一经 `FileService`）；本目录 Python 网关随之冻结为测试 oracle。内嵌网关稳定后评估删除本目录；仍待补齐的产品化事项（传输安全、并发语义、端口约束等）见 `docs/smb-oracle-shim.md` §9。
 
 ## 约定
 

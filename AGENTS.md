@@ -9,7 +9,7 @@
 - **Budding 上游**：`http://10.10.10.8:4173/AGENTS.md`（站内入口与版本以站点为准）。
 - **服务端唯一**（`server/`，功能与协议的唯一实现方，Rust）：标准 WebDAV + `/.cld/api` + 内置 Budding Web（`/.cld/web`）+ SQLite 账号/权限/会话/日志，以及回收站、历史版本、分享链接、分块上传、配额、设备、变更日志。
 - **客户端多个**（`clients/<name>/`）：`clients/windows-winfsp/`（本地代理 + WinFsp 盘符挂载）、`clients/cli/`（跨平台命令行）。
-- **可选 SMB 接入**：服务端内嵌网关 `server/src/smb/`（`[smb]` 默认关闭，独立账号 `map-to` 映射服务端用户）与已冻结为测试 oracle 的 Python 网关 `gateways/smb/`；文件语义统一经 `FileService`。
+- **可选 SMB 接入**：服务端内嵌网关 `server/src/smb/`（`[smb]` 默认关闭，SMB 登录账号即服务端用户、密码与 Web 登录密码一致）与已冻结为测试 oracle 的 Python 网关 `gateways/smb/`；文件语义统一经 `FileService`。
 - **路线**：**先功能后协议**，见 `docs/multi-client-mvp-plan.md`；`docs/webdav-extension-protocol-design.md` 已暂缓，不是施工依据。
 
 ## 二、仓库结构

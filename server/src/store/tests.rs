@@ -11,6 +11,28 @@ fn password_hash_roundtrip() {
 }
 
 #[test]
+fn smb_credentials_follow_password_lifecycle() {
+    let dir = std::env::temp_dir().join(format!("share-store-smb-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = Store::open(&dir.join("t.db")).unwrap();
+    let u = store.create_user("alice", "pass1234", false, &[]).unwrap();
+    let creds = store.smb_credentials().unwrap();
+    assert_eq!(creds.len(), 1);
+    assert_eq!(creds[0].0, "alice");
+    assert_eq!(creds[0].1, crate::utils::nt_hash("pass1234"));
+    assert!(store.users_without_smb_credentials().is_empty());
+
+    store.update_user(u.id, Some("newpass"), None, None).unwrap();
+    let creds = store.smb_credentials().unwrap();
+    assert_eq!(creds[0].1, crate::utils::nt_hash("newpass"));
+
+    store.delete_user(u.id).unwrap();
+    assert!(store.smb_credentials().unwrap().is_empty());
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn store_crud() {
     let dir = std::env::temp_dir().join(format!("share-store-test-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -112,6 +134,9 @@ fn legacy_db_without_user_version_migrates() {
     assert!(store.has_table("versions"));
     assert!(store.has_table("recycle"));
     assert!(store.has_table("file_owners"));
+    // v7 迁移：存量用户 nt_hash 为空，需重设密码后才能用 SMB 登录
+    assert!(store.smb_credentials().unwrap().is_empty());
+    assert_eq!(store.users_without_smb_credentials(), vec!["legacy".to_string()]);
     drop(store);
     // 再次打开幂等，不重复建表报错、不丢数据。
     let store = Store::open(&db).unwrap();

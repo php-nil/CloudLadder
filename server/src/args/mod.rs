@@ -144,7 +144,7 @@ pub struct Args {
     /// SQLite 连接调优（同步级别 / 页缓存 / 临时表）。
     #[serde(default)]
     pub storage: StorageSettings,
-    /// 可选 SMB 网关（默认关闭；启用后需配置独立 SMB 账号）。
+    /// 可选 SMB 网关（默认关闭；启用后使用服务端用户账号与同一密码登录）。
     #[serde(default)]
     pub smb: SmbSettings,
     #[serde(rename = "admin-password")]

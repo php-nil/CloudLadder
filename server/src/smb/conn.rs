@@ -3,7 +3,7 @@
 //! 数据面约定：
 //! - 路径解析统一走 `fs_path::resolve_fs_path`（与 WebDAV / `/.cld/api/files/*` 同一入口）；
 //! - 写入 / 删除 / 改名 / 建目录统一走 `FileService`（版本快照、回收站、配额、变更日志全部生效）；
-//! - 权限按 SMB 账号映射的服务端用户，经 `AccessControl::can_access` 裁决；
+//! - 权限按 SMB 登录账号（即服务端用户），经 `AccessControl::can_access` 裁决；
 //! - 功能验证级限制：无 oplock/租约、无签名/加密、原地覆写不产生版本快照（仅记变更）。
 
 use std::collections::HashMap;
@@ -43,8 +43,10 @@ pub struct SmbContext {
 
 #[derive(Debug, Clone)]
 struct Session {
-    /// 映射后的服务端用户（权限 / 配额 / 归属裁决）。
-    mapped_user: String,
+    /// 登录的服务端用户（权限 / 配额 / 归属裁决）。
+    user: String,
+    /// 建立会话时的 SMB 凭据版本；凭据变更（改密/删用户）后旧会话失效。
+    epoch: u64,
 }
 
 #[derive(Debug)]
@@ -121,11 +123,11 @@ impl Connection {
         self.respond(hdr, status, &[], &[], hdr.session_id)
     }
 
-    /// 校验会话；错误时直接返回已构造的响应。
+    /// 校验会话；错误时直接返回已构造的响应（凭据变更后旧会话返回 SESSION_DELETED）。
     fn session_for(&self, hdr: &SmbHeader) -> Result<Session, Vec<u8>> {
         match &self.session {
-            Some(s) => Ok(s.clone()),
-            None => Err(self.error(hdr, proto::STATUS_USER_SESSION_DELETED)),
+            Some(s) if s.epoch == self.ctx.auth.smb_epoch() => Ok(s.clone()),
+            _ => Err(self.error(hdr, proto::STATUS_USER_SESSION_DELETED)),
         }
     }
 
@@ -332,16 +334,10 @@ impl Connection {
                 let Some(challenge) = self.pending_challenge else {
                     return self.error(hdr, proto::STATUS_LOGON_FAILURE);
                 };
-                let acct = self
-                    .ctx
-                    .settings
-                    .accounts
-                    .iter()
-                    .find(|a| a.user.eq_ignore_ascii_case(&auth.user))
-                    .cloned();
-                let verified = match &acct {
-                    Some(a) => {
-                        ntlm::verify_ntlmv2(&auth.user, &a.password, &auth.domain, &challenge, &auth)
+                let cred = self.ctx.auth.smb_lookup(&auth.user);
+                let verified = match &cred {
+                    Some(c) => {
+                        ntlm::verify_ntlmv2_nt_hash(&auth.user, &c.nt_hash, &auth.domain, &challenge, &auth)
                     }
                     None => false,
                 };
@@ -350,10 +346,12 @@ impl Connection {
                     warn!("SMB 登录失败：用户 {}（账号不存在或密码错误）", auth.user);
                     return self.error(hdr, proto::STATUS_LOGON_FAILURE);
                 }
-                let a = acct.expect("checked");
-                let mapped = a.map_to.clone().unwrap_or_else(|| a.user.clone());
-                info!("SMB 登录成功：{} → 服务端用户 {}", a.user, mapped);
-                self.session = Some(Session { mapped_user: mapped });
+                let c = cred.expect("checked");
+                info!("SMB 登录成功：{}", c.username);
+                self.session = Some(Session {
+                    user: c.username,
+                    epoch: self.ctx.auth.smb_epoch(),
+                });
                 let done = ntlm::wrap_accept_completed();
                 let mut b = vec![0u8; 8];
                 proto::set_u16le(&mut b, 0, 9);
@@ -399,7 +397,7 @@ impl Connection {
         let tree_id = self.next_tree_id;
         self.next_tree_id += 1;
         self.trees.insert(tree_id);
-        let rw = self.can(&session.mapped_user, "", &Method::PUT).await;
+        let rw = self.can(&session.user, "", &Method::PUT).await;
         let max_access = if rw { 0x001F_01FFu32 } else { 0x0012_0089 };
         let mut b = vec![0u8; 16];
         proto::set_u16le(&mut b, 0, 16); // StructureSize
@@ -421,7 +419,7 @@ impl Connection {
         if let Err(resp) = self.require_tree(hdr) {
             return resp;
         }
-        let actor = session.mapped_user.clone();
+        let actor = session.user.clone();
         if body.len() < 56 {
             return self.error(hdr, proto::STATUS_INVALID_PARAMETER);
         }
@@ -838,7 +836,11 @@ impl Connection {
             proto::u64le(body, 16)
         };
         let share = self.ctx.settings.share.clone();
-        if self.session.is_none() {
+        let session_ok = self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.epoch == self.ctx.auth.smb_epoch());
+        if !session_ok {
             return self.error(hdr, proto::STATUS_USER_SESSION_DELETED);
         }
 

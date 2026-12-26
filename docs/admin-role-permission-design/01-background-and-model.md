@@ -80,7 +80,7 @@
 | `/公共资料/模板` | 只读 | 继承 `/公共资料 ro` |
 | `/人事档案` | 不可访问 | 未命中任何规则 |
 
-> 由于 WebDAV、`/.cld/api/files`、公开分享校验、SMB 网关映射账号、`cld-cli` 全部经 `auth_accounts()`/`can_access`，角色权限自动在全部入口生效，无需逐端改造。
+> 由于 WebDAV、`/.cld/api/files`、公开分享校验、SMB 网关登录账号、`cld-cli` 全部经 `auth_accounts()`/`can_access`，角色权限自动在全部入口生效，无需逐端改造。
 
 ## 4. 数据模型（Schema v4）
 

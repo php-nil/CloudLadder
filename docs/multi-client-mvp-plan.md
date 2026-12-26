@@ -106,7 +106,7 @@ dufs/
 - `tests/corpus/` + `tests/corpus/run_corpus.py`：12 条 Windows 常见操作（Office 打开保存、`~$` 锁文件、重命名冲突、拖拽复制、delete-pending、属性/截断、2MiB 分块写、两客户端共享模式、目录通配枚举、字节范围锁、目录增删、ADS）回放与断言。
 - 同轮修复：`server/src/server.rs` 仅在 HTTP/1.1 下为 `Microsoft-WebDAV-MiniRedir` 注入 `Connection: close`（HTTP/2 下该头非法）；HTTP/2 冒烟脚本在 `tests/h2_check.py`。
 - 结果用途：M2 的功能优先级与协议固化直接按矩阵逐项关闭缺口；同一语料可对真实 Windows/Samba 共享做差分回放。
-- 内嵌网关（2026-12-19 已落地）：`server/src/smb/`（Rust 原生 SMB2 功能验证级子集），config `[smb]` 默认关闭；独立 SMB 账号 `map-to` 映射服务端用户，文件语义统一经 `FileService`（版本/回收站/配额/变更日志自动生效）；Python 网关随之冻结为测试 oracle。仍待补齐的产品化事项（传输安全、并发语义、端口约束等）见 `docs/smb-oracle-shim.md` §9。
+- 内嵌网关（2026-12-19 已落地）：`server/src/smb/`（Rust 原生 SMB2 功能验证级子集），config `[smb]` 默认关闭；SMB 登录账号即服务端用户、密码与 Web 登录密码一致（同明文生成 NT hash），文件语义统一经 `FileService`（版本/回收站/配额/变更日志自动生效）；Python 网关随之冻结为测试 oracle。仍待补齐的产品化事项（传输安全、并发语义、端口约束等）见 `docs/smb-oracle-shim.md` §9。
 
 ## 4. 对前序结论的修订
 

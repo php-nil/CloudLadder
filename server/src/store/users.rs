@@ -52,6 +52,7 @@ impl Store {
         }
         let perms = normalize_perm_list(perms)?;
         let hash = hash_password(password)?;
+        let nt_hash = hex::encode(crate::utils::nt_hash(password));
         let conn = self.writer();
         let role_ids: Vec<i64> = match role_ids {
             Some(ids) => {
@@ -81,8 +82,8 @@ impl Store {
         let now = now_ts();
         let tx = conn.unchecked_transaction()?;
         tx.execute(
-            "INSERT INTO users(username, password_hash, is_admin, created_at) VALUES(?1, ?2, 0, ?3)",
-            params![username, hash, now],
+            "INSERT INTO users(username, password_hash, nt_hash, is_admin, created_at) VALUES(?1, ?2, ?3, 0, ?4)",
+            params![username, hash, nt_hash, now],
         )
         .map_err(|e| {
             if e.to_string().contains("UNIQUE") {
@@ -307,12 +308,15 @@ impl Store {
             }
         }
         let pw_hash = match password {
-            Some(pw) => Some(hash_password(pw)?),
+            Some(pw) => Some((hash_password(pw)?, hex::encode(crate::utils::nt_hash(pw)))),
             None => None,
         };
         let tx = conn.unchecked_transaction()?;
-        if let Some(hash) = pw_hash {
-            tx.execute("UPDATE users SET password_hash = ?1 WHERE id = ?2", params![hash, id])?;
+        if let Some((hash, nt_hash)) = pw_hash {
+            tx.execute(
+                "UPDATE users SET password_hash = ?1, nt_hash = ?2 WHERE id = ?3",
+                params![hash, nt_hash, id],
+            )?;
             // 修改密码后使该用户旧网页会话失效
             tx.execute("DELETE FROM sessions WHERE user_id = ?1", params![id])?;
         }
@@ -366,6 +370,35 @@ impl Store {
         }
         self.invalidate_auth_cache();
         Ok(())
+    }
+
+    /// SMB 登录凭据快照：用户名 → NT hash（仅包含已生成凭据的用户）。
+    pub fn smb_credentials(&self) -> Result<Vec<(String, [u8; 16])>> {
+        let conn = self.reader();
+        let mut stmt = conn.prepare("SELECT username, nt_hash FROM users WHERE nt_hash <> ''")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (username, nt_hex) = row?;
+            if let Ok(bytes) = hex::decode(&nt_hex) {
+                if let Ok(hash) = <[u8; 16]>::try_from(bytes.as_slice()) {
+                    out.push((username, hash));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// 尚未生成 SMB 凭据的用户（存量库迁移后需重设密码；启动时提示用）。
+    pub fn users_without_smb_credentials(&self) -> Vec<String> {
+        let conn = self.reader();
+        let Ok(mut stmt) = conn.prepare("SELECT username FROM users WHERE nt_hash = '' ORDER BY id")
+        else {
+            return Vec::new();
+        };
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
     }
 
     /// 所有需要鉴权的账号条目，供 `AccessControl::from_accounts` 结构化构建（不经 `--auth` 文本往返）。

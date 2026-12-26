@@ -36,7 +36,7 @@
 
 - 客户端与服务器之间只使用公开 HTTP 接口（标准 WebDAV + `/.cld/api`）；客户端**不保存**任何业务规则，权限全部由服务端判定。
 - 同一台机器可以既跑服务端又跑客户端（把服务端地址填成本机 `http://127.0.0.1:5000`），仅用于测试或单机使用。
-- 可选内嵌 SMB 网关（`server/src/smb/`，config `[smb]`，默认关闭）：功能验证级（SMB 2.0.2/2.1 + NTLMv2，无签名/加密/oplock/租约），独立 SMB 账号 `map-to` 映射服务端用户；Windows 上 445 通常被 LanmanServer 占用，生产建议 Linux 主机/旁路部署，勿暴露到不可信网络（见 `docs/smb-oracle-shim.md` §0）。
+- 可选内嵌 SMB 网关（`server/src/smb/`，config `[smb]`，默认关闭）：功能验证级（SMB 2.0.2/2.1 + NTLMv2，无签名/加密/oplock/租约），SMB 登录账号即服务端用户、密码与 Web 登录密码一致；Windows 上 445 通常被 LanmanServer 占用，生产建议 Linux 主机/旁路部署，勿暴露到不可信网络（见 `docs/smb-oracle-shim.md` §0）。
 
 ---
 
